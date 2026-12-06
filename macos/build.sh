@@ -8,6 +8,14 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+if [ -z "${DEVELOPER_DIR:-}" ] && [ -d "/Applications/Xcode.app/Contents/Developer" ]; then
+    ACTIVE_DEV_DIR="$(xcode-select -p 2>/dev/null || true)"
+    if [[ "$ACTIVE_DEV_DIR" == "/Library/Developer/CommandLineTools"* ]]; then
+        export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
+        echo "ℹ️  Using Xcode toolchain ($DEVELOPER_DIR) for SwiftUI macros."
+    fi
+fi
+
 APP_NAME="DroidLink"
 EXECUTABLE="DroidLink"
 EXT_NAME="DroidLinkShareExtension"

@@ -23,7 +23,7 @@ enum DashboardSection: String, CaseIterable, Identifiable {
 }
 
 @MainActor
-final class DashboardWindowController: NSObject, NSWindowDelegate {
+final class DashboardWindowController: NSObject, ObservableObject, NSWindowDelegate {
     static let shared = DashboardWindowController()
     private var window: NSWindow?
     @Published var selectedSection: DashboardSection = .overview
