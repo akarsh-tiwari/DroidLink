@@ -61,6 +61,23 @@ import Testing
     #expect(Validation.isValidSHA256Hex(fp))
 }
 
+@Test func keychainEnsuresPersistentSecIdentityInIsolatedStorage() throws {
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("droidlink-kc-test-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let kc1 = DroidLinkKeychain(customStorageDirectory: tempDir)
+    let id1 = try kc1.ensureIdentity()
+    #expect(Validation.isValidSHA256Hex(id1.fingerprint))
+
+    var extractedCert: SecCertificate?
+    #expect(SecIdentityCopyCertificate(id1.secIdentity, &extractedCert) == errSecSuccess)
+
+    let kc2 = DroidLinkKeychain(customStorageDirectory: tempDir)
+    let id2 = try kc2.ensureIdentity()
+    #expect(id1.fingerprint == id2.fingerprint)
+    #expect(kc1.localDeviceId == kc2.localDeviceId)
+}
+
 @Test func shareExtensionIPCSpoolRoundTripsCleanly() throws {
     let job = ShareExtensionIPC.QueuedShareJob(
         jobId: "unit-\(UUID().uuidString)",

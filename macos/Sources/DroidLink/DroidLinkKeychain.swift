@@ -24,6 +24,10 @@ private struct StoredLocalIdentityRecord: Codable {
     var keychainPassword: String?
 }
 
+private protocol AppKeychainProvider {
+    func openAppKeychain(password: String) -> SecKeychain?
+}
+
 /// Manages DroidLink's local TLS ECDSA P-256 identity, self-signed X.509 certificate,
 /// and trusted Android device certificates with ad-hoc code-signing compatibility.
 final class DroidLinkKeychain: @unchecked Sendable {
@@ -186,7 +190,16 @@ final class DroidLinkKeychain: @unchecked Sendable {
         let (record, p256Key, certDER) = tuple
         let fingerprint = Self.sha256Fingerprint(ofDER: certDER)
 
-        // Strategy 1: Direct Security.framework Keychain insertion (matches SubjectPublicKey SHA-1, no iOS-only kSecAttrAccessible).
+        // Strategy 1: On macOS 15+, load PKCS#12 directly into RAM (kSecImportToMemoryOnly) — zero Keychain files or ACL prompts.
+        if #available(macOS 15.0, *),
+           let memIdentity = try? importViaPKCS12(privateKey: p256Key, certDER: certDER, password: record.keychainPassword ?? "droidlink-local-tls") {
+            let result = (memIdentity, certDER, fingerprint)
+            cachedIdentity = result
+            lastIdentityError = nil
+            return result
+        }
+
+        // Strategy 2: Direct Security.framework Keychain insertion (matches SubjectPublicKey SHA-1, no iOS-only kSecAttrAccessible).
         if let directIdentity = try? importDirectlyIntoKeychain(privateKey: p256Key, certDER: certDER, password: record.keychainPassword ?? "droidlink-local-tls") {
             let result = (directIdentity, certDER, fingerprint)
             cachedIdentity = result
@@ -194,7 +207,7 @@ final class DroidLinkKeychain: @unchecked Sendable {
             return result
         }
 
-        // Strategy 2: PKCS#12 import via /usr/bin/openssl into an app-private Keychain.
+        // Strategy 3: PKCS#12 import via /usr/bin/openssl into an app-private Keychain (macOS 14 fallback).
         do {
             let p12Identity = try importViaPKCS12(privateKey: p256Key, certDER: certDER, password: record.keychainPassword ?? "droidlink-local-tls")
             let result = (p12Identity, certDER, fingerprint)
@@ -205,26 +218,6 @@ final class DroidLinkKeychain: @unchecked Sendable {
             lastIdentityError = error.localizedDescription
             throw error
         }
-    }
-
-    @available(macOS, deprecated: 12.0)
-    private func openOrCreateAppKeychain(password: String) -> SecKeychain? {
-        ensureProtectedDirectory()
-        let path = privateKeychainURL.path
-        var kc: SecKeychain?
-        if FileManager.default.fileExists(atPath: path) {
-            if SecKeychainOpen(path, &kc) == errSecSuccess, let kc {
-                let unlockStatus = SecKeychainUnlock(kc, UInt32(password.utf8.count), password, true)
-                if unlockStatus == errSecSuccess {
-                    return kc
-                }
-            }
-            try? FileManager.default.removeItem(at: privateKeychainURL)
-        }
-        if SecKeychainCreate(path, UInt32(password.utf8.count), password, false, nil, &kc) == errSecSuccess {
-            return kc
-        }
-        return nil
     }
 
     private func importViaPKCS12(privateKey: P256.Signing.PrivateKey, certDER: Data, password: String) throws -> SecIdentity {
@@ -269,7 +262,9 @@ final class DroidLinkKeychain: @unchecked Sendable {
         }
 
         var options: [String: Any] = [kSecImportExportPassphrase as String: p12Pass]
-        if let appKC = openOrCreateAppKeychain(password: password) {
+        if #available(macOS 15.0, *) {
+            options[kSecImportToMemoryOnly as String] = true
+        } else if let appKC = (self as AppKeychainProvider).openAppKeychain(password: password) {
             options[kSecImportExportKeychain as String] = appKC
         }
 
@@ -291,7 +286,7 @@ final class DroidLinkKeychain: @unchecked Sendable {
 
         let pubKeyBytes = privateKey.publicKey.x963Representation
         let pubKeySHA1 = Data(Insecure.SHA1.hash(data: pubKeyBytes))
-        let appKC = openOrCreateAppKeychain(password: password)
+        let appKC = (self as AppKeychainProvider).openAppKeychain(password: password)
 
         // Delete any stale entries from prior builds so ACLs match the current process.
         var delCert: [String: Any] = [kSecClass as String: kSecClassCertificate, kSecAttrLabel as String: identityLabel]
@@ -325,7 +320,7 @@ final class DroidLinkKeychain: @unchecked Sendable {
             kSecAttrApplicationLabel as String: pubKeySHA1,
             kSecAttrApplicationTag as String: Data(identityLabel.utf8),
             kSecAttrLabel as String: identityLabel,
-            kSecAttrPermanent as String: true,
+            kSecAttrIsPermanent as String: true,
         ]
         if let appKC { addKeyQuery[kSecUseKeychain as String] = appKC }
         let keyStatus = SecItemAdd(addKeyQuery as CFDictionary, nil)
@@ -350,6 +345,28 @@ final class DroidLinkKeychain: @unchecked Sendable {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(idStatus))
         }
         return identity
+    }
+}
+
+extension DroidLinkKeychain: AppKeychainProvider {
+    @available(macOS, deprecated: 12.0)
+    fileprivate func openAppKeychain(password: String) -> SecKeychain? {
+        ensureProtectedDirectory()
+        let path = privateKeychainURL.path
+        var kc: SecKeychain?
+        if FileManager.default.fileExists(atPath: path) {
+            if SecKeychainOpen(path, &kc) == errSecSuccess, let kc {
+                let unlockStatus = SecKeychainUnlock(kc, UInt32(password.utf8.count), password, true)
+                if unlockStatus == errSecSuccess {
+                    return kc
+                }
+            }
+            try? FileManager.default.removeItem(at: privateKeychainURL)
+        }
+        if SecKeychainCreate(path, UInt32(password.utf8.count), password, false, nil, &kc) == errSecSuccess {
+            return kc
+        }
+        return nil
     }
 }
 

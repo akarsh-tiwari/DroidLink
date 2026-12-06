@@ -108,7 +108,7 @@ def check_swift_sources() -> list[str]:
     if len(swift_files) < 25:
         errors.append(f"Expected >= 25 Swift files, found {len(swift_files)}")
 
-    forbidden = ["phonemirror.in", "PMUsageCount", "org.kde.kdeconnect"]
+    forbidden = ["phonemirror.in", "PMUsageCount", "org.kde.kdeconnect", "kSecAttrPermanent"]
     for sf in swift_files:
         raw = sf.read_text()
         for bad in forbidden:
