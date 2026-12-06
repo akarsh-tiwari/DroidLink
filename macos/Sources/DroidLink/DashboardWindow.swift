@@ -507,13 +507,44 @@ struct DashboardView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Devices & Trusted Pairing").font(.title2.bold())
-                        Text("Devices are authenticated with pinned ECDSA P-256 X.509 certificates stored in macOS Keychain.")
+                        Text("Devices are authenticated with pinned ECDSA P-256 X.509 certificates.")
                             .font(.callout).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Pair New Device (QR)…") { state.showPairing() }
+                    Button("Pair New Device (QR / Code)…") { state.showPairing() }
                         .buttonStyle(.borderedProminent)
                 }
+
+                if let err = state.continuityStatusError {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text(err).font(.callout)
+                        Spacer()
+                        Button("Dismiss") { state.continuityStatusError = nil }.controlSize(.small)
+                    }
+                    .padding(12)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                }
+
+                HStack(spacing: 20) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("This Mac’s Address").font(.caption).foregroundStyle(.secondary)
+                        Text("\(state.localMacLANIP.isEmpty ? "Detecting Wi-Fi IP…" : state.localMacLANIP):\(String(state.continuityPort))")
+                            .font(.system(.callout, design: .monospaced).weight(.semibold))
+                            .textSelection(.enabled)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("6-Digit Quick-Pair Code").font(.caption).foregroundStyle(.secondary)
+                        Text(state.droidLinkPairingPIN.isEmpty ? "------" : state.droidLinkPairingPIN)
+                            .font(.system(.title3, design: .monospaced).weight(.bold))
+                            .foregroundStyle(.tint)
+                            .textSelection(.enabled)
+                    }
+                    Spacer()
+                    Button("Refresh Code") { state.refreshPairingQR() }.controlSize(.small)
+                }
+                .padding(14)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
 
                 Text("Trusted Android Devices").font(.headline)
                 if state.trustedDevices.isEmpty {
@@ -564,7 +595,7 @@ struct DashboardView: View {
                                 .font(.title2).foregroundStyle(.blue)
                             VStack(alignment: .leading) {
                                 Text(peer.name).font(.headline)
-                                Text("\(peer.model) · Port \(peer.controlPort)")
+                                Text("\(peer.model) · \(peer.hostIP.map { "\($0):\(peer.controlPort)" } ?? "Port \(peer.controlPort)")")
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             Spacer()

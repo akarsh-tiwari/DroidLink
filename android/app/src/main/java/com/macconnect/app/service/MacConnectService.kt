@@ -97,7 +97,7 @@ class MacConnectService : Service() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Mac-connect Passive Link",
+            "DroidLink Continuity Link",
             NotificationManager.IMPORTANCE_MIN
         ).apply {
             description = "Silent event-driven standby for instant Mac ↔ Android transfers"
@@ -132,7 +132,7 @@ class MacConnectService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_tile_link)
-            .setContentTitle("Mac-connect")
+            .setContentTitle("DroidLink")
             .setContentText(contentText)
             .setOngoing(true)
             .setSilent(true)

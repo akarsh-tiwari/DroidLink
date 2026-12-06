@@ -54,14 +54,19 @@ class MacConnectIntegrationTest {
         )
         assertEquals(lanUri, PairingUri.parse(lanUri.toUriString()))
 
-        // Wi-Fi Direct (192.168.49.1) and Link-Local P2P (169.254.22.10) must succeed
-        assertNotNull(PairingUri.parse("macconnect://pair?v=2&id=mac1&name=Mac&ip=192.168.49.1&port=47921&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
-        assertNotNull(PairingUri.parse("macconnect://pair?v=2&id=mac1&name=Mac&ip=169.254.22.10&port=47921&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
+        // Wi-Fi Direct (192.168.49.1), Link-Local P2P (169.254.22.10), and canonical droidlink://pair must succeed
+        assertNotNull(PairingUri.parse("droidlink://pair?v=1&id=mac1&name=Mac&ip=192.168.49.1&port=47921&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
+        assertNotNull(PairingUri.parse("droidlink://pair?v=1&id=mac1&name=Mac&ip=169.254.22.10&port=47921&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
+        assertNotNull(PairingUri.parse("macconnect://pair?v=2&id=mac1&name=Mac&ip=192.168.1.42&port=47921&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
 
-        // Public IP, privileged port, stale scheme, or short fingerprint must fail
-        assertNull(PairingUri.parse("macconnect://pair?v=2&id=mac1&name=Mac&ip=8.8.8.8&port=47921&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
-        assertNull(PairingUri.parse("droidlink://pair?v=1&id=mac1&name=Mac&ip=192.168.1.42&port=47921&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
-        assertNull(PairingUri.parse("macconnect://pair?v=2&id=mac1&name=Mac&ip=192.168.1.42&port=80&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
+        // IPv6 link-local (fe80::) must be accepted for Bonjour connections
+        assertTrue(InputGuard.isAllowedPeerAddress("fe80::1c2b:3eff:fe4d:5a6b%wlan0"))
+        assertFalse(InputGuard.isAllowedPeerAddress("2001:4860:4860::8888"))
+
+        // Public IP, privileged port, unknown scheme, or short fingerprint must fail
+        assertNull(PairingUri.parse("droidlink://pair?v=1&id=mac1&name=Mac&ip=8.8.8.8&port=47921&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
+        assertNull(PairingUri.parse("https://pair?v=1&id=mac1&name=Mac&ip=192.168.1.42&port=47921&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
+        assertNull(PairingUri.parse("droidlink://pair?v=1&id=mac1&name=Mac&ip=192.168.1.42&port=80&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
     }
 
     @Test

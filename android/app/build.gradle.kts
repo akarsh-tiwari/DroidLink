@@ -7,7 +7,7 @@ plugins {
 }
 
 base {
-    archivesName.set("Mac-connect")
+    archivesName.set("DroidLink")
 }
 
 val keystoreFile = System.getenv("MACCONNECT_KEYSTORE_PATH")?.let(::File)
@@ -21,11 +21,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.macconnect.app"
+        applicationId = "com.droidlink.app"
         minSdk = 31
         targetSdk = 35
         versionCode = 2
-        versionName = "2.0.0"
+        versionName = "1.1.0"
 
         vectorDrawables {
             useSupportLibrary = true

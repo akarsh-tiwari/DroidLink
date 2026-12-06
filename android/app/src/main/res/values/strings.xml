@@ -1,7 +1,7 @@
 <resources>
-    <string name="app_name">Mac-connect</string>
-    <string name="tagline">Instant Zero-Open Continuity for Mac &amp; Android</string>
-    <string name="send_via_mac_connect">Send via Mac-connect</string>
+    <string name="app_name">DroidLink</string>
+    <string name="tagline">Your Android. Your Mac. One Ecosystem.</string>
+    <string name="send_via_mac_connect">Send via DroidLink</string>
     <string name="send_to_mac_clipboard">Send to Mac Clipboard</string>
-    <string name="tile_mac_connect">Mac-connect</string>
+    <string name="tile_mac_connect">Sync Mac Clipboard</string>
 </resources>

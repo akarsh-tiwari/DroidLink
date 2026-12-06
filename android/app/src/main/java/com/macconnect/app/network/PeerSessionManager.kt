@@ -225,6 +225,16 @@ class PeerSessionManager(
         )
     }
 
+    fun pairViaHostAndPin(host: String, port: Int, pinCode: String) {
+        dialMac(
+            host = host,
+            port = port,
+            expectedFingerprint = null,
+            qrToken = pinCode.trim(),
+            initiatePairing = true
+        )
+    }
+
     fun connectOrPairDiscoveredMac(peer: DiscoveredMacPeer) {
         val trustedMatch = identityStore.loadTrustedDevices().firstOrNull { it.deviceId == peer.deviceId }
         dialMac(

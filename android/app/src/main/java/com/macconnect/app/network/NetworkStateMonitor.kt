@@ -107,15 +107,22 @@ class NetworkStateMonitor(
         p2pGroupOwnerIp = null
     }
 
+    @Suppress("DEPRECATION")
     private fun evaluateCurrentLink() {
         val cm = connectivity ?: return
-        val active = cm.activeNetwork
-        val caps = active?.let { cm.getNetworkCapabilities(it) }
-        val hasLocal = caps != null && (
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
-                caps.hasTransport(NetworkCapabilities.TRANSPORT_USB)
-        )
+        val anyTransport = try {
+            cm.allNetworks.any { net ->
+                val caps = cm.getNetworkCapabilities(net)
+                caps != null && (
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ||
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_USB)
+                )
+            }
+        } catch (_: Exception) {
+            false
+        }
+        val hasLocal = anyTransport || DiscoveryMonitor.findLocalLanIpv4() != null
         val changed = hasLocal != isLocalLinkAvailable
         isLocalLinkAvailable = hasLocal
         if (changed) {

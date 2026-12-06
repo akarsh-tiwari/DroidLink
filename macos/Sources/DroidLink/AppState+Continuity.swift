@@ -124,6 +124,7 @@ extension AppState {
                 s.activeContinuityDevice = device
                 s.continuityTransport = transport
                 s.continuityPeerHost = peerHost
+                s.continuityStatusError = nil
                 s.reconnectBackoffSteps = 0
                 s.trustedDevices = s.keychain.loadTrustedDevices()
                 s.updateShareExtensionSnapshot()
@@ -145,6 +146,11 @@ extension AppState {
             MainActor.assumeIsolated {
                 AppState.shared.pendingPairingPrompt = prompt
                 DashboardWindowController.shared.show(selecting: .devices)
+            }
+        }
+        cb.onPairingFailed = { message in
+            MainActor.assumeIsolated {
+                AppState.shared.continuityStatusError = message
             }
         }
         cb.onLatencyMs = { rtt in
@@ -258,19 +264,26 @@ extension AppState {
     // MARK: QR Pairing & Device Management
 
     func refreshPairingQR() {
-        guard let identity = try? keychain.ensureIdentity() else { return }
         let ip = MacNetwork.localLANIPv4Addresses().first ?? "192.168.1.2"
-        let token = sessionManager.rotateQRToken()
-        let uri = DroidLinkPairingURI(
-            deviceId: keychain.localDeviceId,
-            deviceName: QuickShareReceiver.macName(),
-            ip: ip,
-            controlPort: continuityPort,
-            transferPort: transferEngine.port,
-            certFingerprint: identity.fingerprint,
-            token: token
-        )
-        droidLinkPairingURI = uri.uriString
+        localMacLANIP = ip
+        do {
+            let identity = try keychain.ensureIdentity()
+            let token = sessionManager.rotateQRToken()
+            droidLinkPairingPIN = sessionManager.currentPairingPIN
+            let uri = DroidLinkPairingURI(
+                deviceId: keychain.localDeviceId,
+                deviceName: QuickShareReceiver.macName(),
+                ip: ip,
+                controlPort: continuityPort,
+                transferPort: transferEngine.port,
+                certFingerprint: identity.fingerprint,
+                token: token
+            )
+            droidLinkPairingURI = uri.uriString
+            continuityStatusError = nil
+        } catch {
+            continuityStatusError = "Mac TLS Identity Error: \(error.localizedDescription)"
+        }
     }
 
     func respondToPairingPrompt(_ prompt: PendingPairingRequest, accept: Bool) {
@@ -282,6 +295,7 @@ extension AppState {
     }
 
     func pairWithDiscoveredPeer(_ peer: DiscoveredDroidLinkPeer) {
+        continuityStatusError = nil
         sessionManager.connectToBonjourEndpoint(peer, initiatePairing: true)
     }
 

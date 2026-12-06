@@ -140,11 +140,10 @@ class MacConnectRepository(context: Context) {
     }
 
     private val networkMonitor = NetworkStateMonitor(appContext) { available, isP2p ->
-        _connectionState.update { it.copy(isP2pFallback = isP2p, sleepingIdle = !available) }
+        _connectionState.update { it.copy(isP2pFallback = isP2p, sleepingIdle = false) }
+        bindListenersOnActiveNetwork()
         if (available) {
-            bindListenersOnActiveNetwork()
-        } else {
-            suspendListenersForIdleSleep()
+            wakeAndReconnectIfNeeded()
         }
     }
 
@@ -319,8 +318,26 @@ class MacConnectRepository(context: Context) {
         }
         monitoringStarted = true
         networkMonitor.start()
-        if (networkMonitor.isLocalLinkAvailable) {
-            bindListenersOnActiveNetwork()
+        bindListenersOnActiveNetwork()
+
+        scope.launch {
+            var backoff = 0
+            while (monitoringStarted) {
+                kotlinx.coroutines.delay(7_000L)
+                if (!_settings.value.autoReconnectEnabled || sessionManager.isConnected) {
+                    backoff = 0
+                    continue
+                }
+                val macs = identityStore.loadTrustedDevices()
+                _trustedMacs.value = macs
+                if (macs.isEmpty()) continue
+                if (!tryAutoConnectDiscoveredMac(_discoveredMacs.value)) {
+                    backoff = (backoff + 1).coerceAtMost(6)
+                    if (backoff <= 2 || backoff % 2 == 0) {
+                        sessionManager.tryReconnectTrustedMac(macs.first())
+                    }
+                }
+            }
         }
     }
 
@@ -413,11 +430,28 @@ class MacConnectRepository(context: Context) {
 
     fun pairWithQrString(raw: String): Boolean {
         val parsed = PairingUri.parse(raw) ?: run {
-            _connectionState.update { it.copy(lastStatusError = "Invalid Mac-connect QR code") }
+            _connectionState.update { it.copy(lastStatusError = "Invalid DroidLink QR code") }
             return false
         }
         if (!socketsBound) bindListenersOnActiveNetwork()
+        _connectionState.update { it.copy(lastStatusError = null) }
         sessionManager.pairViaQrUri(parsed)
+        return true
+    }
+
+    fun pairWithManualCode(rawHostPort: String, rawPin: String): Boolean {
+        val (host, port) = InputGuard.parseHostAndPort(rawHostPort, WireProtocol.DEFAULT_CONTROL_PORT) ?: run {
+            _connectionState.update { it.copy(lastStatusError = "Enter a valid local Mac IP (e.g. 192.168.1.42 or 192.168.1.42:47921)") }
+            return false
+        }
+        val cleanPin = rawPin.filter { it.isLetterOrDigit() }
+        if (cleanPin.length < 6) {
+            _connectionState.update { it.copy(lastStatusError = "Enter the 6-digit pairing code shown on your Mac") }
+            return false
+        }
+        if (!socketsBound) bindListenersOnActiveNetwork()
+        _connectionState.update { it.copy(lastStatusError = null) }
+        sessionManager.pairViaHostAndPin(host, port, cleanPin)
         return true
     }
 

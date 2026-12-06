@@ -701,7 +701,11 @@ class TransferCoordinator(
         private fun guessMime(name: String): String {
             val ext = name.substringAfterLast('.', "").lowercase()
             if (ext.isEmpty()) return "application/octet-stream"
-            return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: "application/octet-stream"
+            return try {
+                MimeTypeMap.getSingleton()?.getMimeTypeFromExtension(ext)
+            } catch (_: Throwable) {
+                null
+            } ?: java.net.URLConnection.guessContentTypeFromName(name) ?: "application/octet-stream"
         }
 
         private fun skipExact(inp: InputStream, bytes: Long) {

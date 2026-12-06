@@ -88,8 +88,9 @@ class DiscoveryMonitor(
     private fun registerService(controlPort: Int, transferPort: Int) {
         val nsd = nsdManager ?: return
         val deviceLabel = InputGuard.sanitizeLabel("${Build.MANUFACTURER} ${Build.MODEL}".trim(), "Android Phone")
+        val localIp = findLocalLanIpv4()
         val info = NsdServiceInfo().apply {
-            serviceName = "Mac-connect-${deviceLabel.take(20)}"
+            serviceName = "DroidLink-${deviceLabel.take(20)}"
             serviceType = WireProtocol.BONJOUR_SERVICE_TYPE
             port = controlPort
             setAttribute("v", WireProtocol.VERSION.toString())
@@ -101,6 +102,7 @@ class DiscoveryMonitor(
             setAttribute("xfer", transferPort.toString())
             setAttribute("fp", localCertificateFingerprint.take(16))
             setAttribute("p2p", "1")
+            if (localIp != null) setAttribute("ip", localIp)
         }
 
         val reg = object : NsdManager.RegistrationListener {
@@ -122,7 +124,8 @@ class DiscoveryMonitor(
         val disc = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(regType: String) {}
             override fun onServiceFound(service: NsdServiceInfo) {
-                if (!service.serviceType.contains("_macconnect._tcp")) return
+                val st = service.serviceType.lowercase()
+                if (!st.contains("_droidlink._tcp") && !st.contains("_macconnect._tcp")) return
                 resolveService(service)
             }
             override fun onServiceLost(service: NsdServiceInfo) {
@@ -162,8 +165,13 @@ class DiscoveryMonitor(
         val plat = txt("plat").orEmpty()
         if (plat != "macos" && plat != "windows") return
 
-        val hostAddr = resolved.host?.hostAddress?.removePrefix("::ffff:") ?: return
-        if (!InputGuard.isLocalPeerIpv4(hostAddr)) return
+        val resolvedHost = resolved.host?.hostAddress?.removePrefix("::ffff:")
+        val txtIp = txt("ip")?.takeIf { InputGuard.isLocalPeerIpv4(it) }
+        val hostAddr = when {
+            txtIp != null -> txtIp
+            resolvedHost != null && InputGuard.isLocalPeerIpv4(resolvedHost) -> resolvedHost
+            else -> return
+        }
 
         val wsPort = txt("ws")?.toIntOrNull()?.takeIf { InputGuard.isValidPort(it) } ?: resolved.port
         val xferPort = txt("xfer")?.toIntOrNull()?.takeIf { InputGuard.isValidPort(it) } ?: WireProtocol.DEFAULT_TRANSFER_PORT
@@ -185,5 +193,32 @@ class DiscoveryMonitor(
 
     private fun emitList() {
         onPeersUpdated(discovered.values.sortedBy { it.name.lowercase() })
+    }
+
+    companion object {
+        fun findLocalLanIpv4(): String? {
+            return try {
+                val ifaces = java.net.NetworkInterface.getNetworkInterfaces() ?: return null
+                var candidate: String? = null
+                while (ifaces.hasMoreElements()) {
+                    val iface = ifaces.nextElement()
+                    if (!iface.isUp || iface.isLoopback) continue
+                    val addrs = iface.inetAddresses
+                    while (addrs.hasMoreElements()) {
+                        val addr = addrs.nextElement()
+                        val ip = addr.hostAddress ?: continue
+                        if (!ip.contains(':') && InputGuard.isLocalPeerIpv4(ip)) {
+                            if (iface.name.startsWith("wlan") || iface.name.startsWith("en") || iface.name.startsWith("ap")) {
+                                return ip
+                            }
+                            if (candidate == null) candidate = ip
+                        }
+                    }
+                }
+                candidate
+            } catch (_: Exception) {
+                null
+            }
+        }
     }
 }

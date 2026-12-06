@@ -63,9 +63,9 @@ fun QrScannerSheet(
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text("One-Time QR / PIN Pairing", style = MaterialTheme.typography.titleLarge)
+            Text("Scan Mac QR Code", style = MaterialTheme.typography.titleLarge)
             Text(
-                "Click Mac-connect in your Mac menu bar → Pair Android Device → scan the QR code once for permanent auto-trust.",
+                "Click DroidLink in your Mac menu bar → Pair Android Device → scan the QR code once for permanent auto-trust.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -80,7 +80,7 @@ fun QrScannerSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     CameraQrPreview { code ->
-                        if (!delivered && code.startsWith("macconnect://pair", ignoreCase = true)) {
+                        if (!delivered && (code.startsWith("droidlink://pair", ignoreCase = true) || code.startsWith("macconnect://pair", ignoreCase = true))) {
                             delivered = true
                             onQrScanned(code)
                         }
@@ -97,18 +97,18 @@ fun QrScannerSheet(
 
             HorizontalDivider()
 
-            Text("Or paste Mac-connect pairing URI:", style = MaterialTheme.typography.labelLarge)
+            Text("Or paste DroidLink pairing URI:", style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedTextField(
                     value = manualUri,
                     onValueChange = { manualUri = it },
-                    placeholder = { Text("macconnect://pair?...") },
+                    placeholder = { Text("droidlink://pair?...") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
                 Button(
                     onClick = { onQrScanned(manualUri.trim()) },
-                    enabled = manualUri.trim().startsWith("macconnect://pair", ignoreCase = true)
+                    enabled = manualUri.trim().let { it.startsWith("droidlink://pair", ignoreCase = true) || it.startsWith("macconnect://pair", ignoreCase = true) }
                 ) {
                     Text("Pair")
                 }

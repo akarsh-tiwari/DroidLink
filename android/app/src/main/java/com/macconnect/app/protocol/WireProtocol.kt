@@ -14,12 +14,13 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 object WireProtocol {
-    const val APP_NAME = "Mac-connect"
-    const val VERSION = 2
+    const val APP_NAME = "DroidLink"
+    const val VERSION = 1
+    const val MAX_SUPPORTED_VERSION = 2
     const val MIN_COMPATIBLE_VERSION = 1
-    const val URI_SCHEME = "macconnect"
-    const val BONJOUR_SERVICE_TYPE = "_macconnect._tcp."
-    const val DEFAULT_SAVE_SUBFOLDER = "Mac-connect"
+    const val URI_SCHEME = "droidlink"
+    const val BONJOUR_SERVICE_TYPE = "_droidlink._tcp."
+    const val DEFAULT_SAVE_SUBFOLDER = "DroidLink"
 
     const val DEFAULT_CONTROL_PORT = 47921
     const val DEFAULT_TRANSFER_PORT = 47922
@@ -121,7 +122,7 @@ object WireProtocol {
         return try {
             val obj = gson.fromJson(rawJson, JsonObject::class.java) ?: return null
             val v = obj.get("v")?.asInt ?: return null
-            if (v !in MIN_COMPATIBLE_VERSION..VERSION) return null
+            if (v !in MIN_COMPATIBLE_VERSION..MAX_SUPPORTED_VERSION) return null
             val id = obj.get("id")?.asString ?: return null
             val type = obj.get("type")?.asString ?: return null
             val ts = obj.get("ts")?.asLong ?: 0L
@@ -162,6 +163,33 @@ object InputGuard {
 
     fun isLoopbackOrLocalPeerIpv4(ip: String): Boolean {
         return ip == "127.0.0.1" || isLocalPeerIpv4(ip)
+    }
+
+    /**
+     * Accepts loopback (`127.0.0.1`, `::1`), RFC 1918 / RFC 3927 local IPv4,
+     * and IPv6 link-local (`fe80::/10`) / Unique Local (`fc00::/7`) for Bonjour IPv6 connections.
+     */
+    fun isAllowedPeerAddress(rawHost: String): Boolean {
+        val clean = rawHost.substringBefore('%').removePrefix("[").removeSuffix("]").removePrefix("::ffff:").trim()
+        if (clean == "127.0.0.1" || clean == "::1" || clean == "0:0:0:0:0:0:0:1") return true
+        if (isLocalPeerIpv4(clean)) return true
+        val lower = clean.lowercase()
+        if (lower.contains(':')) {
+            return lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd")
+        }
+        return false
+    }
+
+    fun parseHostAndPort(raw: String, defaultPort: Int = WireProtocol.DEFAULT_CONTROL_PORT): Pair<String, Int>? {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return null
+        return if (trimmed.contains(':') && trimmed.count { it == ':' } == 1) {
+            val host = trimmed.substringBefore(':').trim()
+            val port = trimmed.substringAfter(':').trim().toIntOrNull() ?: return null
+            if (isLoopbackOrLocalPeerIpv4(host) && isValidPort(port)) host to port else null
+        } else {
+            if (isLoopbackOrLocalPeerIpv4(trimmed) && isValidPort(defaultPort)) trimmed to defaultPort else null
+        }
     }
 
     fun isValidPort(port: Int): Boolean = port in 1024..65535
@@ -443,7 +471,8 @@ data class PairingUri(
         fun parse(raw: String): PairingUri? {
             return try {
                 val uri = URI(raw.trim())
-                if (!uri.scheme.equals(WireProtocol.URI_SCHEME, ignoreCase = true)) return null
+                val scheme = uri.scheme?.lowercase() ?: return null
+                if (scheme != "droidlink" && scheme != "macconnect") return null
                 if (!uri.host.equals("pair", ignoreCase = true)) return null
                 val params = mutableMapOf<String, String>()
                 val rawQuery = uri.rawQuery ?: return null

@@ -260,14 +260,17 @@ final class PairingWindowController: NSObject, NSWindowDelegate {
 
     func show() {
         if window == nil {
-            let window = FilesWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 640),
-                                     styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            let window = FilesWindow(contentRect: NSRect(x: 0, y: 0, width: 660, height: 680),
+                                     styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                                     backing: .buffered, defer: false)
             window.title = "DroidLink — Wireless Pairing"
+            window.minSize = NSSize(width: 600, height: 520)
             window.isReleasedWhenClosed = false
             window.contentViewController = NSHostingController(
                 rootView: PairingView()
                     .environmentObject(WirelessPairing.shared)
                     .environmentObject(AppState.shared))
+            window.setContentSize(NSSize(width: 660, height: 680))
             window.center()
             window.delegate = self
             self.window = window
@@ -292,22 +295,54 @@ struct PairingView: View {
     @EnvironmentObject private var state: AppState
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Picker("Pairing Mode", selection: $pairing.selectedTab) {
-                Text("DroidLink App Pairing (Continuity)").tag(0)
-                Text("Wireless ADB Pairing (Mirroring)").tag(1)
-            }
-            .pickerStyle(.segmented)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Picker("Pairing Mode", selection: $pairing.selectedTab) {
+                    Text("DroidLink App Pairing (Continuity)").tag(0)
+                    Text("Wireless ADB Pairing (Mirroring)").tag(1)
+                }
+                .pickerStyle(.segmented)
 
-            if pairing.selectedTab == 0 {
-                droidLinkCompanionTab
-            } else {
-                wirelessADBTab
+                if let prompt = state.pendingPairingPrompt {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Image(systemName: "lock.shield.fill").foregroundStyle(.green).font(.title2)
+                            Text("Confirm Pairing with “\(prompt.deviceName)” (\(prompt.model))").font(.headline)
+                        }
+                        Text("Verify this 6-digit code matches your Android phone: **\(prompt.sasCode)**")
+                        HStack(spacing: 12) {
+                            Button("Accept & Trust Permanently") {
+                                state.respondToPairingPrompt(prompt, accept: true)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            Button("Decline") {
+                                state.respondToPairingPrompt(prompt, accept: false)
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(Color.accentColor.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+                }
+
+                if let err = state.continuityStatusError {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text(err).font(.callout)
+                    }
+                    .padding(10)
+                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                }
+
+                if pairing.selectedTab == 0 {
+                    droidLinkCompanionTab
+                } else {
+                    wirelessADBTab
+                }
             }
+            .padding(24)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .padding(24)
-        .frame(width: 620)
-        .fixedSize(horizontal: false, vertical: true)
+        .frame(minWidth: 600, minHeight: 520)
     }
 
     private var droidLinkCompanionTab: some View {
@@ -334,18 +369,38 @@ struct PairingView: View {
                 .background(Color.white, in: RoundedRectangle(cornerRadius: 12))
 
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("On your Android phone:").font(.headline)
-                    Text("1. Open the **DroidLink** app.")
-                    Text("2. Tap **Scan Mac QR Code** (or tap **\(state.macDeviceName)** in Discovered Macs).")
-                    Text("3. Confirm pairing on either device.")
+                    Text("Option A — Scan QR Code:").font(.headline)
+                    Text("1. Open **DroidLink** on your Android phone.")
+                    Text("2. Tap **Scan Mac QR Code** and point your camera here.")
+
                     Divider()
+
+                    Text("Option B — Pair with 6-Digit Code:").font(.headline)
+                    HStack(spacing: 16) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Mac IP & Port").font(.caption).foregroundStyle(.secondary)
+                            Text("\(state.localMacLANIP.isEmpty ? "192.168.1.2" : state.localMacLANIP):\(String(state.continuityPort))")
+                                .font(.system(.callout, design: .monospaced).weight(.semibold))
+                                .textSelection(.enabled)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("6-Digit Pairing Code").font(.caption).foregroundStyle(.secondary)
+                            Text(state.droidLinkPairingPIN.isEmpty ? "------" : state.droidLinkPairingPIN)
+                                .font(.system(.title2, design: .monospaced).weight(.bold))
+                                .foregroundStyle(.tint)
+                                .textSelection(.enabled)
+                        }
+                    }
+
+                    Divider()
+
                     Text("Mac Certificate Fingerprint (SHA-256):")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     Text(state.shortCertificateFingerprint)
                         .font(.system(.caption, design: .monospaced))
                         .textSelection(.enabled)
-                    Button("Generate Fresh QR Token") {
+                    Button("Refresh QR & 6-Digit Code") {
                         state.refreshPairingQR()
                     }
                     .controlSize(.small)
@@ -361,7 +416,7 @@ struct PairingView: View {
             } else {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
-                    Text("Listening on Bonjour (_droidlink._tcp) port \(state.continuityPort)…")
+                    Text("Listening on Bonjour (_droidlink._tcp) port \(String(state.continuityPort))…")
                         .foregroundStyle(.secondary)
                 }
             }

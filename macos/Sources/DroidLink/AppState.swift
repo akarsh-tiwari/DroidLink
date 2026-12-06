@@ -46,6 +46,9 @@ final class AppState: ObservableObject {
     @Published var trustedDevices: [TrustedAndroidDevice] = []
     @Published var pendingPairingPrompt: PendingPairingRequest?
     @Published var droidLinkPairingURI: String?
+    @Published var droidLinkPairingPIN: String = ""
+    @Published var localMacLANIP: String = ""
+    @Published var continuityStatusError: String?
 
     @Published var mirroredNotifications: [NotificationPostPayload] = []
     @Published var activeCall: CallEventPayload?
@@ -207,7 +210,9 @@ final class AppState: ObservableObject {
     var macDeviceName: String { QuickShareReceiver.macName() }
 
     var shortCertificateFingerprint: String {
-        guard let fp = (try? keychain.ensureIdentity())?.fingerprint else { return "Unavailable" }
+        guard let fp = (try? keychain.ensureIdentity())?.fingerprint else {
+            return keychain.lastIdentityError ?? "Unavailable"
+        }
         return stride(from: 0, to: min(32, fp.count), by: 4).map { idx -> String in
             let start = fp.index(fp.startIndex, offsetBy: idx)
             let end = fp.index(start, offsetBy: min(4, fp.count - idx))

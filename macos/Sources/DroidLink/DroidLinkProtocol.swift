@@ -21,6 +21,7 @@ enum DroidLinkProtocol {
         case ready = 1
         case verifiedOK = 2
         case hashMismatch = 3
+        case resumeOffset = 4
     }
 
     enum MessageType: String, Codable {

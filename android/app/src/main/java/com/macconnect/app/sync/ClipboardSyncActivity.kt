@@ -19,7 +19,7 @@ class ClipboardSyncActivity : Activity() {
             val selectedText = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()
             if (!selectedText.isNullOrEmpty()) {
                 MacConnectApplication.repository(this).clipboardBridge.pushPlainText(selectedText)
-                Toast.makeText(this, "Mac-connect: selection sent to Mac", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "DroidLink: selection sent to Mac", Toast.LENGTH_SHORT).show()
             }
             handled = true
             finish()
@@ -33,7 +33,7 @@ class ClipboardSyncActivity : Activity() {
             val ok = MacConnectApplication.repository(this).clipboardBridge.readAndSendCurrentClipboard(force = true)
             Toast.makeText(
                 this,
-                if (ok) "Mac-connect: clipboard synced" else "Clipboard empty or protected",
+                if (ok) "DroidLink: clipboard synced" else "Clipboard empty or protected",
                 Toast.LENGTH_SHORT
             ).show()
             finish()

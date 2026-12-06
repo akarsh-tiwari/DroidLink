@@ -7,6 +7,7 @@ struct DiscoveredDroidLinkPeer: Equatable, Identifiable {
     var name: String
     var platform: String
     var model: String
+    var hostIP: String?
     var controlPort: Int
     var transferPort: Int
     var shortFingerprint: String
@@ -73,19 +74,21 @@ final class DroidLinkDiscovery: @unchecked Sendable {
             let dict = Self.parseTXT(txt)
             guard let id = dict["id"], Validation.isSafeIdentifier(id), id != localDeviceId else { continue }
             let plat = dict["plat"] ?? "android"
-            guard plat == "android" else { continue } // Mac looks for Android peers
+            guard plat == "android" else { continue }
             let name = QuickShareInbound.cleanLabel(dict["name"] ?? "Android Phone", fallback: "Android Phone")
             let model = QuickShareInbound.cleanLabel(dict["model"] ?? "Android", fallback: "Android")
             let wsPort = dict["ws"].flatMap(Int.init) ?? Int(DroidLinkProtocol.defaultControlPort)
             let xferPort = dict["xfer"].flatMap(Int.init) ?? Int(DroidLinkProtocol.defaultTransferPort)
             guard Validation.isValidPort(wsPort), Validation.isValidPort(xferPort) else { continue }
             let fp = dict["fp"] ?? ""
+            let ip = dict["ip"].flatMap { Validation.isPrivateLANIPv4($0) ? $0 : nil }
 
             peers.append(DiscoveredDroidLinkPeer(
                 deviceId: id,
                 name: name,
                 platform: plat,
                 model: model,
+                hostIP: ip,
                 controlPort: wsPort,
                 transferPort: xferPort,
                 shortFingerprint: fp,
@@ -100,7 +103,7 @@ final class DroidLinkDiscovery: @unchecked Sendable {
 
     static func parseTXT(_ record: NWTXTRecord) -> [String: String] {
         var out: [String: String] = [:]
-        for key in ["v", "id", "name", "plat", "model", "ws", "xfer", "fp"] {
+        for key in ["v", "id", "name", "plat", "model", "ip", "ws", "xfer", "fp"] {
             if let entry = record.getEntry(for: key) {
                 switch entry {
                 case .string(let s): out[key] = s

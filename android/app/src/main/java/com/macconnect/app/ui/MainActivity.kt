@@ -54,9 +54,11 @@ class MainActivity : ComponentActivity() {
         val incoming = intent ?: return
         if (incoming.action == Intent.ACTION_VIEW) {
             val dataStr = incoming.dataString ?: return
-            if (dataStr.startsWith("macconnect://pair", ignoreCase = true)) {
+            if (dataStr.startsWith("droidlink://pair", ignoreCase = true) ||
+                dataStr.startsWith("macconnect://pair", ignoreCase = true)
+            ) {
                 if (MacConnectApplication.repository(this).pairWithQrString(dataStr)) {
-                    Toast.makeText(this, "Mac-connect: pairing with Mac…", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "DroidLink: pairing with Mac…", Toast.LENGTH_SHORT).show()
                 }
             }
         }

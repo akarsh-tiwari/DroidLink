@@ -299,13 +299,29 @@ final class DroidLinkTransferEngine: @unchecked Sendable {
         lengthPrefix.append(headerJSON)
 
         guard Self.sendSync(conn, data: lengthPrefix),
-              let readyByte = Self.receiveExactSync(conn, length: 1)?.first,
-              readyByte == DroidLinkProtocol.BinaryStatus.ready.rawValue else {
+              let readyByte = Self.receiveExactSync(conn, length: 1)?.first else {
+            conn.cancel()
+            return false
+        }
+        var startOffset: Int64 = 0
+        if readyByte == DroidLinkProtocol.BinaryStatus.resumeOffset.rawValue {
+            guard let offData = Self.receiveExactSync(conn, length: 8), offData.count == 8 else {
+                conn.cancel()
+                return false
+            }
+            var rawOff: UInt64 = 0
+            for b in offData { rawOff = (rawOff << 8) | UInt64(b) }
+            startOffset = min(Int64(bitPattern: rawOff), descriptor.size)
+            if startOffset > 0 {
+                try? reader.seek(toOffset: UInt64(startOffset))
+                cumulativeSent += startOffset
+            }
+        } else if readyByte != DroidLinkProtocol.BinaryStatus.ready.rawValue {
             conn.cancel()
             return false
         }
 
-        var remaining = descriptor.size
+        var remaining = descriptor.size - startOffset
         var lastReport = Date.distantPast
         while remaining > 0 {
             if session.isCancelled {

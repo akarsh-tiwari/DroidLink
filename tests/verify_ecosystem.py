@@ -25,8 +25,13 @@ def check_protocol_parity() -> list[str]:
     spec = json.loads((ROOT / "protocol/protocol-spec.json").read_text())
     swift_proto = (ROOT / "macos/Sources/DroidLink/DroidLinkProtocol.swift").read_text()
     kt_proto = (
-        ROOT / "android/app/src/main/java/com/droidlink/app/protocol/DroidLinkModels.kt"
+        ROOT / "android/app/src/main/java/com/macconnect/app/protocol/WireProtocol.kt"
     ).read_text()
+
+    if '"_droidlink._tcp."' not in kt_proto:
+        errors.append("Kotlin WireProtocol BONJOUR_SERVICE_TYPE is not _droidlink._tcp.")
+    if '"droidlink"' not in kt_proto:
+        errors.append("Kotlin WireProtocol URI_SCHEME is not droidlink")
 
     for msg_type in spec["messageTypes"]:
         if f'"{msg_type}"' not in swift_proto and f"case {msg_type}" not in swift_proto:
@@ -110,6 +115,8 @@ def check_swift_sources() -> list[str]:
             if bad in raw:
                 errors.append(f"Forbidden telemetry/GPL token '{bad}' in {sf}")
         cleaned = strip_swift_strings_and_comments(raw)
+        if "@State " in cleaned or "@State\n" in cleaned:
+            errors.append(f"Forbidden @State macro (incompatible with standalone CLT) in {sf.name}")
         opens = cleaned.count("{")
         closes = cleaned.count("}")
         if opens != closes:

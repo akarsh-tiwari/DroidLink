@@ -35,12 +35,12 @@ class InstantShareActivity : Activity() {
                 if (uri != null) {
                     takePersistableReadIfPossible(intent, listOf(uri))
                     repo.enqueueOrSendUris(listOf(uri))
-                    Toast.makeText(this, "Mac-connect: sending to Mac…", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "DroidLink: sending to Mac…", Toast.LENGTH_SHORT).show()
                 } else {
                     val text = intent.getStringExtra(Intent.EXTRA_TEXT)
                     if (!text.isNullOrBlank()) {
                         repo.enqueueOrSendText(text)
-                        Toast.makeText(this, "Mac-connect: sent to Mac", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(this, "DroidLink: sent to Mac", Toast.LENGTH_SHORT).show()
                     }
                 }
             }
@@ -50,7 +50,7 @@ class InstantShareActivity : Activity() {
                 if (uris.isNotEmpty()) {
                     takePersistableReadIfPossible(intent, uris)
                     repo.enqueueOrSendUris(uris)
-                    Toast.makeText(this, "Mac-connect: sending ${uris.size} items…", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "DroidLink: sending ${uris.size} items…", Toast.LENGTH_SHORT).show()
                 }
             }
         }

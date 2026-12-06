@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Security
 
-/// Represents a paired & trusted Android device stored in macOS Keychain.
+/// Represents a paired & trusted Android device persisted locally by DroidLink.
 struct TrustedAndroidDevice: Codable, Equatable, Identifiable {
     var deviceId: String
     var name: String
@@ -17,38 +17,64 @@ struct TrustedAndroidDevice: Codable, Equatable, Identifiable {
     var id: String { deviceId }
 }
 
+private struct StoredLocalIdentityRecord: Codable {
+    var deviceId: String
+    var privateKeyRawBase64: String
+    var certDERBase64: String
+    var keychainPassword: String?
+}
+
 /// Manages DroidLink's local TLS ECDSA P-256 identity, self-signed X.509 certificate,
-/// and trusted Android device certificates inside macOS Keychain.
+/// and trusted Android device certificates with ad-hoc code-signing compatibility.
 final class DroidLinkKeychain: @unchecked Sendable {
     static let shared = DroidLinkKeychain()
 
-    private let servicePrefix = "com.droidlink.macos"
-    private let identityLabel = "com.droidlink.macos.tls-identity.v1"
+    private let identityLabel = "com.droidlink.macos.tls-identity.v2"
     private let lock = NSLock()
+    private let storageDir: URL
 
     private var cachedIdentity: (secIdentity: SecIdentity, certDER: Data, fingerprint: String)?
+    private(set) var lastIdentityError: String?
 
-    private init() {}
+    init(customStorageDirectory: URL? = nil) {
+        if let customStorageDirectory {
+            self.storageDir = customStorageDirectory
+        } else {
+            let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
+            self.storageDir = appSupport.appendingPathComponent("DroidLink", isDirectory: true)
+        }
+        ensureProtectedDirectory()
+    }
+
+    private func ensureProtectedDirectory() {
+        try? FileManager.default.createDirectory(
+            at: storageDir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+    }
+
+    private var identityFileURL: URL { storageDir.appendingPathComponent("tls-identity-v1.json") }
+    private var trustedDevicesFileURL: URL { storageDir.appendingPathComponent("trusted-devices-v1.json") }
+    private var privateKeychainURL: URL { storageDir.appendingPathComponent("droidlink-tls.keychain-db") }
 
     // MARK: Persistent Device ID
 
     var localDeviceId: String {
         lock.lock(); defer { lock.unlock() }
-        if let existing = readPassword(account: "local-device-id"),
-           let id = String(data: existing, encoding: .utf8),
-           Validation.isSafeIdentifier(id) {
-            return id
-        }
-        let fresh = UUID().uuidString.lowercased()
-        writePassword(Data(fresh.utf8), account: "local-device-id")
-        return fresh
+        return loadOrCreateIdentityRecordLocked().deviceId
     }
 
-    // MARK: Trusted Android Devices (Keychain-backed)
+    // MARK: Trusted Android Devices (0600 Protected Store)
 
     func loadTrustedDevices() -> [TrustedAndroidDevice] {
         lock.lock(); defer { lock.unlock() }
-        guard let raw = readPassword(account: "trusted-devices.json"),
+        return loadTrustedDevicesLocked()
+    }
+
+    private func loadTrustedDevicesLocked() -> [TrustedAndroidDevice] {
+        guard let raw = try? Data(contentsOf: trustedDevicesFileURL),
               let list = try? JSONDecoder().decode([TrustedAndroidDevice].self, from: raw) else {
             return []
         }
@@ -56,26 +82,32 @@ final class DroidLinkKeychain: @unchecked Sendable {
     }
 
     func saveTrustedDevice(_ device: TrustedAndroidDevice) {
-        var current = loadTrustedDevices()
-        current.removeAll { $0.deviceId == device.deviceId || $0.certFingerprint.caseInsensitiveCompare(device.certFingerprint) == .orderedSame }
+        lock.lock(); defer { lock.unlock() }
+        var current = loadTrustedDevicesLocked()
+        current.removeAll {
+            $0.deviceId == device.deviceId ||
+            $0.certFingerprint.caseInsensitiveCompare(device.certFingerprint) == .orderedSame
+        }
         current.insert(device, at: 0)
-        persistTrustedDevices(current)
+        persistTrustedDevicesLocked(current)
     }
 
     func updateLastSeen(deviceId: String, ip: String?, controlPort: Int?, transferPort: Int?) {
-        var current = loadTrustedDevices()
+        lock.lock(); defer { lock.unlock() }
+        var current = loadTrustedDevicesLocked()
         guard let idx = current.firstIndex(where: { $0.deviceId == deviceId }) else { return }
         current[idx].lastSeenAt = Date()
         if let ip, Validation.isPrivateLANIPv4(ip) { current[idx].lastKnownIP = ip }
         if let controlPort, Validation.isValidPort(controlPort) { current[idx].controlPort = controlPort }
         if let transferPort, Validation.isValidPort(transferPort) { current[idx].transferPort = transferPort }
-        persistTrustedDevices(current)
+        persistTrustedDevicesLocked(current)
     }
 
     func revokeTrustedDevice(deviceId: String) {
-        var current = loadTrustedDevices()
+        lock.lock(); defer { lock.unlock() }
+        var current = loadTrustedDevicesLocked()
         current.removeAll { $0.deviceId == deviceId }
-        persistTrustedDevices(current)
+        persistTrustedDevicesLocked(current)
     }
 
     func isTrusted(fingerprint: String) -> TrustedAndroidDevice? {
@@ -83,145 +115,245 @@ final class DroidLinkKeychain: @unchecked Sendable {
         return loadTrustedDevices().first { $0.certFingerprint.uppercased() == target }
     }
 
-    private func persistTrustedDevices(_ devices: [TrustedAndroidDevice]) {
-        lock.lock(); defer { lock.unlock() }
-        if let encoded = try? JSONEncoder().encode(devices) {
-            writePassword(encoded, account: "trusted-devices.json")
-        }
+    private func persistTrustedDevicesLocked(_ devices: [TrustedAndroidDevice]) {
+        ensureProtectedDirectory()
+        guard let encoded = try? JSONEncoder().encode(devices) else { return }
+        writeProtectedFile(encoded, to: trustedDevicesFileURL)
     }
 
-    // MARK: TLS ECDSA P-256 Identity + X.509 Certificate in Keychain
+    private func writeProtectedFile(_ data: Data, to url: URL) {
+        ensureProtectedDirectory()
+        try? data.write(to: url, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    // MARK: TLS ECDSA P-256 Identity + X.509 Certificate
 
     func ensureIdentity() throws -> (secIdentity: SecIdentity, certDER: Data, fingerprint: String) {
         lock.lock(); defer { lock.unlock() }
         if let cachedIdentity { return cachedIdentity }
 
-        if let loaded = loadExistingIdentityFromKeychain() {
-            cachedIdentity = loaded
-            return loaded
+        let record = loadOrCreateIdentityRecordLocked()
+        guard let keyRaw = Data(base64Encoded: record.privateKeyRawBase64),
+              let p256Key = try? P256.Signing.PrivateKey(rawRepresentation: keyRaw),
+              let certDER = Data(base64Encoded: record.certDERBase64) else {
+            let regenerated = createFreshIdentityRecordLocked()
+            return try materializeSecIdentityLocked(from: regenerated)
         }
-
-        let created = try generateAndStoreIdentity()
-        cachedIdentity = created
-        return created
+        return try materializeSecIdentityLocked(from: (record, p256Key, certDER))
     }
 
     static func sha256Fingerprint(ofDER der: Data) -> String {
         SHA256.hash(data: der).map { String(format: "%02X", $0) }.joined()
     }
 
-    private func loadExistingIdentityFromKeychain() -> (SecIdentity, Data, String)? {
-        let certQuery: [String: Any] = [
-            kSecClass as String: kSecClassCertificate,
-            kSecAttrLabel as String: identityLabel,
-            kSecReturnRef as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(certQuery as CFDictionary, &item) == errSecSuccess,
-              let certRef = item else { return nil }
-        let cert = certRef as! SecCertificate
-        var identity: SecIdentity?
-        guard SecIdentityCreateWithCertificate(nil, cert, &identity) == errSecSuccess,
-              let identity else { return nil }
-        let der = SecCertificateCopyData(cert) as Data
-        return (identity, der, Self.sha256Fingerprint(ofDER: der))
+    private func loadOrCreateIdentityRecordLocked() -> StoredLocalIdentityRecord {
+        if let raw = try? Data(contentsOf: identityFileURL),
+           let decoded = try? JSONDecoder().decode(StoredLocalIdentityRecord.self, from: raw),
+           Validation.isSafeIdentifier(decoded.deviceId),
+           let keyRaw = Data(base64Encoded: decoded.privateKeyRawBase64),
+           (try? P256.Signing.PrivateKey(rawRepresentation: keyRaw)) != nil,
+           let certDER = Data(base64Encoded: decoded.certDERBase64),
+           SecCertificateCreateWithData(nil, certDER as CFData) != nil {
+            return decoded
+        }
+        return createFreshIdentityRecordLocked().0
     }
 
-    private func generateAndStoreIdentity() throws -> (SecIdentity, Data, String) {
-        // Clean any stale items with our label first.
-        SecItemDelete([kSecClass as String: kSecClassCertificate, kSecAttrLabel as String: identityLabel] as CFDictionary)
-        SecItemDelete([kSecClass as String: kSecClassKey, kSecAttrApplicationTag as String: Data(identityLabel.utf8)] as CFDictionary)
-
+    private func createFreshIdentityRecordLocked() -> (StoredLocalIdentityRecord, P256.Signing.PrivateKey, Data) {
+        let freshId = UUID().uuidString.lowercased()
         let p256Key = P256.Signing.PrivateKey()
-        let certDER = try X509SelfSignedBuilder.buildECDSAP256Certificate(
+        let certDER = (try? X509SelfSignedBuilder.buildECDSAP256Certificate(
             privateKey: p256Key,
             commonName: "DroidLink-\(QuickShareReceiver.macName())"
+        )) ?? Data()
+        let kcPass = PairingQRCode.randomString(28, from: "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
+        let record = StoredLocalIdentityRecord(
+            deviceId: freshId,
+            privateKeyRawBase64: p256Key.rawRepresentation.base64EncodedString(),
+            certDERBase64: certDER.base64EncodedString(),
+            keychainPassword: kcPass
         )
+        if let encoded = try? JSONEncoder().encode(record) {
+            writeProtectedFile(encoded, to: identityFileURL)
+        }
+        return (record, p256Key, certDER)
+    }
 
-        guard let secCert = SecCertificateCreateWithData(nil, certDER as CFData) else {
-            throw NSError(domain: "DroidLinkKeychain", code: -10, userInfo: [NSLocalizedDescriptionKey: "Failed to parse generated X.509 DER certificate"])
+    private func materializeSecIdentityLocked(
+        from tuple: (StoredLocalIdentityRecord, P256.Signing.PrivateKey, Data)
+    ) throws -> (secIdentity: SecIdentity, certDER: Data, fingerprint: String) {
+        let (record, p256Key, certDER) = tuple
+        let fingerprint = Self.sha256Fingerprint(ofDER: certDER)
+
+        // Strategy 1: Direct Security.framework Keychain insertion (matches SubjectPublicKey SHA-1, no iOS-only kSecAttrAccessible).
+        if let directIdentity = try? importDirectlyIntoKeychain(privateKey: p256Key, certDER: certDER, password: record.keychainPassword ?? "droidlink-local-tls") {
+            let result = (directIdentity, certDER, fingerprint)
+            cachedIdentity = result
+            lastIdentityError = nil
+            return result
         }
 
-        // ANSI X9.63 representation: 0x04 || X (32B) || Y (32B) || K (32B)
-        let x963 = p256Key.x963Representation
+        // Strategy 2: PKCS#12 import via /usr/bin/openssl into an app-private Keychain.
+        do {
+            let p12Identity = try importViaPKCS12(privateKey: p256Key, certDER: certDER, password: record.keychainPassword ?? "droidlink-local-tls")
+            let result = (p12Identity, certDER, fingerprint)
+            cachedIdentity = result
+            lastIdentityError = nil
+            return result
+        } catch {
+            lastIdentityError = error.localizedDescription
+            throw error
+        }
+    }
+
+    @available(macOS, deprecated: 12.0)
+    private func openOrCreateAppKeychain(password: String) -> SecKeychain? {
+        ensureProtectedDirectory()
+        let path = privateKeychainURL.path
+        var kc: SecKeychain?
+        if FileManager.default.fileExists(atPath: path) {
+            if SecKeychainOpen(path, &kc) == errSecSuccess, let kc {
+                let unlockStatus = SecKeychainUnlock(kc, UInt32(password.utf8.count), password, true)
+                if unlockStatus == errSecSuccess {
+                    return kc
+                }
+            }
+            try? FileManager.default.removeItem(at: privateKeychainURL)
+        }
+        if SecKeychainCreate(path, UInt32(password.utf8.count), password, false, nil, &kc) == errSecSuccess {
+            return kc
+        }
+        return nil
+    }
+
+    private func importViaPKCS12(privateKey: P256.Signing.PrivateKey, certDER: Data, password: String) throws -> SecIdentity {
+        let opensslURL = URL(fileURLWithPath: "/usr/bin/openssl")
+        guard FileManager.default.isExecutableFile(atPath: opensslURL.path) else {
+            throw NSError(domain: "DroidLinkKeychain", code: -20, userInfo: [NSLocalizedDescriptionKey: "openssl not available"])
+        }
+
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("droidlink-p12-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let keyURL = tempDir.appendingPathComponent("key.pem")
+        let certURL = tempDir.appendingPathComponent("cert.pem")
+        let p12URL = tempDir.appendingPathComponent("identity.p12")
+
+        let keyPEM = Data(privateKey.pemRepresentation.utf8)
+        let certBase64Lines = certDER.base64EncodedString(options: [.lineLength64Characters, .endLineWithLineFeed])
+        let certPEM = Data("-----BEGIN CERTIFICATE-----\n\(certBase64Lines)\n-----END CERTIFICATE-----\n".utf8)
+
+        try keyPEM.write(to: keyURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: keyURL.path)
+        try certPEM.write(to: certURL, options: .atomic)
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: certURL.path)
+
+        let p12Pass = PairingQRCode.randomString(24, from: "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
+        let proc = Process()
+        proc.executableURL = opensslURL
+        proc.arguments = [
+            "pkcs12", "-export",
+            "-inkey", keyURL.path,
+            "-in", certURL.path,
+            "-out", p12URL.path,
+            "-passout", "pass:\(p12Pass)"
+        ]
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        try proc.run()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0, let p12Data = try? Data(contentsOf: p12URL), !p12Data.isEmpty else {
+            throw NSError(domain: "DroidLinkKeychain", code: -21, userInfo: [NSLocalizedDescriptionKey: "PKCS12 export failed"])
+        }
+
+        var options: [String: Any] = [kSecImportExportPassphrase as String: p12Pass]
+        if let appKC = openOrCreateAppKeychain(password: password) {
+            options[kSecImportExportKeychain as String] = appKC
+        }
+
+        var items: CFArray?
+        let status = SecPKCS12Import(p12Data as CFData, options as CFDictionary, &items)
+        guard status == errSecSuccess,
+              let array = items as? [[String: Any]],
+              let first = array.first,
+              let rawIdentity = first[kSecImportItemIdentity as String] else {
+            throw NSError(domain: NSOSStatusErrorDomain, code: Int(status))
+        }
+        return (rawIdentity as! SecIdentity)
+    }
+
+    private func importDirectlyIntoKeychain(privateKey: P256.Signing.PrivateKey, certDER: Data, password: String) throws -> SecIdentity {
+        guard let secCert = SecCertificateCreateWithData(nil, certDER as CFData) else {
+            throw NSError(domain: "DroidLinkKeychain", code: -10, userInfo: [NSLocalizedDescriptionKey: "Invalid X.509 DER certificate"])
+        }
+
+        let pubKeyBytes = privateKey.publicKey.x963Representation
+        let pubKeySHA1 = Data(Insecure.SHA1.hash(data: pubKeyBytes))
+        let appKC = openOrCreateAppKeychain(password: password)
+
+        // Delete any stale entries from prior builds so ACLs match the current process.
+        var delCert: [String: Any] = [kSecClass as String: kSecClassCertificate, kSecAttrLabel as String: identityLabel]
+        var delKey1: [String: Any] = [kSecClass as String: kSecClassKey, kSecAttrLabel as String: identityLabel]
+        var delKey2: [String: Any] = [kSecClass as String: kSecClassKey, kSecAttrApplicationLabel as String: pubKeySHA1]
+        if let appKC {
+            delCert[kSecUseKeychain as String] = appKC
+            delKey1[kSecUseKeychain as String] = appKC
+            delKey2[kSecUseKeychain as String] = appKC
+        }
+        SecItemDelete(delCert as CFDictionary)
+        SecItemDelete(delKey1 as CFDictionary)
+        SecItemDelete(delKey2 as CFDictionary)
+
         let keyAttrs: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
             kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
             kSecAttrKeySizeInBits as String: 256,
         ]
         var error: Unmanaged<CFError>?
-        guard let secKey = SecKeyCreateWithData(x963 as CFData, keyAttrs as CFDictionary, &error) else {
+        guard let secKey = SecKeyCreateWithData(privateKey.x963Representation as CFData, keyAttrs as CFDictionary, &error) else {
             throw error?.takeRetainedValue() as Error? ?? NSError(domain: "DroidLinkKeychain", code: -11)
         }
 
-        // Add private key & certificate to user's login Keychain so SecIdentityCreateWithCertificate pairs them.
-        let addKeyQuery: [String: Any] = [
+        var addKeyQuery: [String: Any] = [
             kSecClass as String: kSecClassKey,
             kSecValueRef as String: secKey,
+            kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+            kSecAttrKeySizeInBits as String: 256,
+            kSecAttrApplicationLabel as String: pubKeySHA1,
             kSecAttrApplicationTag as String: Data(identityLabel.utf8),
             kSecAttrLabel as String: identityLabel,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+            kSecAttrPermanent as String: true,
         ]
+        if let appKC { addKeyQuery[kSecUseKeychain as String] = appKC }
         let keyStatus = SecItemAdd(addKeyQuery as CFDictionary, nil)
         guard keyStatus == errSecSuccess || keyStatus == errSecDuplicateItem else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(keyStatus))
         }
 
-        let addCertQuery: [String: Any] = [
+        var addCertQuery: [String: Any] = [
             kSecClass as String: kSecClassCertificate,
             kSecValueRef as String: secCert,
             kSecAttrLabel as String: identityLabel,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
         ]
+        if let appKC { addCertQuery[kSecUseKeychain as String] = appKC }
         let certStatus = SecItemAdd(addCertQuery as CFDictionary, nil)
         guard certStatus == errSecSuccess || certStatus == errSecDuplicateItem else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(certStatus))
         }
 
         var identity: SecIdentity?
-        let idStatus = SecIdentityCreateWithCertificate(nil, secCert, &identity)
+        let idStatus = SecIdentityCreateWithCertificate(appKC, secCert, &identity)
         guard idStatus == errSecSuccess, let identity else {
             throw NSError(domain: NSOSStatusErrorDomain, code: Int(idStatus))
         }
-
-        return (identity, certDER, Self.sha256Fingerprint(ofDER: certDER))
-    }
-
-    // MARK: Generic Password Helpers
-
-    private func readPassword(account: String) -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: servicePrefix,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var out: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &out) == errSecSuccess else { return nil }
-        return out as? Data
-    }
-
-    private func writePassword(_ data: Data, account: String) {
-        let match: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: servicePrefix,
-            kSecAttrAccount as String: account,
-        ]
-        let attrs: [String: Any] = [
-            kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
-        ]
-        if SecItemUpdate(match as CFDictionary, attrs as CFDictionary) == errSecItemNotFound {
-            var insert = match
-            insert.merge(attrs) { _, new in new }
-            SecItemAdd(insert as CFDictionary, nil)
-        }
+        return identity
     }
 }
 
-// MARK: - Minimal Standards-Compliant X.509 v3 DER Self-Signed Certificate Builder (ECDSA P-256 + SHA-256)
+// MARK: - Standards-Compliant RFC 5280 X.509 v3 DER Self-Signed Certificate Builder (ECDSA P-256 + SHA-256)
 
 enum X509SelfSignedBuilder {
 
@@ -243,27 +375,33 @@ enum X509SelfSignedBuilder {
         let commonNameOID: [UInt8] = [0x55, 0x04, 0x03]
 
         let sigAlg = derSequence(derOID(ecdsaWithSHA256OID))
-        let safeCN = String(commonName.prefix(60))
+        let safeCN = String(commonName.prefix(60)).filter { $0.isASCII && ($0.isLetter || $0.isNumber || " -_.".contains($0)) }
+        let finalCN = safeCN.isEmpty ? "DroidLink-Mac" : safeCN
         let name = derSequence(
             derSet(
                 derSequence(
-                    derOID(commonNameOID) + derUTF8String(safeCN)
+                    derOID(commonNameOID) + derUTF8String(finalCN)
                 )
             )
         )
-        let validity = derSequence(derGeneralizedTime(notBefore) + derGeneralizedTime(notAfter))
+        // RFC 5280 §4.1.2.5: dates prior to 2050 MUST use UTCTime (0x17)
+        let validity = derSequence(derRFC5280Time(notBefore) + derRFC5280Time(notAfter))
+        let pubKeyRaw = privateKey.publicKey.x963Representation
         let spki = derSequence(
             derSequence(derOID(ecPublicKeyOID) + derOID(prime256v1OID)) +
-            derBitString(privateKey.publicKey.x963Representation)
+            derBitString(pubKeyRaw)
         )
 
-        // X.509 v3 Extensions: BasicConstraints (CA=false) + ExtendedKeyUsage (serverAuth + clientAuth)
+        // X.509 v3 Extensions: SubjectKeyIdentifier + BasicConstraints (CA=false) + ExtendedKeyUsage (serverAuth + clientAuth)
+        let subjectKeyIdOID: [UInt8] = [0x55, 0x1D, 0x0E]
         let basicConstraintsOID: [UInt8] = [0x55, 0x1D, 0x13]
         let extKeyUsageOID: [UInt8] = [0x55, 0x1D, 0x25]
         let serverAuthOID: [UInt8] = [0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01]
         let clientAuthOID: [UInt8] = [0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x02]
 
+        let pubKeySHA1 = Data(Insecure.SHA1.hash(data: pubKeyRaw))
         let extensions = derExplicit(tag: 3, content: derSequence(
+            derSequence(derOID(subjectKeyIdOID) + derOctetString(derOctetString(pubKeySHA1))) +
             derSequence(derOID(basicConstraintsOID) + derOctetString(derSequence(Data()))) +
             derSequence(derOID(extKeyUsageOID) + derOctetString(derSequence(derOID(serverAuthOID) + derOID(clientAuthOID))))
         ))
@@ -310,11 +448,19 @@ enum X509SelfSignedBuilder {
         return derTag(0x02, Data(b))
     }
 
-    private static func derGeneralizedTime(_ date: Date) -> Data {
+    private static func derRFC5280Time(_ date: Date) -> Data {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0)!
+        let year = cal.component(.year, from: date)
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        formatter.dateFormat = "yyyyMMddHHmmss'Z'"
-        return derTag(0x18, Data(formatter.string(from: date).utf8))
+        if year < 2050 {
+            formatter.dateFormat = "yyMMddHHmmss'Z'"
+            return derTag(0x17, Data(formatter.string(from: date).utf8))
+        } else {
+            formatter.dateFormat = "yyyyMMddHHmmss'Z'"
+            return derTag(0x18, Data(formatter.string(from: date).utf8))
+        }
     }
 }

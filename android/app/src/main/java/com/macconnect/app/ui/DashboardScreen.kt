@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.text.format.Formatter
@@ -32,6 +33,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.macconnect.app.network.DiscoveredMacPeer
 import com.macconnect.app.network.PendingMacPairingPrompt
 import com.macconnect.app.security.IntegrityReport
@@ -63,7 +67,20 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
 
     var currentTab by remember { mutableStateOf(NavSection.HUB) }
     var showQrScanner by remember { mutableStateOf(false) }
+    var showManualCodeDialog by remember { mutableStateOf(false) }
     var permissionRefreshTick by remember { mutableIntStateOf(0) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                permissionRefreshTick++
+                repository.callAndSmsMonitor.refreshPermissions()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
 
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
@@ -89,19 +106,22 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                 title = {
                     Column {
                         Text(
-                            "MAC-CONNECT",
+                            "DROIDLINK",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            "Zero-Open Instant Continuity",
+                            "Your Android. Your Mac. One Ecosystem.",
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                 },
                 actions = {
+                    IconButton(onClick = { showManualCodeDialog = true }) {
+                        Icon(Icons.Default.Pin, contentDescription = "Pair with 6-Digit Code")
+                    }
                     IconButton(onClick = { showQrScanner = true }) {
                         Icon(Icons.Default.QrCodeScanner, contentDescription = "Pair Mac QR")
                     }
@@ -124,11 +144,14 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
         Box(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
             when (currentTab) {
                 NavSection.HUB -> HubTabContent(
+                    context = context,
+                    refreshKey = permissionRefreshTick,
                     connection = connectionState,
                     batteryPct = batteryStatus?.percent,
                     batteryCharging = batteryStatus?.isCharging == true,
                     discoveredMacs = discoveredMacs,
                     onScanQr = { showQrScanner = true },
+                    onEnterCode = { showManualCodeDialog = true },
                     onPickFiles = { filePicker.launch(arrayOf("*/*")) },
                     onSyncClipboard = { repository.clipboardBridge.readAndSendCurrentClipboard(force = true) },
                     onConnectPeer = { repository.sessionManager.connectOrPairDiscoveredMac(it) },
@@ -177,6 +200,18 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
         )
     }
 
+    if (showManualCodeDialog) {
+        ManualCodePairDialog(
+            initialHost = discoveredMacs.firstOrNull()?.let { "${it.hostIp}:${it.controlPort}" }.orEmpty(),
+            onPair = { hostPort, pin ->
+                if (repository.pairWithManualCode(hostPort, pin)) {
+                    showManualCodeDialog = false
+                }
+            },
+            onDismiss = { showManualCodeDialog = false }
+        )
+    }
+
     pendingPrompt?.let { prompt ->
         PairingPinDialog(
             prompt = prompt,
@@ -188,16 +223,23 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
 
 @Composable
 private fun HubTabContent(
+    context: Context,
+    refreshKey: Int,
     connection: ConnectionUiState,
     batteryPct: Int?,
     batteryCharging: Boolean,
     discoveredMacs: List<DiscoveredMacPeer>,
     onScanQr: () -> Unit,
+    onEnterCode: () -> Unit,
     onPickFiles: () -> Unit,
     onSyncClipboard: () -> Unit,
     onConnectPeer: (DiscoveredMacPeer) -> Unit,
     onDisconnect: () -> Unit
 ) {
+    val notifEnabled = remember(refreshKey) {
+        NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
@@ -209,8 +251,15 @@ private fun HubTabContent(
                 batteryPct = batteryPct,
                 batteryCharging = batteryCharging,
                 onScanQr = onScanQr,
+                onEnterCode = onEnterCode,
                 onDisconnect = onDisconnect
             )
+        }
+
+        if (!notifEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            item {
+                RestrictedSettingsHelperCard(context)
+            }
         }
 
         connection.lastStatusError?.let { err ->
@@ -250,7 +299,7 @@ private fun HubTabContent(
         }
 
         item {
-            Text("Passive Bonjour & P2P Discovery (_macconnect._tcp)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+            Text("Nearby Macs on Bonjour (_droidlink._tcp)", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         }
 
         if (discoveredMacs.isEmpty()) {
@@ -311,6 +360,7 @@ private fun ConnectionHeroCard(
     batteryPct: Int?,
     batteryCharging: Boolean,
     onScanQr: () -> Unit,
+    onEnterCode: () -> Unit,
     onDisconnect: () -> Unit
 ) {
     val gradient = if (connection.isConnected) {
@@ -350,7 +400,7 @@ private fun ConnectionHeroCard(
             }
 
             Text(
-                text = connection.activeMac?.name ?: "Mac-connect",
+                text = connection.activeMac?.name ?: "DroidLink Ready",
                 color = Color.White,
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold
@@ -359,12 +409,12 @@ private fun ConnectionHeroCard(
             Text(
                 text = if (connection.isConnected) {
                     buildString {
-                        append("X.509 Pinned + AES-256-GCM")
+                        append("Mutual TLS 1.3 Pinned")
                         connection.rttLatencyMs?.let { append(" · $it ms RTT") }
                         batteryPct?.let { append(" · $it%${if (batteryCharging) " ⚡" else ""}") }
                     }
                 } else {
-                    "Share any file from Gallery/Files via “Send via Mac-connect” — no need to open the app first."
+                    "Scan your Mac’s QR code, enter the 6-digit code shown on Mac, or tap your discovered Mac below."
                 },
                 color = Color.White.copy(alpha = 0.82f),
                 style = MaterialTheme.typography.bodyMedium
@@ -385,7 +435,15 @@ private fun ConnectionHeroCard(
                     ) {
                         Icon(Icons.Default.QrCodeScanner, contentDescription = null)
                         Spacer(Modifier.width(6.dp))
-                        Text("One-Time QR Pair")
+                        Text("Scan QR")
+                    }
+                    OutlinedButton(
+                        onClick = onEnterCode,
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White)
+                    ) {
+                        Icon(Icons.Default.Pin, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("6-Digit Code")
                     }
                 }
             }
@@ -439,7 +497,7 @@ private fun TransferTabContent(
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text("Multi-Threaded Resumable Transfer", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "Streams 256 KB chunks across 4 parallel TLS 1.3 lanes with automatic byte-offset resume and SHA-256 verification. Saved automatically into Downloads/Mac-connect.",
+                        "Streams 256 KB chunks across 4 parallel TLS 1.3 lanes with automatic byte-offset resume and SHA-256 verification. Saved automatically into Downloads/DroidLink.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -486,7 +544,7 @@ private fun TransferTabContent(
         if (jobs.isEmpty()) {
             item {
                 Text(
-                    "Queue idle. Share directly from Android Gallery or Files using “Send via Mac-connect”!",
+                    "Queue idle. Share directly from Android Gallery or Files using “Send via DroidLink”!",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -525,7 +583,7 @@ private fun TransferTabContent(
                             }
                             TransferJob.State.COMPLETED -> {
                                 Text(
-                                    "✓ SHA-256 Verified · Saved in Downloads/Mac-connect",
+                                    "✓ SHA-256 Verified · Saved in Downloads/DroidLink",
                                     color = MaterialTheme.colorScheme.primary,
                                     style = MaterialTheme.typography.labelMedium
                                 )
@@ -659,10 +717,16 @@ private fun SettingsAndPermissionsTab(
             Text("System Permissions", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
         }
 
+        if (!notifListenerEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            item {
+                RestrictedSettingsHelperCard(context)
+            }
+        }
+
         item {
             PermissionRowCard(
                 title = "Notification Mirroring & Replies",
-                subtitle = if (notifListenerEnabled) "Active" else "Mirrors notifications & inline replies to Mac",
+                subtitle = if (notifListenerEnabled) "Active" else "Tap Step 1 above first if Android greys out the toggle",
                 granted = notifListenerEnabled,
                 onGrant = {
                     context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -823,7 +887,7 @@ private fun SecurityAndDevicesTab(
         if (trustedMacs.isEmpty()) {
             item {
                 Text(
-                    "No paired Macs yet. Scan your Mac’s Mac-connect QR code once to establish permanent auto-trust.",
+                    "No paired Macs yet. Scan your Mac’s DroidLink QR code or enter its 6-digit code once to establish permanent auto-trust.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -884,7 +948,7 @@ private fun PairingPinDialog(
         title = { Text("Trust “${prompt.deviceName}”?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Confirm that Mac-connect on your Mac (${prompt.model}) displays this 6-digit PIN:")
+                Text("Confirm that DroidLink on your Mac (${prompt.model}) displays this 6-digit PIN:")
                 Text(
                     text = prompt.sasCode,
                     style = MaterialTheme.typography.headlineMedium,
@@ -898,6 +962,104 @@ private fun PairingPinDialog(
         },
         dismissButton = {
             TextButton(onClick = onDecline) { Text("Decline") }
+        }
+    )
+}
+
+@Composable
+private fun RestrictedSettingsHelperCard(context: Context) {
+    OutlinedCard(
+        modifier = Modifier.fillMaxWidth(),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.LockOpen, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(8.dp))
+                Text("Unlock Greyed-Out Notification Access (Android 13+)", fontWeight = FontWeight.Bold)
+            }
+            Text(
+                "Android 13+ blocks Notification Access for sideloaded APKs until unlocked once:\n" +
+                    "1. Tap “Step 1: Open App Info” → tap ⋮ (top-right corner) → tap “Allow restricted settings”.\n" +
+                    "2. Tap “Step 2: Enable Notification Access” and turn DroidLink ON.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(
+                    onClick = {
+                        val intent = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.fromParts("package", context.packageName, null)
+                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(intent)
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Step 1: App Info")
+                }
+                Button(
+                    onClick = {
+                        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        context.startActivity(intent)
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Step 2: Turn On")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ManualCodePairDialog(
+    initialHost: String,
+    onPair: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var hostInput by remember(initialHost) { mutableStateOf(initialHost) }
+    var codeInput by remember { mutableStateOf("") }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Default.Pin, contentDescription = null) },
+        title = { Text("Pair with Mac 6-Digit Code") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "Open DroidLink on your Mac → Pair Android Device → enter the Mac IP:Port and 6-Digit Pairing Code shown on screen:",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = hostInput,
+                    onValueChange = { hostInput = it },
+                    label = { Text("Mac IP Address (or IP:Port)") },
+                    placeholder = { Text("192.168.1.42:47921") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = codeInput,
+                    onValueChange = { codeInput = it.filter { ch -> ch.isLetterOrDigit() }.take(12) },
+                    label = { Text("6-Digit Pairing Code") },
+                    placeholder = { Text("482915") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onPair(hostInput, codeInput) },
+                enabled = hostInput.isNotBlank() && codeInput.length >= 6
+            ) {
+                Text("Pair Now")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
 }

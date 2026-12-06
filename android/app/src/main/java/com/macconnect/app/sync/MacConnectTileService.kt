@@ -20,7 +20,7 @@ class MacConnectTileService : TileService() {
 
         qsTile?.apply {
             state = if (conn.isConnected) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-            label = "Mac-connect"
+            label = "Sync Mac Clipboard"
             subtitle = when {
                 activeJob != null && activeJob.bytesPerSecond > 0 ->
                     "${Formatter.formatFileSize(this@MacConnectTileService, activeJob.bytesPerSecond)}/s"

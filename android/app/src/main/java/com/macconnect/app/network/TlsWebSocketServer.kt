@@ -160,8 +160,8 @@ class TlsWebSocketServer(
             socket.keepAlive = true
             val hostAddr = socket.inetAddress?.hostAddress.orEmpty()
             val isLoopback = hostAddr == "127.0.0.1" || hostAddr == "::1" || hostAddr.startsWith("::ffff:127.")
-            val cleanIp = hostAddr.removePrefix("::ffff:")
-            if (!isLoopback && !InputGuard.isLocalPeerIpv4(cleanIp)) {
+            val cleanIp = hostAddr.substringBefore('%').removePrefix("::ffff:")
+            if (!isLoopback && !InputGuard.isAllowedPeerAddress(cleanIp)) {
                 socket.close()
                 return
             }

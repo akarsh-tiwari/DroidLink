@@ -30,7 +30,7 @@ object RuntimeIntegrityGuard {
     fun evaluate(context: Context): IntegrityReport {
         val violations = mutableListOf<String>()
         val pkgName = context.packageName
-        if (pkgName != "com.macconnect.app") {
+        if (pkgName != "com.droidlink.app" && pkgName != "com.macconnect.app") {
             violations.add("package_id_tampered")
         }
 

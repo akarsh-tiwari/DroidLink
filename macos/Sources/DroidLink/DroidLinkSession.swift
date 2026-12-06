@@ -3,7 +3,7 @@ import Foundation
 import Network
 import Security
 
-/// Pending pairing prompt displayed in macOS UI when an un-paired Android device initiates pairing without a QR token.
+/// Pending pairing prompt displayed in macOS UI when an un-paired Android device initiates pairing without a QR/PIN proof.
 struct PendingPairingRequest: Identifiable, Equatable {
     let id: UUID
     let deviceId: String
@@ -19,9 +19,9 @@ enum ContinuityTransportKind: String, Equatable {
     case wifi = "Wi-Fi TLS"
 }
 
-/// Manages the encrypted TLS 1.2/1.3 WebSocket control plane (`NWListener` + `NWConnection`),
-/// Bonjour service advertisement (`_droidlink._tcp`), mutual X.509 certificate pinning,
-/// USB `adb forward` automatic transport preference, and exponential-backoff reconnection.
+/// Manages the encrypted TLS 1.2/1.3 RFC 6455 WebSocket control plane (`NWListener` + `NWConnection`),
+/// Bonjour service advertisement (`_droidlink._tcp`), QR + 6-digit PIN + SAS pairing,
+/// mutual X.509 certificate pinning, USB `adb forward` preference, and auto-reconnection.
 final class DroidLinkSessionManager: @unchecked Sendable {
 
     struct Callbacks {
@@ -29,6 +29,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         var onConnected: (_ device: TrustedAndroidDevice, _ transport: ContinuityTransportKind, _ peerHost: String) -> Void = { _, _, _ in }
         var onDisconnected: () -> Void = {}
         var onPairingPrompt: (PendingPairingRequest) -> Void = { _ in }
+        var onPairingFailed: (String) -> Void = { _ in }
         var onLatencyMs: (Int) -> Void = { _ in }
         var onBattery: (BatteryStatusPayload) -> Void = { _ in }
         var onClipboard: (ClipboardUpdatePayload) -> Void = { _ in }
@@ -54,6 +55,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
     private var pendingConnections: [UUID: PeerConnection] = [:]
     private var pendingPairingAnswers: [UUID: (Bool) -> Void] = [:]
     private var activeQRToken: String = PairingQRCode.randomString(24, from: "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
+    private var activePairingPIN: String = PairingQRCode.randomString(6, from: "0123456789")
     private var heartbeatTimer: DispatchSourceTimer?
     private var transferPort: Int = Int(DroidLinkProtocol.defaultTransferPort)
     private var listeningPort: UInt16 = DroidLinkProtocol.defaultControlPort
@@ -67,9 +69,14 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         queue.sync { activeQRToken }
     }
 
+    var currentPairingPIN: String {
+        queue.sync { activePairingPIN }
+    }
+
     func rotateQRToken() -> String {
         queue.sync {
             activeQRToken = PairingQRCode.randomString(24, from: "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
+            activePairingPIN = PairingQRCode.randomString(6, from: "0123456789")
             return activeQRToken
         }
     }
@@ -84,12 +91,17 @@ final class DroidLinkSessionManager: @unchecked Sendable {
     func startServer() {
         queue.async { [self] in
             guard listener == nil else { return }
-            guard let identityInfo = try? keychain.ensureIdentity(),
-                  let secIdentity = sec_identity_create(identityInfo.secIdentity) else { return }
+            let identityInfo: (secIdentity: SecIdentity, certDER: Data, fingerprint: String)
+            do {
+                identityInfo = try keychain.ensureIdentity()
+            } catch {
+                let msg = "Could not initialize Mac TLS identity: \(error.localizedDescription)"
+                DispatchQueue.main.async { self.callbacks.onPairingFailed(msg) }
+                return
+            }
+            guard let secIdentity = sec_identity_create(identityInfo.secIdentity) else { return }
 
-            let peerCertBox = PeerCertBox()
-            let parameters = Self.makeWebSocketTLSParameters(secIdentity: secIdentity, peerCertBox: peerCertBox, isServer: true)
-
+            let parameters = Self.makeRawTLSStreamParameters(secIdentity: secIdentity, peerCertBox: nil, isServer: true)
             let port = NWEndpoint.Port(rawValue: DroidLinkProtocol.defaultControlPort) ?? .any
             let created = (try? NWListener(using: parameters, on: port)) ?? (try? NWListener(using: parameters))
             guard let listener = created else { return }
@@ -167,11 +179,10 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         }
     }
 
-    // MARK: Outbound Dialing (USB Tunnel preferred over Wi-Fi!)
+    // MARK: Outbound Dialing (USB Tunnel preferred over Wi-Fi)
 
     func connectToUSB(localPort: Int = DroidLinkProtocol.usbForwardedControlPort) {
         queue.async { [self] in
-            // If already connected over USB, keep it! If connected over Wi-Fi, upgrade seamlessly to USB!
             if let active = activeConnection, active.transport == .usb, active.isOpen { return }
             dial(host: "127.0.0.1", port: localPort, transport: .usb, initiatePairing: false)
         }
@@ -180,7 +191,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
     func connectToPeer(host: String, port: Int, initiatePairing: Bool = false) {
         guard Validation.isPrivateLANIPv4(host), Validation.isValidPort(port) else { return }
         queue.async { [self] in
-            if activeConnection?.isOpen == true { return }
+            if activeConnection?.isOpen == true, !initiatePairing { return }
             dial(host: host, port: port, transport: .wifi, initiatePairing: initiatePairing)
         }
     }
@@ -188,15 +199,28 @@ final class DroidLinkSessionManager: @unchecked Sendable {
     func connectToBonjourEndpoint(_ peer: DiscoveredDroidLinkPeer, initiatePairing: Bool = false) {
         queue.async { [self] in
             if activeConnection?.isOpen == true, !initiatePairing { return }
-            guard let identityInfo = try? keychain.ensureIdentity(),
-                  let secIdentity = sec_identity_create(identityInfo.secIdentity) else { return }
+
+            // If Android advertised its exact LAN IPv4 in TXT, prefer direct IPv4 dial so explicitHost is immediately set!
+            if let ip = peer.hostIP, Validation.isPrivateLANIPv4(ip) {
+                dial(host: ip, port: peer.controlPort, transport: .wifi, initiatePairing: initiatePairing)
+                return
+            }
+
+            let identityInfo: (secIdentity: SecIdentity, certDER: Data, fingerprint: String)
+            do {
+                identityInfo = try keychain.ensureIdentity()
+            } catch {
+                DispatchQueue.main.async { self.callbacks.onPairingFailed(error.localizedDescription) }
+                return
+            }
+            guard let secIdentity = sec_identity_create(identityInfo.secIdentity) else { return }
 
             let key = "bonjour:\(peer.deviceId)"
             guard !dialingHosts.contains(key) else { return }
             dialingHosts.insert(key)
 
             let certBox = PeerCertBox()
-            let params = Self.makeWebSocketTLSParameters(secIdentity: secIdentity, peerCertBox: certBox, isServer: false)
+            let params = Self.makeRawTLSStreamParameters(secIdentity: secIdentity, peerCertBox: certBox, isServer: false)
             let nwConn = NWConnection(to: peer.endpoint, using: params)
             let wrapper = PeerConnection(nwConnection: nwConn, certBox: certBox, transport: .wifi,
                                          isOutbound: true, initiatePairing: initiatePairing,
@@ -204,7 +228,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             pendingConnections[wrapper.id] = wrapper
             setupHandlers(for: wrapper)
             nwConn.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + 8) { [weak self] in
+            queue.asyncAfter(deadline: .now() + 6) { [weak self] in
                 self?.dialingHosts.remove(key)
             }
         }
@@ -213,13 +237,22 @@ final class DroidLinkSessionManager: @unchecked Sendable {
     private func dial(host: String, port: Int, transport: ContinuityTransportKind, initiatePairing: Bool) {
         let key = "\(host):\(port)"
         guard !dialingHosts.contains(key),
-              let nwPort = NWEndpoint.Port(rawValue: UInt16(port)),
-              let identityInfo = try? keychain.ensureIdentity(),
-              let secIdentity = sec_identity_create(identityInfo.secIdentity) else { return }
+              let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else { return }
+
+        let identityInfo: (secIdentity: SecIdentity, certDER: Data, fingerprint: String)
+        do {
+            identityInfo = try keychain.ensureIdentity()
+        } catch {
+            if initiatePairing {
+                DispatchQueue.main.async { self.callbacks.onPairingFailed(error.localizedDescription) }
+            }
+            return
+        }
+        guard let secIdentity = sec_identity_create(identityInfo.secIdentity) else { return }
         dialingHosts.insert(key)
 
         let certBox = PeerCertBox()
-        let params = Self.makeWebSocketTLSParameters(secIdentity: secIdentity, peerCertBox: certBox, isServer: false)
+        let params = Self.makeRawTLSStreamParameters(secIdentity: secIdentity, peerCertBox: certBox, isServer: false)
         let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
         let nwConn = NWConnection(to: endpoint, using: params)
         let wrapper = PeerConnection(nwConnection: nwConn, certBox: certBox, transport: transport,
@@ -229,7 +262,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         pendingConnections[wrapper.id] = wrapper
         setupHandlers(for: wrapper)
         nwConn.start(queue: queue)
-        queue.asyncAfter(deadline: .now() + 6) { [weak self] in
+        queue.asyncAfter(deadline: .now() + 5) { [weak self] in
             self?.dialingHosts.remove(key)
         }
     }
@@ -239,7 +272,6 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             nwConn.cancel()
             return
         }
-        // Extract peer certificate from this connection's own TLS metadata upon ready!
         let certBox = PeerCertBox()
         let remoteHost = Self.extractHostString(nwConn.endpoint)
         let transport: ContinuityTransportKind = (remoteHost == "127.0.0.1" || remoteHost == "::1") ? .usb : .wifi
@@ -256,7 +288,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         nwConn.start(queue: queue)
     }
 
-    // MARK: Sending Typed Messages
+    // MARK: Sending Typed Messages over RFC 6455 WebSocket
 
     func send<P: Codable>(type: DroidLinkProtocol.MessageType, payload: P) {
         queue.async { [self] in
@@ -265,15 +297,50 @@ final class DroidLinkSessionManager: @unchecked Sendable {
     }
 
     private func sendEnvelope<P: Codable>(type: DroidLinkProtocol.MessageType, payload: P, on conn: PeerConnection?) {
-        guard let conn, conn.isOpen else { return }
+        guard let conn, conn.isOpen, conn.wsReady else { return }
         let env = DroidLinkEnvelope(type: type, deviceId: keychain.localDeviceId, payload: payload)
         guard let json = try? JSONEncoder().encode(env), json.count <= DroidLinkProtocol.maxControlFrameBytes else { return }
-        let metadata = NWProtocolWebSocket.Metadata(opcode: .text)
-        let context = NWConnection.ContentContext(identifier: "ws-text", metadata: [metadata])
-        conn.nwConnection.send(content: json, contentContext: context, isComplete: true, completion: .contentProcessed { _ in })
+        sendWebSocketFrame(opcode: 0x01, payload: json, on: conn)
     }
 
-    // MARK: Connection Lifecycle & TLS Certificate Pinning
+    private func sendWebSocketFrame(opcode: UInt8, payload: Data, on conn: PeerConnection) {
+        guard conn.isOpen else { return }
+        let maskClient = conn.isOutbound // RFC 6455: client->server frames MUST be masked; server->client MUST NOT.
+        var frame = Data()
+        frame.reserveCapacity(14 + payload.count)
+        frame.append(0x80 | (opcode & 0x0F))
+
+        let maskBit: UInt8 = maskClient ? 0x80 : 0x00
+        if payload.count <= 125 {
+            frame.append(maskBit | UInt8(payload.count))
+        } else if payload.count <= 65535 {
+            frame.append(maskBit | 126)
+            frame.append(UInt8((payload.count >> 8) & 0xFF))
+            frame.append(UInt8(payload.count & 0xFF))
+        } else {
+            frame.append(maskBit | 127)
+            let len = UInt64(payload.count)
+            for shift in stride(from: 56, through: 0, by: -8) {
+                frame.append(UInt8((len >> shift) & 0xFF))
+            }
+        }
+
+        if maskClient {
+            let mask = [UInt8](Data.random(4))
+            frame.append(contentsOf: mask)
+            var masked = [UInt8](payload)
+            for i in masked.indices {
+                masked[i] ^= mask[i & 3]
+            }
+            frame.append(contentsOf: masked)
+        } else {
+            frame.append(payload)
+        }
+
+        conn.nwConnection.send(content: frame, completion: .contentProcessed { _ in })
+    }
+
+    // MARK: Connection Lifecycle, RFC 6455 Upgrade & Frame Loop
 
     private func setupHandlers(for conn: PeerConnection) {
         conn.nwConnection.stateUpdateHandler = { [weak self, weak conn] state in
@@ -287,15 +354,17 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                 if conn.explicitHost == nil, let ep = conn.nwConnection.currentPath?.remoteEndpoint {
                     conn.explicitHost = Self.extractHostString(ep)
                 }
-                self.receiveNextWebSocketMessage(on: conn)
                 if conn.isOutbound {
-                    if conn.initiatePairing {
-                        self.sendPairRequest(on: conn)
-                    } else {
-                        self.sendHello(on: conn, isAck: false)
-                    }
+                    self.startClientWebSocketHandshake(on: conn)
                 }
-            case .failed, .cancelled:
+                self.readNextChunk(on: conn)
+            case .failed(let err):
+                if conn.isOutbound && conn.initiatePairing && !conn.wsReady {
+                    let msg = "Could not connect to Android device (\(err.localizedDescription)). Make sure DroidLink is open on your phone and on the same Wi-Fi."
+                    DispatchQueue.main.async { self.callbacks.onPairingFailed(msg) }
+                }
+                self.connectionClosed(conn)
+            case .cancelled:
                 self.connectionClosed(conn)
             default:
                 break
@@ -303,34 +372,177 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         }
     }
 
-    private func receiveNextWebSocketMessage(on conn: PeerConnection) {
+    private func startClientWebSocketHandshake(on conn: PeerConnection) {
+        let wsKey = Data.random(16).base64EncodedString()
+        let hostHeader = conn.explicitHost ?? "droidlink.local"
+        let req = "GET / HTTP/1.1\r\n" +
+                  "Host: \(hostHeader):\(DroidLinkProtocol.defaultControlPort)\r\n" +
+                  "Upgrade: websocket\r\n" +
+                  "Connection: Upgrade\r\n" +
+                  "Sec-WebSocket-Key: \(wsKey)\r\n" +
+                  "Sec-WebSocket-Version: 13\r\n\r\n"
+        conn.nwConnection.send(content: Data(req.utf8), completion: .contentProcessed { _ in })
+    }
+
+    private func readNextChunk(on conn: PeerConnection) {
         guard conn.isOpen else { return }
-        conn.nwConnection.receiveMessage { [weak self, weak conn] data, context, _, error in
+        conn.nwConnection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self, weak conn] data, _, isComplete, error in
             guard let self, let conn, conn.isOpen else { return }
             if error != nil {
                 self.connectionClosed(conn)
                 return
             }
-            if let data, !data.isEmpty, data.count <= DroidLinkProtocol.maxControlFrameBytes {
-                self.handleMessage(data, on: conn)
+            if let data, !data.isEmpty {
+                conn.rxBuffer.append(data)
+                if !self.processRxBuffer(on: conn) {
+                    self.connectionClosed(conn)
+                    return
+                }
+            }
+            if isComplete {
+                self.connectionClosed(conn)
+                return
             }
             if conn.isOpen {
-                self.receiveNextWebSocketMessage(on: conn)
+                self.readNextChunk(on: conn)
             }
         }
     }
 
+    private func processRxBuffer(on conn: PeerConnection) -> Bool {
+        if !conn.wsReady {
+            guard let sepRange = conn.rxBuffer.range(of: Data("\r\n\r\n".utf8)) else {
+                return conn.rxBuffer.count <= 8192
+            }
+            let headerData = conn.rxBuffer.subdata(in: conn.rxBuffer.startIndex..<sepRange.lowerBound)
+            conn.rxBuffer.removeSubrange(conn.rxBuffer.startIndex..<sepRange.upperBound)
+            guard let headerStr = String(data: headerData, encoding: .utf8) else { return false }
+
+            if conn.isOutbound {
+                let firstLine = headerStr.components(separatedBy: "\r\n").first ?? ""
+                guard firstLine.hasPrefix("HTTP/1.1 101") else { return false }
+                conn.wsReady = true
+                if conn.initiatePairing {
+                    sendPairRequest(on: conn)
+                } else {
+                    sendHello(on: conn, isAck: false)
+                }
+            } else {
+                let lines = headerStr.components(separatedBy: "\r\n")
+                guard let first = lines.first, first.hasPrefix("GET ") else { return false }
+                var secKey: String?
+                var hasUpgrade = false
+                for line in lines.dropFirst() {
+                    guard let colon = line.firstIndex(of: ":") else { continue }
+                    let k = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                    let v = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                    if k == "sec-websocket-key" { secKey = v }
+                    if k == "upgrade", v.lowercased().contains("websocket") { hasUpgrade = true }
+                }
+                guard let key = secKey, !key.isEmpty, hasUpgrade else { return false }
+                let magic = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+                let accept = Data(Insecure.SHA1.hash(data: Data(magic.utf8))).base64EncodedString()
+                let resp = "HTTP/1.1 101 Switching Protocols\r\n" +
+                           "Upgrade: websocket\r\n" +
+                           "Connection: Upgrade\r\n" +
+                           "Sec-WebSocket-Accept: \(accept)\r\n\r\n"
+                conn.wsReady = true
+                conn.nwConnection.send(content: Data(resp.utf8), completion: .contentProcessed { _ in })
+            }
+        }
+
+        // Parse RFC 6455 WebSocket frames
+        while conn.isOpen, conn.rxBuffer.count >= 2 {
+            let b0 = conn.rxBuffer[conn.rxBuffer.startIndex]
+            let b1 = conn.rxBuffer[conn.rxBuffer.startIndex + 1]
+            let fin = (b0 & 0x80) != 0
+            let opcode = b0 & 0x0F
+            let masked = (b1 & 0x80) != 0
+            var payloadLen = Int(b1 & 0x7F)
+            var headerSize = 2
+
+            if payloadLen == 126 {
+                guard conn.rxBuffer.count >= 4 else { return true }
+                let hi = Int(conn.rxBuffer[conn.rxBuffer.startIndex + 2])
+                let lo = Int(conn.rxBuffer[conn.rxBuffer.startIndex + 3])
+                payloadLen = (hi << 8) | lo
+                headerSize = 4
+            } else if payloadLen == 127 {
+                guard conn.rxBuffer.count >= 10 else { return true }
+                var len64: UInt64 = 0
+                for idx in 2..<10 {
+                    len64 = (len64 << 8) | UInt64(conn.rxBuffer[conn.rxBuffer.startIndex + idx])
+                }
+                guard len64 <= UInt64(DroidLinkProtocol.maxControlFrameBytes) else { return false }
+                payloadLen = Int(len64)
+                headerSize = 10
+            }
+
+            guard payloadLen >= 0 && payloadLen <= DroidLinkProtocol.maxControlFrameBytes else { return false }
+            let maskBytesCount = masked ? 4 : 0
+            let totalFrameSize = headerSize + maskBytesCount + payloadLen
+            guard conn.rxBuffer.count >= totalFrameSize else { return true }
+
+            let base = conn.rxBuffer.startIndex
+            var payload: Data
+            if masked {
+                let m0 = conn.rxBuffer[base + headerSize]
+                let m1 = conn.rxBuffer[base + headerSize + 1]
+                let m2 = conn.rxBuffer[base + headerSize + 2]
+                let m3 = conn.rxBuffer[base + headerSize + 3]
+                let mask = [m0, m1, m2, m3]
+                let rawSlice = conn.rxBuffer.subdata(in: (base + headerSize + 4)..<(base + totalFrameSize))
+                var bytes = [UInt8](rawSlice)
+                for i in bytes.indices {
+                    bytes[i] ^= mask[i & 3]
+                }
+                payload = Data(bytes)
+            } else {
+                payload = conn.rxBuffer.subdata(in: (base + headerSize)..<(base + totalFrameSize))
+            }
+            conn.rxBuffer.removeSubrange(base..<(base + totalFrameSize))
+
+            switch opcode {
+            case 0x01: // Text frame
+                if fin {
+                    handleMessage(payload, on: conn)
+                } else {
+                    conn.fragmentBuffer = payload
+                    conn.assemblingText = true
+                }
+            case 0x00: // Continuation frame
+                guard conn.assemblingText else { return false }
+                guard conn.fragmentBuffer.count + payload.count <= DroidLinkProtocol.maxControlFrameBytes else { return false }
+                conn.fragmentBuffer.append(payload)
+                if fin {
+                    conn.assemblingText = false
+                    let complete = conn.fragmentBuffer
+                    conn.fragmentBuffer.removeAll(keepingCapacity: false)
+                    handleMessage(complete, on: conn)
+                }
+            case 0x08: // Close
+                return false
+            case 0x09: // Ping -> reply Pong
+                sendWebSocketFrame(opcode: 0x0A, payload: payload.prefix(125), on: conn)
+            case 0x0A: // Pong
+                conn.lastSeenAt = Date()
+            default:
+                break
+            }
+        }
+        return true
+    }
+
     private func handleMessage(_ data: Data, on conn: PeerConnection) {
         guard let header = try? JSONDecoder().decode(DroidLinkEnvelopeHeader.self, from: data),
-              header.v == DroidLinkProtocol.version,
+              (1...2).contains(header.v),
               Validation.isSafeIdentifier(header.deviceId) else {
             conn.close()
             return
         }
         conn.lastSeenAt = Date()
 
-        // Ensure TLS peer certificate fingerprint was verified during handshake!
-        guard let actualPeerFp = (conn.peerCertFingerprint ?? Self.extractPeerFingerprintFromMetadata(conn.nwConnection))?.uppercased(),
+        guard let actualPeerFp = (conn.peerCertFingerprint ?? Self.extractPeerFingerprintFromMetadata(conn.nwConnection) ?? conn.certBox.fingerprint)?.uppercased(),
               Validation.isValidSHA256Hex(actualPeerFp) else {
             conn.close()
             return
@@ -406,11 +618,12 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                 keychain.saveTrustedDevice(trusted)
                 promoteToActive(conn, device: trusted)
             } else {
+                let reason = env.payload.reason ?? "Android declined pairing"
+                DispatchQueue.main.async { self.callbacks.onPairingFailed(reason) }
                 conn.close()
             }
 
         default:
-            // ALL other messages strictly require an already-authenticated & promoted trusted session!
             guard conn === activeConnection, conn.trustedDevice != nil else {
                 conn.close()
                 return
@@ -422,6 +635,11 @@ final class DroidLinkSessionManager: @unchecked Sendable {
     private func handlePairRequest(_ env: DroidLinkEnvelope<PairRequestPayload>, actualPeerFp: String, on conn: PeerConnection) {
         let expectedQRProof = DroidLinkProtocol.qrPairingProof(
             token: activeQRToken,
+            clientFingerprint: actualPeerFp,
+            serverFingerprint: conn.localFingerprint
+        )
+        let expectedPINProof = DroidLinkProtocol.qrPairingProof(
+            token: activePairingPIN,
             clientFingerprint: actualPeerFp,
             serverFingerprint: conn.localFingerprint
         )
@@ -438,8 +656,8 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             )
             self.sendEnvelope(type: .pairResponse, payload: resp, on: conn)
             if accepted {
-                // Rotate one-time QR token after successful pairing!
                 self.activeQRToken = PairingQRCode.randomString(24, from: "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
+                self.activePairingPIN = PairingQRCode.randomString(6, from: "0123456789")
                 let trusted = TrustedAndroidDevice(
                     deviceId: env.deviceId,
                     name: QuickShareInbound.cleanLabel(env.payload.deviceName, fallback: "Android Phone"),
@@ -458,13 +676,17 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             }
         }
 
-        // If valid one-time QR proof was scanned directly from Mac screen, user already explicitly initiated QR pairing!
-        if let proof = env.payload.qrProof?.uppercased(), proof == expectedQRProof {
+        // Auto-trust if QR token proof, 6-digit PIN proof, or already-pinned X.509 certificate matches!
+        if let proof = env.payload.qrProof?.uppercased(),
+           (proof == expectedQRProof || proof == expectedPINProof) {
+            completeDecision(true)
+            return
+        }
+        if keychain.isTrusted(fingerprint: actualPeerFp) != nil {
             completeDecision(true)
             return
         }
 
-        // Otherwise prompt Mac user with 6-digit SAS verification dialog!
         let reqId = UUID()
         let sas = DroidLinkProtocol.sasCode(fingerprintA: actualPeerFp, fingerprintB: conn.localFingerprint)
         let prompt = PendingPairingRequest(
@@ -558,7 +780,6 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         pendingConnections.removeValue(forKey: conn.id)
         conn.trustedDevice = device
 
-        // Automatic USB preference: if we already have an active USB connection and a Wi-Fi connection arrives, keep USB!
         if let existing = activeConnection, existing !== conn, existing.isOpen {
             if existing.transport == .usb && conn.transport == .wifi {
                 conn.close()
@@ -575,6 +796,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
 
     private func connectionClosed(_ conn: PeerConnection) {
         conn.isOpen = false
+        conn.wsReady = false
         pendingConnections.removeValue(forKey: conn.id)
         if activeConnection === conn {
             activeConnection = nil
@@ -612,7 +834,8 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         guard let listener, let identity = try? keychain.ensureIdentity() else { return }
         let shortFp = String(identity.fingerprint.prefix(16))
         let macName = QuickShareReceiver.macName()
-        let txt = NWTXTRecord([
+        let lanIP = MacNetwork.localLANIPv4Addresses().first ?? ""
+        var dict: [String: String] = [
             "v": String(DroidLinkProtocol.version),
             "id": keychain.localDeviceId,
             "name": macName,
@@ -621,12 +844,13 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             "ws": String(listeningPort),
             "xfer": String(transferPort),
             "fp": shortFp,
-        ])
+        ]
+        if !lanIP.isEmpty { dict["ip"] = lanIP }
         listener.service = NWListener.Service(
             name: "DroidLink-\(macName)",
             type: DroidLinkProtocol.bonjourServiceType,
             domain: nil,
-            txtRecord: txt
+            txtRecord: NWTXTRecord(dict)
         )
     }
 
@@ -636,7 +860,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         timer.schedule(deadline: .now() + 10, repeating: 10)
         timer.setEventHandler { [weak self] in
             guard let self, let active = self.activeConnection, active.isOpen else { return }
-            if Date().timeIntervalSince(active.lastSeenAt) > 35 {
+            if Date().timeIntervalSince(active.lastSeenAt) > 45 {
                 active.close()
                 return
             }
@@ -647,7 +871,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         heartbeatTimer = timer
     }
 
-    // MARK: TLS + WebSocket Network.framework Configuration
+    // MARK: TLS Stream Configuration
 
     static func makeTLSParameters(secIdentity: sec_identity_t, peerCertBox: PeerCertBox?, isServer: Bool) -> NWProtocolTLS.Options {
         let tls = NWProtocolTLS.Options()
@@ -673,18 +897,14 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         return tls
     }
 
-    private static func makeWebSocketTLSParameters(secIdentity: sec_identity_t, peerCertBox: PeerCertBox, isServer: Bool) -> NWParameters {
+    private static func makeRawTLSStreamParameters(secIdentity: sec_identity_t, peerCertBox: PeerCertBox?, isServer: Bool) -> NWParameters {
         let tls = makeTLSParameters(secIdentity: secIdentity, peerCertBox: peerCertBox, isServer: isServer)
         let tcp = NWProtocolTCP.Options()
+        tcp.noDelay = true
         tcp.enableKeepalive = true
         tcp.keepaliveIdle = 15
         let params = NWParameters(tls: tls, tcp: tcp)
         params.includePeerToPeer = true
-
-        let ws = NWProtocolWebSocket.Options()
-        ws.autoReplyPing = true
-        ws.maximumMessageSize = DroidLinkProtocol.maxControlFrameBytes
-        params.defaultProtocolStack.applicationProtocols.insert(ws, at: 0)
         return params
     }
 
@@ -737,6 +957,10 @@ private final class PeerConnection {
     var peerCertFingerprint: String?
     var trustedDevice: TrustedAndroidDevice?
     var isOpen = false
+    var wsReady = false
+    var rxBuffer = Data()
+    var fragmentBuffer = Data()
+    var assemblingText = false
     var lastSeenAt = Date()
 
     init(nwConnection: NWConnection, certBox: PeerCertBox, transport: ContinuityTransportKind,
@@ -751,6 +975,7 @@ private final class PeerConnection {
 
     func close() {
         isOpen = false
+        wsReady = false
         nwConnection.cancel()
     }
 }
