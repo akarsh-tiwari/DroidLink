@@ -1,0 +1,74 @@
+{
+  "name": "Mac-connect Instant Continuity Protocol",
+  "appName": "Mac-connect",
+  "version": 2,
+  "minCompatibleVersion": 1,
+  "uriScheme": "macconnect",
+  "bonjourServiceType": "_macconnect._tcp",
+  "defaultSaveSubfolder": "Mac-connect",
+  "defaultPorts": {
+    "controlTlsWebSocket": 47921,
+    "fileTransferTlsTcp": 47922,
+    "usbForwardedControl": 47931,
+    "usbForwardedTransfer": 47932
+  },
+  "encryption": {
+    "transport": "Mutual TLS 1.3 (ECDSA P-256 X.509 Certificate Pinning)",
+    "sessionLayer": "Ephemeral ECDH / X25519 + HKDF-SHA256 + AES-256-GCM",
+    "fileIntegrity": "Streaming SHA-256 per file + resumable .part verification"
+  },
+  "limits": {
+    "maxControlFrameBytes": 2097152,
+    "maxTransferHeaderBytes": 65536,
+    "maxClipboardImageBytes": 2097152,
+    "maxFilesPerOffer": 1000,
+    "fileChunkSizeBytes": 262144,
+    "parallelTransferStreams": 4,
+    "keepaliveIdleSeconds": 30,
+    "keepaliveTimeoutSeconds": 75
+  },
+  "txtRecordKeys": {
+    "v": "Protocol version ('2')",
+    "id": "Persistent device UUID",
+    "name": "Sanitized human-readable device name",
+    "plat": "'macos', 'android', or 'windows'",
+    "model": "Hardware model identifier",
+    "ws": "TLS 1.3 WebSocket control port",
+    "xfer": "TLS 1.3 TCP chunked file transfer port",
+    "fp": "First 16 uppercase hex chars of DER X.509 SHA-256 fingerprint",
+    "p2p": "Supports Wi-Fi Direct / link-local P2P ('1')"
+  },
+  "messageTypes": [
+    "hello",
+    "hello_ack",
+    "pair_request",
+    "pair_response",
+    "pair_revoke",
+    "ping",
+    "pong",
+    "battery_status",
+    "clipboard_update",
+    "notification_post",
+    "notification_dismiss",
+    "notification_reply",
+    "call_event",
+    "call_action",
+    "sms_event",
+    "sms_reply",
+    "transfer_offer",
+    "transfer_accept",
+    "transfer_reject",
+    "transfer_cancel",
+    "transfer_progress",
+    "transfer_complete",
+    "url_share",
+    "text_share"
+  ],
+  "binaryTransferStatusBytes": {
+    "REJECTED": 0,
+    "READY": 1,
+    "VERIFIED_OK": 2,
+    "HASH_MISMATCH": 3,
+    "RESUME_OFFSET": 4
+  }
+}

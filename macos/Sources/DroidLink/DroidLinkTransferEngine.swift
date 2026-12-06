@@ -1,0 +1,702 @@
+import AppKit
+import CryptoKit
+import Darwin
+import Foundation
+import Network
+import UniformTypeIdentifiers
+
+/// UI model for a DroidLink AirDrop-style file transfer session (inbound or outbound).
+struct ContinuityTransferJob: Identifiable, Equatable {
+    enum Direction: String, Equatable { case outbound = "Sending to Android", inbound = "Receiving from Android" }
+    enum Status: Equatable {
+        case waitingApproval
+        case transferring
+        case completed([URL])
+        case cancelled
+        case failed(String)
+    }
+
+    let id: String // sessionId
+    var direction: Direction
+    var peerName: String
+    var fileNames: [String]
+    var totalBytes: Int64
+    var transferredBytes: Int64
+    var status: Status
+    var sourceURLs: [URL] // kept for one-click Retry on outbound transfers!
+    var startedAt: Date
+
+    var fraction: Double {
+        totalBytes > 0 ? min(1.0, Double(transferredBytes) / Double(totalBytes)) : 0
+    }
+
+    var canRetry: Bool {
+        guard direction == .outbound, !sourceURLs.isEmpty else { return false }
+        switch status {
+        case .failed, .cancelled: return true
+        default: return false
+        }
+    }
+}
+
+/// High-speed TLS TCP Binary File Transfer Engine (Mac ↔ Android, Wi-Fi & USB Tunnel)
+/// with streaming SHA-256 integrity verification, O_EXCL non-destructive Downloads saving,
+/// macOS quarantine tagging, progress reporting, cancellation, and retry.
+final class DroidLinkTransferEngine: @unchecked Sendable {
+
+    var onListening: ((UInt16) -> Void)?
+    var onJobUpdated: ((ContinuityTransferJob) -> Void)?
+    var sendControlOffer: ((TransferOfferPayload) -> Void)?
+    var sendControlDecision: ((TransferDecisionPayload) -> Void)?
+    var sendControlCancel: ((TransferCancelPayload) -> Void)?
+    var sendControlComplete: ((TransferCompletePayload) -> Void)?
+
+    private let queue = DispatchQueue(label: "com.droidlink.transfers.tls", qos: .userInitiated)
+    private let keychain: DroidLinkKeychain
+    private var listener: NWListener?
+    private var listeningPort: UInt16 = DroidLinkProtocol.defaultTransferPort
+
+    private var outboundSessions: [String: OutboundSession] = [:]
+    private var inboundSessions: [String: InboundSession] = [:]
+
+    init(keychain: DroidLinkKeychain = .shared) {
+        self.keychain = keychain
+    }
+
+    var port: Int {
+        queue.sync { Int(listeningPort) }
+    }
+
+    func startServer() {
+        queue.async { [self] in
+            guard listener == nil,
+                  let identityInfo = try? keychain.ensureIdentity(),
+                  let secIdentity = sec_identity_create(identityInfo.secIdentity) else { return }
+
+            let tls = DroidLinkSessionManager.makeTLSParameters(secIdentity: secIdentity, peerCertBox: nil, isServer: true)
+            let tcp = NWProtocolTCP.Options()
+            tcp.noDelay = true
+            let params = NWParameters(tls: tls, tcp: tcp)
+            params.includePeerToPeer = true
+
+            let preferredPort = NWEndpoint.Port(rawValue: DroidLinkProtocol.defaultTransferPort) ?? .any
+            let created = (try? NWListener(using: params, on: preferredPort)) ?? (try? NWListener(using: params))
+            guard let listener = created else { return }
+
+            listener.newConnectionHandler = { [weak self] conn in
+                self?.acceptInboundStream(conn)
+            }
+            listener.stateUpdateHandler = { [weak self, weak listener] state in
+                guard let self, let listener, self.listener === listener else { return }
+                if case .ready = state, let actual = listener.port?.rawValue {
+                    self.listeningPort = actual
+                    DispatchQueue.main.async { self.onListening?(actual) }
+                }
+            }
+            self.listener = listener
+            listener.start(queue: queue)
+        }
+    }
+
+    func stop() {
+        queue.async { [self] in
+            listener?.cancel()
+            listener = nil
+            for s in outboundSessions.values { s.cancel() }
+            for s in inboundSessions.values { s.cleanupPartialFiles() }
+            outboundSessions.removeAll()
+            inboundSessions.removeAll()
+        }
+    }
+
+    // MARK: Outbound (Mac → Android)
+
+    func startOutbound(urls: [URL], peerName: String, peerHost: String, peerTransferPort: Int) {
+        let regularFiles = urls.filter { url in
+            guard url.isFileURL else { return false }
+            let vals = try? url.resourceValues(forKeys: [.isRegularFileKey])
+            return vals?.isRegularFile == true
+        }
+        guard !regularFiles.isEmpty, regularFiles.count <= DroidLinkProtocol.maxFilesPerOffer else { return }
+
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            var descriptors: [TransferFileDescriptor] = []
+            var fileMap: [String: URL] = [:]
+            var totalBytes: Int64 = 0
+
+            for url in regularFiles {
+                guard let sizeVal = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize,
+                      let sha = Self.sha256OfFile(at: url) else { continue }
+                let size = Int64(sizeVal)
+                let cleanName = QuickShareInbound.cleanFileName(url.lastPathComponent)
+                let ext = url.pathExtension
+                let mime = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
+                let fid = UUID().uuidString
+                descriptors.append(TransferFileDescriptor(fileId: fid, name: cleanName, size: size, mimeType: mime, sha256: sha))
+                fileMap[fid] = url
+                totalBytes += size
+            }
+            guard !descriptors.isEmpty else { return }
+
+            let sessionId = UUID().uuidString
+            let secret = PairingQRCode.randomString(32, from: "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
+            let offer = TransferOfferPayload(
+                sessionId: sessionId,
+                sessionSecret: secret,
+                senderName: QuickShareReceiver.macName(),
+                files: descriptors,
+                totalBytes: totalBytes,
+                transferPort: self.port
+            )
+
+            let job = ContinuityTransferJob(
+                id: sessionId,
+                direction: .outbound,
+                peerName: peerName,
+                fileNames: descriptors.map(\.name),
+                totalBytes: totalBytes,
+                transferredBytes: 0,
+                status: .waitingApproval,
+                sourceURLs: regularFiles,
+                startedAt: Date()
+            )
+
+            queue.async { [self] in
+                outboundSessions[sessionId] = OutboundSession(
+                    offer: offer,
+                    fileURLs: fileMap,
+                    peerHost: peerHost,
+                    defaultPeerPort: peerTransferPort,
+                    job: job
+                )
+                emit(job)
+                DispatchQueue.main.async { self.sendControlOffer?(offer) }
+            }
+        }
+    }
+
+    func handlePeerDecision(_ decision: TransferDecisionPayload, usbActive: Bool) {
+        queue.async { [self] in
+            guard let session = outboundSessions[decision.sessionId] else { return }
+            guard decision.accepted else {
+                session.job.status = .failed(decision.reason ?? "Declined on Android")
+                emit(session.job)
+                outboundSessions.removeValue(forKey: decision.sessionId)
+                return
+            }
+            session.job.status = .transferring
+            emit(session.job)
+            let targetHost = usbActive ? "127.0.0.1" : session.peerHost
+            let targetPort = usbActive ? DroidLinkProtocol.usbForwardedTransferPort : decision.transferPort
+            streamOutboundFiles(session: session, host: targetHost, port: targetPort)
+        }
+    }
+
+    private func streamOutboundFiles(session: OutboundSession, host: String, port: Int) {
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            guard Validation.isLoopbackOrPrivateLANIPv4(host), Validation.isValidPort(port),
+                  let identityInfo = try? keychain.ensureIdentity(),
+                  let secIdentity = sec_identity_create(identityInfo.secIdentity) else {
+                failOutbound(sessionId: session.offer.sessionId, reason: "Invalid peer transfer address")
+                return
+            }
+
+            var cumulativeSent: Int64 = 0
+            for descriptor in session.offer.files {
+                if session.isCancelled { return }
+                guard let fileURL = session.fileURLs[descriptor.fileId] else { continue }
+                let ok = sendSingleFileBlocking(
+                    fileURL: fileURL,
+                    descriptor: descriptor,
+                    session: session,
+                    host: host,
+                    port: port,
+                    secIdentity: secIdentity,
+                    cumulativeSent: &cumulativeSent
+                )
+                if !ok {
+                    if !session.isCancelled {
+                        failOutbound(sessionId: session.offer.sessionId, reason: "Transfer interrupted or failed SHA-256 verification")
+                    }
+                    return
+                }
+            }
+
+            queue.async { [self] in
+                guard let current = outboundSessions.removeValue(forKey: session.offer.sessionId) else { return }
+                current.job.transferredBytes = current.job.totalBytes
+                current.job.status = .completed(Array(current.fileURLs.values))
+                emit(current.job)
+                let complete = TransferCompletePayload(sessionId: session.offer.sessionId, verifiedCount: session.offer.files.count)
+                DispatchQueue.main.async { self.sendControlComplete?(complete) }
+            }
+        }
+    }
+
+    private func sendSingleFileBlocking(
+        fileURL: URL,
+        descriptor: TransferFileDescriptor,
+        session: OutboundSession,
+        host: String,
+        port: Int,
+        secIdentity: sec_identity_t,
+        cumulativeSent: inout Int64
+    ) -> Bool {
+        guard let reader = try? FileHandle(forReadingFrom: fileURL),
+              let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else { return false }
+        defer { try? reader.close() }
+
+        let certBox = PeerCertBox()
+        let tls = DroidLinkSessionManager.makeTLSParameters(secIdentity: secIdentity, peerCertBox: certBox, isServer: false)
+        let params = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        let conn = NWConnection(to: .hostPort(host: NWEndpoint.Host(host), port: nwPort), using: params)
+        session.setActiveConnection(conn)
+
+        let readySem = DispatchSemaphore(value: 0)
+        var connected = false
+        conn.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                connected = true
+                readySem.signal()
+            case .failed, .cancelled:
+                readySem.signal()
+            default:
+                break
+            }
+        }
+        conn.start(queue: DispatchQueue.global(qos: .userInitiated))
+        if readySem.wait(timeout: .now() + 12) == .timedOut || !connected {
+            conn.cancel()
+            return false
+        }
+
+        // Verify peer cert is in our Keychain trusted store!
+        guard let peerFp = certBox.fingerprint, keychain.isTrusted(fingerprint: peerFp) != nil else {
+            conn.cancel()
+            return false
+        }
+
+        let header = BinaryStreamHeader(
+            sessionId: session.offer.sessionId,
+            sessionSecret: session.offer.sessionSecret,
+            fileId: descriptor.fileId,
+            name: descriptor.name,
+            size: descriptor.size,
+            sha256: descriptor.sha256,
+            offset: 0
+        )
+        guard let headerJSON = try? JSONEncoder().encode(header) else {
+            conn.cancel()
+            return false
+        }
+        var lengthPrefix = Data([
+            UInt8((headerJSON.count >> 24) & 0xFF),
+            UInt8((headerJSON.count >> 16) & 0xFF),
+            UInt8((headerJSON.count >> 8) & 0xFF),
+            UInt8(headerJSON.count & 0xFF),
+        ])
+        lengthPrefix.append(headerJSON)
+
+        guard Self.sendSync(conn, data: lengthPrefix),
+              let readyByte = Self.receiveExactSync(conn, length: 1)?.first,
+              readyByte == DroidLinkProtocol.BinaryStatus.ready.rawValue else {
+            conn.cancel()
+            return false
+        }
+
+        var remaining = descriptor.size
+        var lastReport = Date.distantPast
+        while remaining > 0 {
+            if session.isCancelled {
+                conn.cancel()
+                return false
+            }
+            let chunkLen = Int(min(Int64(DroidLinkProtocol.fileChunkSize), remaining))
+            guard let chunk = try? reader.read(upToCount: chunkLen), !chunk.isEmpty else {
+                conn.cancel()
+                return false
+            }
+            guard Self.sendSync(conn, data: chunk) else {
+                conn.cancel()
+                return false
+            }
+            remaining -= Int64(chunk.count)
+            cumulativeSent += Int64(chunk.count)
+
+            let now = Date()
+            if now.timeIntervalSince(lastReport) >= 0.12 || remaining == 0 {
+                lastReport = now
+                let totalNow = cumulativeSent
+                queue.async { [self] in
+                    if let s = outboundSessions[session.offer.sessionId] {
+                        s.job.transferredBytes = totalNow
+                        emit(s.job)
+                    }
+                }
+            }
+        }
+
+        let statusByte = Self.receiveExactSync(conn, length: 1)?.first
+        conn.cancel()
+        return statusByte == DroidLinkProtocol.BinaryStatus.verifiedOK.rawValue
+    }
+
+    private func failOutbound(sessionId: String, reason: String) {
+        queue.async { [self] in
+            guard let s = outboundSessions.removeValue(forKey: sessionId) else { return }
+            s.job.status = .failed(reason)
+            emit(s.job)
+        }
+    }
+
+    // MARK: Inbound (Android → Mac Downloads with SHA-256 & Quarantine)
+
+    func handleInboundOffer(_ offer: TransferOfferPayload, autoAcceptTrusted: Bool = true) {
+        queue.async { [self] in
+            guard offer.files.count > 0, offer.files.count <= DroidLinkProtocol.maxFilesPerOffer,
+                  let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else {
+                let reject = TransferDecisionPayload(sessionId: offer.sessionId, accepted: false, reason: "Invalid offer", transferPort: Int(listeningPort))
+                DispatchQueue.main.async { self.sendControlDecision?(reject) }
+                return
+            }
+
+            if let free = try? downloads.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+                .volumeAvailableCapacityForImportantUsage, free < offer.totalBytes + 50_000_000 {
+                let reject = TransferDecisionPayload(sessionId: offer.sessionId, accepted: false, reason: "Insufficient disk space on Mac", transferPort: Int(listeningPort))
+                DispatchQueue.main.async { self.sendControlDecision?(reject) }
+                return
+            }
+
+            let job = ContinuityTransferJob(
+                id: offer.sessionId,
+                direction: .inbound,
+                peerName: QuickShareInbound.cleanLabel(offer.senderName, fallback: "Android Phone"),
+                fileNames: offer.files.map { QuickShareInbound.cleanFileName($0.name) },
+                totalBytes: offer.totalBytes,
+                transferredBytes: 0,
+                status: autoAcceptTrusted ? .transferring : .waitingApproval,
+                sourceURLs: [],
+                startedAt: Date()
+            )
+            inboundSessions[offer.sessionId] = InboundSession(offer: offer, saveFolder: downloads, job: job)
+            emit(job)
+
+            if autoAcceptTrusted {
+                let accept = TransferDecisionPayload(sessionId: offer.sessionId, accepted: true, reason: nil, transferPort: Int(listeningPort))
+                DispatchQueue.main.async { self.sendControlDecision?(accept) }
+            }
+        }
+    }
+
+    func cancelSession(_ sessionId: String) {
+        queue.async { [self] in
+            if let out = outboundSessions.removeValue(forKey: sessionId) {
+                out.cancel()
+                out.job.status = .cancelled
+                emit(out.job)
+                DispatchQueue.main.async { self.sendControlCancel?(TransferCancelPayload(sessionId: sessionId, reason: "Cancelled on Mac")) }
+            }
+            if let inb = inboundSessions.removeValue(forKey: sessionId) {
+                inb.cleanupPartialFiles()
+                inb.job.status = .cancelled
+                emit(inb.job)
+                DispatchQueue.main.async { self.sendControlCancel?(TransferCancelPayload(sessionId: sessionId, reason: "Cancelled on Mac")) }
+            }
+        }
+    }
+
+    func handleRemoteCancel(_ cancel: TransferCancelPayload) {
+        queue.async { [self] in
+            if let out = outboundSessions.removeValue(forKey: cancel.sessionId) {
+                out.cancel()
+                out.job.status = .cancelled
+                emit(out.job)
+            }
+            if let inb = inboundSessions.removeValue(forKey: cancel.sessionId) {
+                inb.cleanupPartialFiles()
+                inb.job.status = .cancelled
+                emit(inb.job)
+            }
+        }
+    }
+
+    private func acceptInboundStream(_ conn: NWConnection) {
+        let workerQueue = DispatchQueue(label: "com.droidlink.inbound.file.\(UUID().uuidString)", qos: .userInitiated)
+        let readySem = DispatchSemaphore(value: 0)
+        var ok = false
+        conn.stateUpdateHandler = { state in
+            switch state {
+            case .ready:
+                ok = true
+                readySem.signal()
+            case .failed, .cancelled:
+                readySem.signal()
+            default:
+                break
+            }
+        }
+        conn.start(queue: workerQueue)
+
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            guard readySem.wait(timeout: .now() + 10) != .timedOut, ok else {
+                conn.cancel()
+                return
+            }
+            receiveSingleInboundStreamBlocking(conn)
+        }
+    }
+
+    private func receiveSingleInboundStreamBlocking(_ conn: NWConnection) {
+        defer { conn.cancel() }
+        guard let peerFp = DroidLinkSessionManager.extractPeerFingerprintFromMetadata(conn),
+              keychain.isTrusted(fingerprint: peerFp) != nil else {
+            return
+        }
+        guard let lenBytes = Self.receiveExactSync(conn, length: 4) else { return }
+        let headerLen = lenBytes.reduce(0) { ($0 << 8) | Int($1) }
+        guard headerLen > 0, headerLen <= DroidLinkProtocol.maxTransferHeaderBytes,
+              let headerData = Self.receiveExactSync(conn, length: headerLen),
+              let header = try? JSONDecoder().decode(BinaryStreamHeader.self, from: headerData),
+              Validation.isValidSHA256Hex(header.sha256) else {
+            _ = Self.sendSync(conn, data: Data([DroidLinkProtocol.BinaryStatus.rejected.rawValue]))
+            return
+        }
+
+        // Validate session + secret + descriptor on session queue!
+        let lookup: (session: InboundSession, expected: TransferFileDescriptor, tempURL: URL, finalName: String)? = queue.sync {
+            guard let session = inboundSessions[header.sessionId],
+                  session.offer.sessionSecret == header.sessionSecret,
+                  let desc = session.offer.files.first(where: { $0.fileId == header.fileId }),
+                  desc.size == header.size,
+                  desc.sha256.caseInsensitiveCompare(header.sha256) == .orderedSame else {
+                return nil
+            }
+            let clean = QuickShareInbound.cleanFileName(desc.name)
+            let temp = session.saveFolder.appendingPathComponent(".droidlink-\(UUID().uuidString).part")
+            session.registerTempFile(temp)
+            return (session, desc, temp, clean)
+        }
+
+        guard let info = lookup else {
+            _ = Self.sendSync(conn, data: Data([DroidLinkProtocol.BinaryStatus.rejected.rawValue]))
+            return
+        }
+
+        let fd = Darwin.open(info.tempURL.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else {
+            _ = Self.sendSync(conn, data: Data([DroidLinkProtocol.BinaryStatus.rejected.rawValue]))
+            return
+        }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+
+        guard Self.sendSync(conn, data: Data([DroidLinkProtocol.BinaryStatus.ready.rawValue])) else {
+            try? handle.close()
+            try? FileManager.default.removeItem(at: info.tempURL)
+            return
+        }
+
+        var hasher = SHA256()
+        var remaining = info.expected.size
+        var lastReport = Date.distantPast
+
+        while remaining > 0 {
+            let ask = Int(min(Int64(DroidLinkProtocol.fileChunkSize), remaining))
+            guard let chunk = Self.receiveUpToSync(conn, maxLength: ask), !chunk.isEmpty else {
+                try? handle.close()
+                try? FileManager.default.removeItem(at: info.tempURL)
+                return
+            }
+            do {
+                try handle.write(contentsOf: chunk)
+            } catch {
+                try? handle.close()
+                try? FileManager.default.removeItem(at: info.tempURL)
+                return
+            }
+            hasher.update(data: chunk)
+            remaining -= Int64(chunk.count)
+
+            let now = Date()
+            let delta = Int64(chunk.count)
+            queue.async { [self] in
+                guard let s = inboundSessions[header.sessionId] else { return }
+                s.job.transferredBytes += delta
+                if now.timeIntervalSince(lastReport) >= 0.12 || remaining == 0 {
+                    emit(s.job)
+                }
+            }
+            if now.timeIntervalSince(lastReport) >= 0.12 { lastReport = now }
+        }
+        try? handle.close()
+
+        let actualHash = hasher.finalize().map { String(format: "%02X", $0) }.joined()
+        guard actualHash.caseInsensitiveCompare(info.expected.sha256) == .orderedSame else {
+            try? FileManager.default.removeItem(at: info.tempURL)
+            _ = Self.sendSync(conn, data: Data([DroidLinkProtocol.BinaryStatus.hashMismatch.rawValue]))
+            return
+        }
+
+        // Atomically move verified `.part` into collision-free name in Downloads!
+        let savedURL: URL? = queue.sync {
+            guard let s = inboundSessions[header.sessionId] else {
+                try? FileManager.default.removeItem(at: info.tempURL)
+                return nil
+            }
+            let existing = (try? FileManager.default.contentsOfDirectory(atPath: s.saveFolder.path)) ?? []
+            var taken = Set(existing.map { $0.lowercased() })
+            for _ in 0..<20 {
+                let free = FileTransfers.freeName(for: info.finalName, taken: &taken)
+                let dest = s.saveFolder.appendingPathComponent(free)
+                if link(info.tempURL.path, dest.path) == 0 {
+                    unlink(info.tempURL.path)
+                    Self.applyQuarantine(to: dest)
+                    s.recordCompletedFile(dest, temp: info.tempURL)
+                    return dest
+                }
+            }
+            try? FileManager.default.removeItem(at: info.tempURL)
+            return nil
+        }
+
+        guard savedURL != nil else {
+            _ = Self.sendSync(conn, data: Data([DroidLinkProtocol.BinaryStatus.rejected.rawValue]))
+            return
+        }
+
+        _ = Self.sendSync(conn, data: Data([DroidLinkProtocol.BinaryStatus.verifiedOK.rawValue]))
+
+        queue.async { [self] in
+            guard let s = inboundSessions[header.sessionId],
+                  s.savedFiles.count == s.offer.files.count else { return }
+            inboundSessions.removeValue(forKey: header.sessionId)
+            s.job.transferredBytes = s.job.totalBytes
+            s.job.status = .completed(s.savedFiles)
+            emit(s.job)
+        }
+    }
+
+    private func emit(_ job: ContinuityTransferJob) {
+        DispatchQueue.main.async { self.onJobUpdated?(job) }
+    }
+
+    // MARK: Helpers
+
+    static func sha256OfFile(at url: URL) -> String? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        var hasher = SHA256()
+        while let chunk = try? handle.read(upToCount: 128 * 1024), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize().map { String(format: "%02X", $0) }.joined()
+    }
+
+    private static func applyQuarantine(to url: URL) {
+        var values = URLResourceValues()
+        values.quarantineProperties = [
+            "LSQuarantineType": "LSQuarantineTypeOtherDownload",
+            "LSQuarantineAgentName": "DroidLink",
+        ]
+        var mutable = url
+        try? mutable.setResourceValues(values)
+    }
+
+    private static func sendSync(_ conn: NWConnection, data: Data) -> Bool {
+        let sem = DispatchSemaphore(value: 0)
+        var succeeded = false
+        conn.send(content: data, completion: .contentProcessed { err in
+            succeeded = (err == nil)
+            sem.signal()
+        })
+        if sem.wait(timeout: .now() + 30) == .timedOut { return false }
+        return succeeded
+    }
+
+    private static func receiveExactSync(_ conn: NWConnection, length: Int) -> Data? {
+        var accumulated = Data()
+        while accumulated.count < length {
+            let need = length - accumulated.count
+            guard let chunk = receiveUpToSync(conn, maxLength: need), !chunk.isEmpty else { return nil }
+            accumulated.append(chunk)
+        }
+        return accumulated
+    }
+
+    private static func receiveUpToSync(_ conn: NWConnection, maxLength: Int) -> Data? {
+        let sem = DispatchSemaphore(value: 0)
+        var result: Data?
+        conn.receive(minimumIncompleteLength: 1, maximumLength: maxLength) { data, _, _, err in
+            if err == nil { result = data }
+            sem.signal()
+        }
+        if sem.wait(timeout: .now() + 30) == .timedOut { return nil }
+        return result
+    }
+}
+
+private final class OutboundSession: @unchecked Sendable {
+    let offer: TransferOfferPayload
+    let fileURLs: [String: URL]
+    let peerHost: String
+    let defaultPeerPort: Int
+    var job: ContinuityTransferJob
+
+    private let lock = NSLock()
+    private var cancelled = false
+    private var activeConn: NWConnection?
+
+    init(offer: TransferOfferPayload, fileURLs: [String: URL], peerHost: String, defaultPeerPort: Int, job: ContinuityTransferJob) {
+        self.offer = offer
+        self.fileURLs = fileURLs
+        self.peerHost = peerHost
+        self.defaultPeerPort = defaultPeerPort
+        self.job = job
+    }
+
+    var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return cancelled }
+
+    func setActiveConnection(_ conn: NWConnection) {
+        lock.lock()
+        activeConn = conn
+        let stop = cancelled
+        lock.unlock()
+        if stop { conn.cancel() }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let c = activeConn
+        lock.unlock()
+        c?.cancel()
+    }
+}
+
+private final class InboundSession {
+    let offer: TransferOfferPayload
+    let saveFolder: URL
+    var job: ContinuityTransferJob
+    private(set) var tempFiles: Set<URL> = []
+    private(set) var savedFiles: [URL] = []
+
+    init(offer: TransferOfferPayload, saveFolder: URL, job: ContinuityTransferJob) {
+        self.offer = offer
+        self.saveFolder = saveFolder
+        self.job = job
+    }
+
+    func registerTempFile(_ url: URL) { tempFiles.insert(url) }
+
+    func recordCompletedFile(_ finalURL: URL, temp: URL) {
+        tempFiles.remove(temp)
+        savedFiles.append(finalURL)
+    }
+
+    func cleanupPartialFiles() {
+        for url in tempFiles {
+            try? FileManager.default.removeItem(at: url)
+        }
+        tempFiles.removeAll()
+    }
+}

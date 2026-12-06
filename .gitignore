@@ -1,0 +1,20 @@
+# Build outputs & local caches
+vendor-reference/
+macos/.build/
+macos/build/
+macos/Vendor/
+macos/DerivedData/
+android/.gradle/
+android/.kotlin/
+android/build/
+android/app/build/
+android/local.properties
+.DS_Store
+*.xcuserdata
+__pycache__/
+*.pyc
+.gravitas/
+.agents/
+.opencode/
+AGENTS.md
+opencode.json

@@ -1,0 +1,117 @@
+#!/bin/bash
+# build.sh — Builds DroidLink.app + embedded DroidLinkShareExtension.appex for Apple Silicon macOS.
+# Usage:
+#   ./build.sh                 # Builds, bundles scrcpy+adb, signs ad-hoc, installs to /Applications
+#   INSTALL=0 ./build.sh       # Builds & signs into build/DroidLink.app without installing
+#   ENGINE=homebrew ./build.sh # Uses Homebrew scrcpy + adb instead of bundling inside .app
+
+set -euo pipefail
+cd "$(dirname "$0")"
+
+APP_NAME="DroidLink"
+EXECUTABLE="DroidLink"
+EXT_NAME="DroidLinkShareExtension"
+BUILD_DIR="build"
+APP="$BUILD_DIR/$APP_NAME.app"
+APPEX="$APP/Contents/PlugIns/$EXT_NAME.appex"
+ENGINE="${ENGINE:-bundled}"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+INSTALL="${INSTALL:-1}"
+
+echo "==> 1/6 Compiling DroidLink host application (swift build -c release)…"
+swift build -c release
+BIN_PATH="$(swift build -c release --show-bin-path)/$EXECUTABLE"
+
+echo "==> 2/6 Assembling $APP_NAME.app bundle & Finder Share Extension ($EXT_NAME.appex)…"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APPEX/Contents/MacOS"
+cp "$BIN_PATH" "$APP/Contents/MacOS/$EXECUTABLE"
+cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp Resources/THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/"
+
+echo "    Compiling native Finder Share Extension ($EXT_NAME.appex)…"
+SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
+ARCH="$(uname -m)"
+swiftc -O \
+    -sdk "$SDK_PATH" \
+    -target "${ARCH}-apple-macos14.0" \
+    -application-extension \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    Sources/DroidLinkShareExtension/ShareViewController.swift \
+    Sources/DroidLink/ShareExtensionIPC.swift \
+    -o "$APPEX/Contents/MacOS/$EXT_NAME"
+cp Resources/ShareExtension-Info.plist "$APPEX/Contents/Info.plist"
+
+if [ "$ENGINE" = "bundled" ]; then
+    echo "==> 3/6 Fetching & SHA-256 verifying scrcpy + adb engine…"
+    Scripts/fetch_engine.sh
+    mkdir -p "$APP/Contents/Helpers" "$APP/Contents/Resources/Engine"
+    cp Vendor/engine/scrcpy Vendor/engine/adb "$APP/Contents/Helpers/"
+    cp Vendor/engine/scrcpy-server Vendor/engine/scrcpy.png Vendor/engine/disconnected.png \
+       "$APP/Contents/Resources/Engine/"
+    cp Vendor/engine/LICENSE "$APP/Contents/Resources/Engine/LICENSE-scrcpy.txt"
+    if [ -f Vendor/engine/NOTICE-adb.txt ]; then
+        cp Vendor/engine/NOTICE-adb.txt "$APP/Contents/Resources/Engine/NOTICE-adb.txt"
+    fi
+    cp Vendor/engine/VERSION "$APP/Contents/Resources/Engine/VERSION"
+else
+    echo "==> 3/6 Skipping bundled engine (ENGINE=homebrew)…"
+fi
+
+echo "==> 4/6 Generating DroidLink AppIcon.icns…"
+ICON_WORK="$BUILD_DIR/icon"
+ICONSET="$ICON_WORK/AppIcon.iconset"
+rm -rf "$ICON_WORK"
+mkdir -p "$ICONSET"
+swift Scripts/make_icon.swift "$ICON_WORK/icon_1024.png"
+for SIZE in 16 32 128 256 512; do
+    sips -z $SIZE $SIZE "$ICON_WORK/icon_1024.png" --out "$ICONSET/icon_${SIZE}x${SIZE}.png" >/dev/null
+    DOUBLE=$((SIZE * 2))
+    sips -z $DOUBLE $DOUBLE "$ICON_WORK/icon_1024.png" --out "$ICONSET/icon_${SIZE}x${SIZE}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+
+echo "==> 5/6 Code signing inside-out (hardened runtime)…"
+if [ "$SIGN_IDENTITY" = "-" ]; then
+    TIMESTAMP=""
+else
+    TIMESTAMP="--timestamp"
+fi
+
+codesign --force --sign "$SIGN_IDENTITY" --options runtime $TIMESTAMP "$APPEX"
+if [ "$ENGINE" = "bundled" ]; then
+    codesign --force --sign "$SIGN_IDENTITY" --options runtime $TIMESTAMP "$APP/Contents/Helpers/scrcpy"
+    codesign --verify --strict "$APP/Contents/Helpers/adb"
+fi
+codesign --force --sign "$SIGN_IDENTITY" --options runtime $TIMESTAMP "$APP"
+codesign --verify --strict --deep --verbose=1 "$APP"
+
+if [ "$INSTALL" != "1" ]; then
+    echo ""
+    echo "✅ Built: $APP"
+    exit 0
+fi
+
+echo "==> 6/6 Installing DroidLink.app & registering Finder Share Extension…"
+if [ -w /Applications ]; then
+    DEST_DIR="/Applications"
+else
+    DEST_DIR="$HOME/Applications"
+    mkdir -p "$DEST_DIR"
+fi
+DEST="$DEST_DIR/$APP_NAME.app"
+
+if pgrep -x "$EXECUTABLE" >/dev/null; then
+    osascript -e 'quit app id "com.droidlink.macos"' >/dev/null 2>&1 || true
+    sleep 1
+    pkill -x "$EXECUTABLE" 2>/dev/null || true
+fi
+
+rm -rf "$DEST"
+ditto "$APP" "$DEST"
+pluginkit -a "$DEST/Contents/PlugIns/$EXT_NAME.appex" 2>/dev/null || true
+/System/Library/CoreServices/pbs -update 2>/dev/null || true
+
+echo ""
+echo "✅ Installed: $DEST"
+echo "   Launch with: open \"$DEST\""

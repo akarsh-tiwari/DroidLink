@@ -1,0 +1,323 @@
+import CryptoKit
+import Foundation
+
+/// Canonical DroidLink Continuity Wire Protocol v1 models, shared byte-for-byte with Android.
+enum DroidLinkProtocol {
+    static let version = 1
+    static let bonjourServiceType = "_droidlink._tcp"
+    static let defaultControlPort: UInt16 = 47921
+    static let defaultTransferPort: UInt16 = 47922
+    static let usbForwardedControlPort: Int = 47931
+    static let usbForwardedTransferPort: Int = 47932
+
+    static let maxControlFrameBytes = 2 * 1024 * 1024
+    static let maxTransferHeaderBytes = 64 * 1024
+    static let maxClipboardImageBytes = 1_572_864
+    static let maxFilesPerOffer = 500
+    static let fileChunkSize = 64 * 1024
+
+    enum BinaryStatus: UInt8 {
+        case rejected = 0
+        case ready = 1
+        case verifiedOK = 2
+        case hashMismatch = 3
+    }
+
+    enum MessageType: String, Codable {
+        case hello
+        case helloAck = "hello_ack"
+        case pairRequest = "pair_request"
+        case pairResponse = "pair_response"
+        case pairRevoke = "pair_revoke"
+        case ping
+        case pong
+        case batteryStatus = "battery_status"
+        case clipboardUpdate = "clipboard_update"
+        case notificationPost = "notification_post"
+        case notificationDismiss = "notification_dismiss"
+        case notificationReply = "notification_reply"
+        case callEvent = "call_event"
+        case callAction = "call_action"
+        case smsEvent = "sms_event"
+        case smsReply = "sms_reply"
+        case transferOffer = "transfer_offer"
+        case transferAccept = "transfer_accept"
+        case transferReject = "transfer_reject"
+        case transferCancel = "transfer_cancel"
+        case transferProgress = "transfer_progress"
+        case transferComplete = "transfer_complete"
+        case urlShare = "url_share"
+        case textShare = "text_share"
+    }
+
+    /// Deterministic 6-digit Short Authentication String (SAS) derived from both peers' X.509 SHA-256 fingerprints.
+    static func sasCode(fingerprintA: String, fingerprintB: String) -> String {
+        let a = fingerprintA.uppercased()
+        let b = fingerprintB.uppercased()
+        let ordered = a < b ? "\(a):\(b)" : "\(b):\(a)"
+        let digest = SHA256.hash(data: Data(ordered.utf8))
+        let bytes = Array(digest)
+        let num = (UInt32(bytes[0]) << 24 | UInt32(bytes[1]) << 16 | UInt32(bytes[2]) << 8 | UInt32(bytes[3])) % 1_000_000
+        return String(format: "%06u", num)
+    }
+
+    /// Computes HMAC-SHA256 proof over `clientFp:serverFp` using a one-time QR pairing token.
+    static func qrPairingProof(token: String, clientFingerprint: String, serverFingerprint: String) -> String {
+        let key = SymmetricKey(data: Data(token.utf8))
+        let message = "\(clientFingerprint.uppercased()):\(serverFingerprint.uppercased())"
+        let mac = HMAC<SHA256>.authenticationCode(for: Data(message.utf8), using: key)
+        return mac.map { String(format: "%02X", $0) }.joined()
+    }
+}
+
+/// Generic JSON envelope for WebSocket messages.
+struct DroidLinkEnvelope<Payload: Codable>: Codable {
+    var v: Int = DroidLinkProtocol.version
+    var id: String = UUID().uuidString
+    var type: DroidLinkProtocol.MessageType
+    var ts: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    var deviceId: String
+    var payload: Payload
+}
+
+/// Header-only decoder for inspecting `type` and `deviceId` before decoding the typed payload.
+struct DroidLinkEnvelopeHeader: Codable {
+    let v: Int
+    let id: String
+    let type: DroidLinkProtocol.MessageType
+    let ts: Int64
+    let deviceId: String
+}
+
+// MARK: - Payloads
+
+struct HelloPayload: Codable, Equatable {
+    var deviceName: String
+    var platform: String        // "macos" or "android"
+    var model: String
+    var osVersion: String
+    var controlPort: Int
+    var transferPort: Int
+    var certFingerprint: String // 64-char uppercase SHA-256 hex
+    var capabilities: [String]
+}
+
+struct PairRequestPayload: Codable, Equatable {
+    var deviceName: String
+    var model: String
+    var platform: String
+    var certFingerprint: String
+    var qrProof: String?        // HMAC-SHA256 if scanned from QR code
+    var transferPort: Int
+}
+
+struct PairResponsePayload: Codable, Equatable {
+    var accepted: Bool
+    var deviceName: String
+    var model: String
+    var certFingerprint: String
+    var reason: String?
+    var transferPort: Int
+}
+
+struct EmptyPayload: Codable, Equatable {
+    init() {}
+}
+
+struct PingPongPayload: Codable, Equatable {
+    var sentAtMs: Int64
+}
+
+struct BatteryStatusPayload: Codable, Equatable {
+    var percent: Int
+    var isCharging: Bool
+    var isFull: Bool
+    var temperatureC: Double?
+    var lowBatteryWarning: Bool
+}
+
+struct ClipboardUpdatePayload: Codable, Equatable {
+    var clipId: String
+    var mimeType: String        // "text/plain" or "image/png"
+    var contentHash: String     // 64-char SHA-256 hex for loop prevention
+    var textContent: String?
+    var imageBase64: String?
+}
+
+struct NotificationPostPayload: Codable, Equatable, Identifiable {
+    var notifKey: String
+    var packageName: String
+    var appName: String
+    var title: String
+    var body: String
+    var timestampMs: Int64
+    var canReply: Bool
+    var actions: [String]
+    var category: String?
+
+    var id: String { notifKey }
+}
+
+struct NotificationDismissPayload: Codable, Equatable {
+    var notifKey: String
+}
+
+struct NotificationReplyPayload: Codable, Equatable {
+    var notifKey: String
+    var replyText: String
+}
+
+struct CallEventPayload: Codable, Equatable, Identifiable {
+    enum State: String, Codable {
+        case ringing, ongoing, missed, ended
+    }
+    var callId: String
+    var state: State
+    var phoneNumber: String
+    var callerName: String?
+    var timestampMs: Int64
+    var canAnswer: Bool
+    var canReject: Bool
+
+    var id: String { callId }
+}
+
+struct CallActionPayload: Codable, Equatable {
+    enum Action: String, Codable {
+        case answer, reject
+    }
+    var callId: String
+    var action: Action
+}
+
+struct SmsEventPayload: Codable, Equatable, Identifiable {
+    var messageId: String
+    var senderNumber: String
+    var senderName: String?
+    var body: String
+    var timestampMs: Int64
+    var notifKey: String?
+
+    var id: String { messageId }
+}
+
+struct SmsReplyPayload: Codable, Equatable {
+    var messageId: String
+    var recipientNumber: String
+    var body: String
+    var notifKey: String?
+}
+
+struct TransferFileDescriptor: Codable, Equatable, Identifiable {
+    var fileId: String
+    var name: String
+    var size: Int64
+    var mimeType: String
+    var sha256: String
+
+    var id: String { fileId }
+}
+
+struct TransferOfferPayload: Codable, Equatable {
+    var sessionId: String
+    var sessionSecret: String
+    var senderName: String
+    var files: [TransferFileDescriptor]
+    var totalBytes: Int64
+    var transferPort: Int
+}
+
+struct TransferDecisionPayload: Codable, Equatable {
+    var sessionId: String
+    var accepted: Bool
+    var reason: String?
+    var transferPort: Int
+}
+
+struct TransferCancelPayload: Codable, Equatable {
+    var sessionId: String
+    var reason: String?
+}
+
+struct TransferProgressPayload: Codable, Equatable {
+    var sessionId: String
+    var bytesTransferred: Int64
+    var totalBytes: Int64
+}
+
+struct TransferCompletePayload: Codable, Equatable {
+    var sessionId: String
+    var verifiedCount: Int
+}
+
+struct BinaryStreamHeader: Codable, Equatable {
+    var sessionId: String
+    var sessionSecret: String
+    var fileId: String
+    var name: String
+    var size: Int64
+    var sha256: String
+    var offset: Int64
+}
+
+struct UrlSharePayload: Codable, Equatable {
+    var url: String
+    var title: String?
+}
+
+struct TextSharePayload: Codable, Equatable {
+    var text: String
+    var title: String?
+}
+
+/// QR Pairing URI (`droidlink://pair?id=...&name=...&ip=...&port=...&xfer=...&fp=...&token=...`)
+struct DroidLinkPairingURI: Equatable {
+    var deviceId: String
+    var deviceName: String
+    var ip: String
+    var controlPort: Int
+    var transferPort: Int
+    var certFingerprint: String
+    var token: String
+
+    var uriString: String {
+        var comps = URLComponents()
+        comps.scheme = "droidlink"
+        comps.host = "pair"
+        comps.queryItems = [
+            URLQueryItem(name: "v", value: "1"),
+            URLQueryItem(name: "id", value: deviceId),
+            URLQueryItem(name: "name", value: deviceName),
+            URLQueryItem(name: "ip", value: ip),
+            URLQueryItem(name: "port", value: String(controlPort)),
+            URLQueryItem(name: "xfer", value: String(transferPort)),
+            URLQueryItem(name: "fp", value: certFingerprint.uppercased()),
+            URLQueryItem(name: "token", value: token),
+        ]
+        return comps.string ?? ""
+    }
+
+    static func parse(_ raw: String) -> DroidLinkPairingURI? {
+        guard let comps = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              comps.scheme?.lowercased() == "droidlink",
+              comps.host?.lowercased() == "pair",
+              let items = comps.queryItems else { return nil }
+        func val(_ key: String) -> String? { items.first(where: { $0.name == key })?.value }
+
+        guard let id = val("id"), Validation.isSafeIdentifier(id),
+              let name = val("name"), !name.isEmpty,
+              let ip = val("ip"), Validation.isPrivateLANIPv4(ip),
+              let portStr = val("port"), let port = Int(portStr), Validation.isValidPort(port),
+              let xferStr = val("xfer"), let xfer = Int(xferStr), Validation.isValidPort(xfer),
+              let fp = val("fp")?.uppercased(), Validation.isValidSHA256Hex(fp),
+              let token = val("token"), Validation.isSafePairingSecret(token) else { return nil }
+
+        return DroidLinkPairingURI(deviceId: id,
+                                   deviceName: QuickShareInbound.cleanLabel(name, fallback: "Mac"),
+                                   ip: ip,
+                                   controlPort: port,
+                                   transferPort: xfer,
+                                   certFingerprint: fp,
+                                   token: token)
+    }
+}

@@ -1,0 +1,36 @@
+DroidLink — Third-Party Software & Open-Source Attribution Notices
+==================================================================
+
+1. Phone Mirror (Starter macOS Foundation)
+   Copyright (c) 2026 Divas Sharma
+   Repository: https://github.com/Divasdev/phone-mirror
+   License: MIT License
+   DroidLink adapts and extends Phone Mirror's MIT-licensed macOS ADB wrapper, scrcpy PTY
+   process runner, stream presets, Finder file-promise browser, Wireless ADB pairing, and
+   Quick Share receiver. All telemetry/usage-ping components were removed.
+
+2. scrcpy (Screen Mirroring Engine)
+   Made by: Genymobile and Romain Vimont
+   Repository: https://github.com/Genymobile/scrcpy
+   License: Apache License 2.0 (Engine/LICENSE-scrcpy.txt when bundled).
+   DroidLink invokes the unmodified official Apple Silicon release of scrcpy (verified by
+   SHA-256 checksum). Official scrcpy binaries link against:
+     - FFmpeg (LGPL 2.1 or later) https://ffmpeg.org
+     - SDL2   (zlib license)      https://libsdl.org
+     - libusb (LGPL 2.1)          https://libusb.info
+     - dav1d  (BSD 2-Clause)      https://code.videolan.org/videolan/dav1d
+
+3. Android Debug Bridge (adb)
+   Made by: The Android Open Source Project (Google LLC)
+   Repository: https://android.googlesource.com/platform/packages/modules/adb
+   License: Apache License 2.0 (Engine/NOTICE-adb.txt when bundled).
+   Verified against SHA-256 checksum and Google's Developer ID code signature (EQHXZ8M8AV).
+
+4. Protocol & Architectural References (Clean-Room Independent Implementation)
+   - LocalSend (https://github.com/localsend/localsend, Apache License 2.0): studied for
+     pinned-certificate LAN discovery and session-guarded transfer architecture. No source copied.
+   - KDE Connect Android (https://github.com/KDE/kdeconnect-android, GPL v2/v3): studied for
+     Android NotificationListenerService, foreground service, and permission conventions only.
+     Zero GPL code is copied or derived into DroidLink.
+   - NearDrop protocol notes (https://github.com/grishka/NearDrop, Unlicense / Public Domain)
+     and Chromium Nearby Share protobuf definitions for Quick Share compatibility.

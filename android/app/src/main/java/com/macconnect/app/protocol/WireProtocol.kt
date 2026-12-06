@@ -1,0 +1,478 @@
+package com.macconnect.app.protocol
+
+import com.google.gson.Gson
+import com.google.gson.JsonObject
+import com.google.gson.annotations.SerializedName
+import com.google.gson.reflect.TypeToken
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.UUID
+import javax.crypto.Mac
+import javax.crypto.spec.SecretKeySpec
+
+object WireProtocol {
+    const val APP_NAME = "Mac-connect"
+    const val VERSION = 2
+    const val MIN_COMPATIBLE_VERSION = 1
+    const val URI_SCHEME = "macconnect"
+    const val BONJOUR_SERVICE_TYPE = "_macconnect._tcp."
+    const val DEFAULT_SAVE_SUBFOLDER = "Mac-connect"
+
+    const val DEFAULT_CONTROL_PORT = 47921
+    const val DEFAULT_TRANSFER_PORT = 47922
+    const val USB_FORWARDED_CONTROL_PORT = 47931
+    const val USB_FORWARDED_TRANSFER_PORT = 47932
+
+    const val MAX_CONTROL_FRAME_BYTES = 2 * 1024 * 1024
+    const val MAX_TRANSFER_HEADER_BYTES = 64 * 1024
+    const val MAX_CLIPBOARD_IMAGE_BYTES = 2 * 1024 * 1024
+    const val MAX_FILES_PER_OFFER = 1000
+    const val FILE_CHUNK_SIZE = 256 * 1024
+    const val PARALLEL_TRANSFER_STREAMS = 4
+
+    object BinaryStatus {
+        const val REJECTED: Int = 0
+        const val READY: Int = 1
+        const val VERIFIED_OK: Int = 2
+        const val HASH_MISMATCH: Int = 3
+        const val RESUME_OFFSET: Int = 4
+    }
+
+    object MessageType {
+        const val HELLO = "hello"
+        const val HELLO_ACK = "hello_ack"
+        const val PAIR_REQUEST = "pair_request"
+        const val PAIR_RESPONSE = "pair_response"
+        const val PAIR_REVOKE = "pair_revoke"
+        const val PING = "ping"
+        const val PONG = "pong"
+        const val BATTERY_STATUS = "battery_status"
+        const val CLIPBOARD_UPDATE = "clipboard_update"
+        const val NOTIFICATION_POST = "notification_post"
+        const val NOTIFICATION_DISMISS = "notification_dismiss"
+        const val NOTIFICATION_REPLY = "notification_reply"
+        const val CALL_EVENT = "call_event"
+        const val CALL_ACTION = "call_action"
+        const val SMS_EVENT = "sms_event"
+        const val SMS_REPLY = "sms_reply"
+        const val TRANSFER_OFFER = "transfer_offer"
+        const val TRANSFER_ACCEPT = "transfer_accept"
+        const val TRANSFER_REJECT = "transfer_reject"
+        const val TRANSFER_CANCEL = "transfer_cancel"
+        const val TRANSFER_PROGRESS = "transfer_progress"
+        const val TRANSFER_COMPLETE = "transfer_complete"
+        const val URL_SHARE = "url_share"
+        const val TEXT_SHARE = "text_share"
+    }
+
+    val gson: Gson = Gson()
+
+    fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02X".format(it) }
+    }
+
+    fun sasCode(fingerprintA: String, fingerprintB: String): String {
+        val a = fingerprintA.uppercase()
+        val b = fingerprintB.uppercase()
+        val ordered = if (a < b) "$a:$b" else "$b:$a"
+        val digest = MessageDigest.getInstance("SHA-256").digest(ordered.toByteArray(StandardCharsets.UTF_8))
+        val num = (((digest[0].toLong() and 0xFF) shl 24) or
+                ((digest[1].toLong() and 0xFF) shl 16) or
+                ((digest[2].toLong() and 0xFF) shl 8) or
+                (digest[3].toLong() and 0xFF)) % 1_000_000L
+        return "%06d".format(num)
+    }
+
+    fun qrPairingProof(token: String, clientFingerprint: String, serverFingerprint: String): String {
+        val mac = Mac.getInstance("HmacSHA256")
+        mac.init(SecretKeySpec(token.toByteArray(StandardCharsets.UTF_8), "HmacSHA256"))
+        val msg = "${clientFingerprint.uppercase()}:${serverFingerprint.uppercase()}"
+        val out = mac.doFinal(msg.toByteArray(StandardCharsets.UTF_8))
+        return out.joinToString("") { "%02X".format(it) }
+    }
+
+    fun <T> encodeEnvelope(type: String, deviceId: String, payload: T): String {
+        val env = WireEnvelope(
+            v = VERSION,
+            id = UUID.randomUUID().toString(),
+            type = type,
+            ts = System.currentTimeMillis(),
+            deviceId = deviceId,
+            payload = payload
+        )
+        return gson.toJson(env)
+    }
+
+    inline fun <reified T> decodeEnvelopePayload(rawJson: String): WireEnvelope<T>? {
+        return try {
+            val typeToken = TypeToken.getParameterized(WireEnvelope::class.java, T::class.java).type
+            gson.fromJson<WireEnvelope<T>>(rawJson, typeToken)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    fun decodeHeader(rawJson: String): WireEnvelopeHeader? {
+        if (rawJson.length > MAX_CONTROL_FRAME_BYTES) return null
+        return try {
+            val obj = gson.fromJson(rawJson, JsonObject::class.java) ?: return null
+            val v = obj.get("v")?.asInt ?: return null
+            if (v !in MIN_COMPATIBLE_VERSION..VERSION) return null
+            val id = obj.get("id")?.asString ?: return null
+            val type = obj.get("type")?.asString ?: return null
+            val ts = obj.get("ts")?.asLong ?: 0L
+            val devId = obj.get("deviceId")?.asString ?: return null
+            WireEnvelopeHeader(v, id, type, ts, devId)
+        } catch (_: Exception) {
+            null
+        }
+    }
+}
+
+object InputGuard {
+    /**
+     * Accepts RFC 1918 private LAN (`10/8`, `172.16/12`, `192.168/16` including Wi-Fi Direct `192.168.49.x`)
+     * and RFC 3927 link-local P2P (`169.254.1.0`–`169.254.254.255`) for routerless Wi-Fi Direct / Ad-Hoc transfers.
+     */
+    fun isLocalPeerIpv4(ip: String): Boolean {
+        val parts = ip.split(".")
+        if (parts.size != 4) return false
+        val octets = IntArray(4)
+        for (i in 0..3) {
+            val p = parts[i]
+            if (p.isEmpty() || p.length > 3 || !p.all { it in '0'..'9' }) return false
+            if (p.length > 1 && p[0] == '0') return false
+            val v = p.toIntOrNull() ?: return false
+            if (v !in 0..255) return false
+            octets[i] = v
+        }
+        if (octets[3] == 0 || octets[3] == 255) return false
+        return when {
+            octets[0] == 10 -> true
+            octets[0] == 172 && octets[1] in 16..31 -> true
+            octets[0] == 192 && octets[1] == 168 -> true
+            octets[0] == 169 && octets[1] == 254 && octets[2] in 1..254 -> true
+            else -> false
+        }
+    }
+
+    fun isLoopbackOrLocalPeerIpv4(ip: String): Boolean {
+        return ip == "127.0.0.1" || isLocalPeerIpv4(ip)
+    }
+
+    fun isValidPort(port: Int): Boolean = port in 1024..65535
+
+    fun isValidSha256Hex(hex: String): Boolean {
+        return hex.length == 64 && hex.all { it in '0'..'9' || it in 'A'..'F' || it in 'a'..'f' }
+    }
+
+    fun isSafeIdentifier(id: String): Boolean {
+        if (id.length !in 4..128 || id.startsWith("-")) return false
+        return id.all { it.isLetterOrDigit() || it == '_' || it == '-' || it == ':' }
+    }
+
+    fun isSafePairingSecret(secret: String): Boolean {
+        return secret.length in 6..64 && secret.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' }
+    }
+
+    fun sanitizeFileName(raw: String): String {
+        val base = raw.split('/', '\\').lastOrNull().orEmpty()
+        val sb = StringBuilder()
+        for (ch in base) {
+            val code = ch.code
+            val isControl = code < 0x20 || code in 0x7F..0x9F
+            val isBidi = code in 0x200B..0x200F || code in 0x202A..0x202E || code in 0x2066..0x2069 || code == 0xFEFF
+            if (isControl || isBidi) continue
+            sb.append(if (ch == ':' || ch == '*' || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') '-' else ch)
+        }
+        var cleaned = sb.toString().trim().trimStart('.')
+        if (cleaned.isEmpty()) cleaned = "file"
+        var ext = ""
+        val dot = cleaned.lastIndexOf('.')
+        if (dot > 0 && cleaned.length - dot <= 20) {
+            ext = cleaned.substring(dot)
+            cleaned = cleaned.substring(0, dot)
+        }
+        while (cleaned.toByteArray(StandardCharsets.UTF_8).size + ext.toByteArray(StandardCharsets.UTF_8).size > 200 && cleaned.isNotEmpty()) {
+            cleaned = cleaned.dropLast(1)
+        }
+        return cleaned.ifEmpty { "file" } + ext
+    }
+
+    fun sanitizeRelativeFolder(raw: String?): String? {
+        if (raw.isNullOrBlank()) return null
+        val segments = raw.replace('\\', '/')
+            .split('/')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != "." && it != ".." }
+            .take(8)
+            .map { sanitizeFileName(it) }
+        return if (segments.isEmpty()) null else segments.joinToString("/")
+    }
+
+    fun sanitizeLabel(raw: String, fallback: String): String {
+        val sb = StringBuilder()
+        for (ch in raw) {
+            val c = ch.code
+            if (c < 0x20 || c in 0x7F..0x9F) sb.append(' ') else sb.append(ch)
+        }
+        val trimmed = sb.toString().trim().take(60)
+        return trimmed.ifEmpty { fallback }
+    }
+
+    fun nonCollidingName(desired: String, existingLower: MutableSet<String>): String {
+        val clean = sanitizeFileName(desired)
+        val dot = clean.lastIndexOf('.')
+        val base = if (dot > 0) clean.substring(0, dot) else clean
+        val ext = if (dot > 0) clean.substring(dot) else ""
+        var candidate = clean
+        var n = 2
+        while (existingLower.contains(candidate.lowercase())) {
+            candidate = "$base ($n)$ext"
+            n++
+        }
+        existingLower.add(candidate.lowercase())
+        return candidate
+    }
+}
+
+data class WireEnvelope<T>(
+    @SerializedName("v") val v: Int = WireProtocol.VERSION,
+    @SerializedName("id") val id: String = UUID.randomUUID().toString(),
+    @SerializedName("type") val type: String,
+    @SerializedName("ts") val ts: Long = System.currentTimeMillis(),
+    @SerializedName("deviceId") val deviceId: String,
+    @SerializedName("payload") val payload: T
+)
+
+data class WireEnvelopeHeader(
+    @SerializedName("v") val v: Int,
+    @SerializedName("id") val id: String,
+    @SerializedName("type") val type: String,
+    @SerializedName("ts") val ts: Long,
+    @SerializedName("deviceId") val deviceId: String
+)
+
+data class HelloPayload(
+    @SerializedName("deviceName") val deviceName: String,
+    @SerializedName("platform") val platform: String,
+    @SerializedName("model") val model: String,
+    @SerializedName("osVersion") val osVersion: String,
+    @SerializedName("controlPort") val controlPort: Int,
+    @SerializedName("transferPort") val transferPort: Int,
+    @SerializedName("certFingerprint") val certFingerprint: String,
+    @SerializedName("capabilities") val capabilities: List<String>,
+    @SerializedName("ephemeralPubKey") val ephemeralPubKey: String? = null
+)
+
+data class PairRequestPayload(
+    @SerializedName("deviceName") val deviceName: String,
+    @SerializedName("model") val model: String,
+    @SerializedName("platform") val platform: String,
+    @SerializedName("certFingerprint") val certFingerprint: String,
+    @SerializedName("qrProof") val qrProof: String?,
+    @SerializedName("transferPort") val transferPort: Int,
+    @SerializedName("ephemeralPubKey") val ephemeralPubKey: String? = null
+)
+
+data class PairResponsePayload(
+    @SerializedName("accepted") val accepted: Boolean,
+    @SerializedName("deviceName") val deviceName: String,
+    @SerializedName("model") val model: String,
+    @SerializedName("certFingerprint") val certFingerprint: String,
+    @SerializedName("reason") val reason: String?,
+    @SerializedName("transferPort") val transferPort: Int,
+    @SerializedName("ephemeralPubKey") val ephemeralPubKey: String? = null
+)
+
+class EmptyPayload
+
+data class PingPongPayload(
+    @SerializedName("sentAtMs") val sentAtMs: Long
+)
+
+data class BatteryStatusPayload(
+    @SerializedName("percent") val percent: Int,
+    @SerializedName("isCharging") val isCharging: Boolean,
+    @SerializedName("isFull") val isFull: Boolean,
+    @SerializedName("temperatureC") val temperatureC: Double?,
+    @SerializedName("lowBatteryWarning") val lowBatteryWarning: Boolean
+)
+
+data class ClipboardUpdatePayload(
+    @SerializedName("clipId") val clipId: String,
+    @SerializedName("mimeType") val mimeType: String,
+    @SerializedName("contentHash") val contentHash: String,
+    @SerializedName("textContent") val textContent: String?,
+    @SerializedName("imageBase64") val imageBase64: String?,
+    @SerializedName("cipherBox") val cipherBox: String? = null
+)
+
+data class NotificationPostPayload(
+    @SerializedName("notifKey") val notifKey: String,
+    @SerializedName("packageName") val packageName: String,
+    @SerializedName("appName") val appName: String,
+    @SerializedName("title") val title: String,
+    @SerializedName("body") val body: String,
+    @SerializedName("timestampMs") val timestampMs: Long,
+    @SerializedName("canReply") val canReply: Boolean,
+    @SerializedName("actions") val actions: List<String>,
+    @SerializedName("category") val category: String?
+)
+
+data class NotificationDismissPayload(@SerializedName("notifKey") val notifKey: String)
+
+data class NotificationReplyPayload(
+    @SerializedName("notifKey") val notifKey: String,
+    @SerializedName("replyText") val replyText: String
+)
+
+data class CallEventPayload(
+    @SerializedName("callId") val callId: String,
+    @SerializedName("state") val state: String,
+    @SerializedName("phoneNumber") val phoneNumber: String,
+    @SerializedName("callerName") val callerName: String?,
+    @SerializedName("timestampMs") val timestampMs: Long,
+    @SerializedName("canAnswer") val canAnswer: Boolean,
+    @SerializedName("canReject") val canReject: Boolean
+)
+
+data class CallActionPayload(
+    @SerializedName("callId") val callId: String,
+    @SerializedName("action") val action: String
+)
+
+data class SmsEventPayload(
+    @SerializedName("messageId") val messageId: String,
+    @SerializedName("senderNumber") val senderNumber: String,
+    @SerializedName("senderName") val senderName: String?,
+    @SerializedName("body") val body: String,
+    @SerializedName("timestampMs") val timestampMs: Long,
+    @SerializedName("notifKey") val notifKey: String?
+)
+
+data class SmsReplyPayload(
+    @SerializedName("messageId") val messageId: String,
+    @SerializedName("recipientNumber") val recipientNumber: String,
+    @SerializedName("body") val body: String,
+    @SerializedName("notifKey") val notifKey: String?
+)
+
+data class TransferFileDescriptor(
+    @SerializedName("fileId") val fileId: String,
+    @SerializedName("name") val name: String,
+    @SerializedName("size") val size: Long,
+    @SerializedName("mimeType") val mimeType: String,
+    @SerializedName("sha256") val sha256: String,
+    @SerializedName("relativePath") val relativePath: String? = null
+)
+
+data class TransferOfferPayload(
+    @SerializedName("sessionId") val sessionId: String,
+    @SerializedName("sessionSecret") val sessionSecret: String,
+    @SerializedName("senderName") val senderName: String,
+    @SerializedName("files") val files: List<TransferFileDescriptor>,
+    @SerializedName("totalBytes") val totalBytes: Long,
+    @SerializedName("transferPort") val transferPort: Int
+)
+
+data class TransferDecisionPayload(
+    @SerializedName("sessionId") val sessionId: String,
+    @SerializedName("accepted") val accepted: Boolean,
+    @SerializedName("reason") val reason: String?,
+    @SerializedName("transferPort") val transferPort: Int
+)
+
+data class TransferCancelPayload(
+    @SerializedName("sessionId") val sessionId: String,
+    @SerializedName("reason") val reason: String?
+)
+
+data class TransferProgressPayload(
+    @SerializedName("sessionId") val sessionId: String,
+    @SerializedName("bytesTransferred") val bytesTransferred: Long,
+    @SerializedName("totalBytes") val totalBytes: Long
+)
+
+data class TransferCompletePayload(
+    @SerializedName("sessionId") val sessionId: String,
+    @SerializedName("verifiedCount") val verifiedCount: Int
+)
+
+data class BinaryStreamHeader(
+    @SerializedName("sessionId") val sessionId: String,
+    @SerializedName("sessionSecret") val sessionSecret: String,
+    @SerializedName("fileId") val fileId: String,
+    @SerializedName("name") val name: String,
+    @SerializedName("size") val size: Long,
+    @SerializedName("sha256") val sha256: String,
+    @SerializedName("offset") val offset: Long,
+    @SerializedName("relativePath") val relativePath: String? = null
+)
+
+data class UrlSharePayload(
+    @SerializedName("url") val url: String,
+    @SerializedName("title") val title: String?
+)
+
+data class TextSharePayload(
+    @SerializedName("text") val text: String,
+    @SerializedName("title") val title: String?
+)
+
+data class PairingUri(
+    val deviceId: String,
+    val deviceName: String,
+    val ip: String,
+    val controlPort: Int,
+    val transferPort: Int,
+    val certFingerprint: String,
+    val token: String
+) {
+    fun toUriString(): String {
+        fun enc(s: String) = URLEncoder.encode(s, StandardCharsets.UTF_8.name())
+        return "${WireProtocol.URI_SCHEME}://pair?v=${WireProtocol.VERSION}&id=${enc(deviceId)}&name=${enc(deviceName)}" +
+                "&ip=${enc(ip)}&port=$controlPort&xfer=$transferPort&fp=${certFingerprint.uppercase()}&token=${enc(token)}"
+    }
+
+    companion object {
+        fun parse(raw: String): PairingUri? {
+            return try {
+                val uri = URI(raw.trim())
+                if (!uri.scheme.equals(WireProtocol.URI_SCHEME, ignoreCase = true)) return null
+                if (!uri.host.equals("pair", ignoreCase = true)) return null
+                val params = mutableMapOf<String, String>()
+                val rawQuery = uri.rawQuery ?: return null
+                for (pair in rawQuery.split("&")) {
+                    val idx = pair.indexOf('=')
+                    if (idx <= 0) continue
+                    val k = URLDecoder.decode(pair.substring(0, idx), StandardCharsets.UTF_8.name())
+                    val v = URLDecoder.decode(pair.substring(idx + 1), StandardCharsets.UTF_8.name())
+                    params[k] = v
+                }
+                val id = params["id"]?.takeIf { InputGuard.isSafeIdentifier(it) } ?: return null
+                val name = params["name"]?.takeIf { it.isNotBlank() } ?: return null
+                val ip = params["ip"]?.takeIf { InputGuard.isLocalPeerIpv4(it) } ?: return null
+                val port = params["port"]?.toIntOrNull()?.takeIf { InputGuard.isValidPort(it) } ?: return null
+                val xfer = params["xfer"]?.toIntOrNull()?.takeIf { InputGuard.isValidPort(it) } ?: return null
+                val fp = params["fp"]?.uppercase()?.takeIf { InputGuard.isValidSha256Hex(it) } ?: return null
+                val token = params["token"]?.takeIf { InputGuard.isSafePairingSecret(it) } ?: return null
+                PairingUri(
+                    deviceId = id,
+                    deviceName = InputGuard.sanitizeLabel(name, "Mac"),
+                    ip = ip,
+                    controlPort = port,
+                    transferPort = xfer,
+                    certFingerprint = fp,
+                    token = token
+                )
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+}
