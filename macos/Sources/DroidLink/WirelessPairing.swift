@@ -68,6 +68,7 @@ final class WirelessPairing: ObservableObject {
     @Published var typedAddress = ""
     @Published private(set) var details = ""
     @Published var codeMode = false
+    @Published var selectedTab = 0
 
     private let adbProvider: () -> ADB?
     private let onConnected: () -> Void
@@ -289,17 +290,16 @@ final class PairingWindowController: NSObject, NSWindowDelegate {
 struct PairingView: View {
     @EnvironmentObject private var pairing: WirelessPairing
     @EnvironmentObject private var state: AppState
-    @State private var selectedTab = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Picker("Pairing Mode", selection: $selectedTab) {
+            Picker("Pairing Mode", selection: $pairing.selectedTab) {
                 Text("DroidLink App Pairing (Continuity)").tag(0)
                 Text("Wireless ADB Pairing (Mirroring)").tag(1)
             }
             .pickerStyle(.segmented)
 
-            if selectedTab == 0 {
+            if pairing.selectedTab == 0 {
                 droidLinkCompanionTab
             } else {
                 wirelessADBTab

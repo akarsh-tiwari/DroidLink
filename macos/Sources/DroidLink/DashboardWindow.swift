@@ -27,6 +27,9 @@ final class DashboardWindowController: NSObject, ObservableObject, NSWindowDeleg
     static let shared = DashboardWindowController()
     private var window: NSWindow?
     @Published var selectedSection: DashboardSection = .overview
+    @Published var dropTargeted = false
+    @Published var replyDrafts: [String: String] = [:]
+    @Published var smsReplyDrafts: [String: String] = [:]
 
     func show(selecting section: DashboardSection? = nil) {
         if let section { selectedSection = section }
@@ -55,9 +58,6 @@ final class DashboardWindowController: NSObject, ObservableObject, NSWindowDeleg
 struct DashboardView: View {
     @ObservedObject var controller: DashboardWindowController
     @EnvironmentObject private var state: AppState
-    @State private var dropTargeted = false
-    @State private var replyDrafts: [String: String] = [:]
-    @State private var smsReplyDrafts: [String: String] = [:]
 
     var body: some View {
         NavigationSplitView {
@@ -302,8 +302,8 @@ struct DashboardView: View {
             ZStack {
                 RoundedRectangle(cornerRadius: 16)
                     .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [8]))
-                    .foregroundStyle(dropTargeted ? Color.accentColor : Color.secondary.opacity(0.4))
-                    .background(dropTargeted ? Color.accentColor.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 16))
+                    .foregroundStyle(controller.dropTargeted ? Color.accentColor : Color.secondary.opacity(0.4))
+                    .background(controller.dropTargeted ? Color.accentColor.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 16))
                 VStack(spacing: 8) {
                     Image(systemName: "square.and.arrow.up.on.square")
                         .font(.system(size: 32))
@@ -317,7 +317,7 @@ struct DashboardView: View {
                 .padding(22)
             }
             .frame(height: 135)
-            .onDrop(of: [.fileURL], isTargeted: $dropTargeted) { providers in
+            .onDrop(of: [.fileURL], isTargeted: $controller.dropTargeted) { providers in
                 handleFileDrop(providers)
             }
 
@@ -430,21 +430,21 @@ struct DashboardView: View {
                             Text(sms.body)
                             HStack {
                                 TextField("Reply via SMS…", text: Binding(
-                                    get: { smsReplyDrafts[sms.id] ?? "" },
-                                    set: { smsReplyDrafts[sms.id] = $0 }
+                                    get: { controller.smsReplyDrafts[sms.id] ?? "" },
+                                    set: { controller.smsReplyDrafts[sms.id] = $0 }
                                 ))
                                 .textFieldStyle(.roundedBorder)
                                 Button("Send") {
-                                    let text = smsReplyDrafts[sms.id] ?? ""
+                                    let text = controller.smsReplyDrafts[sms.id] ?? ""
                                     state.sendSmsReply(SmsReplyPayload(
                                         messageId: sms.messageId,
                                         recipientNumber: sms.senderNumber,
                                         body: text,
                                         notifKey: sms.notifKey
                                     ))
-                                    smsReplyDrafts[sms.id] = ""
+                                    controller.smsReplyDrafts[sms.id] = ""
                                 }
-                                .disabled((smsReplyDrafts[sms.id] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
+                                .disabled((controller.smsReplyDrafts[sms.id] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
                             }
                         }
                         .padding(12)
@@ -477,16 +477,16 @@ struct DashboardView: View {
                             if item.canReply {
                                 HStack {
                                     TextField("Reply…", text: Binding(
-                                        get: { replyDrafts[item.notifKey] ?? "" },
-                                        set: { replyDrafts[item.notifKey] = $0 }
+                                        get: { controller.replyDrafts[item.notifKey] ?? "" },
+                                        set: { controller.replyDrafts[item.notifKey] = $0 }
                                     ))
                                     .textFieldStyle(.roundedBorder)
                                     Button("Reply") {
-                                        let text = replyDrafts[item.notifKey] ?? ""
+                                        let text = controller.replyDrafts[item.notifKey] ?? ""
                                         state.replyToNotification(notifKey: item.notifKey, text: text)
-                                        replyDrafts[item.notifKey] = ""
+                                        controller.replyDrafts[item.notifKey] = ""
                                     }
-                                    .disabled((replyDrafts[item.notifKey] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
+                                    .disabled((controller.replyDrafts[item.notifKey] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
                                 }
                             }
                         }

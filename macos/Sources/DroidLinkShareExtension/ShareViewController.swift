@@ -27,6 +27,11 @@ private final class AttachmentBox: @unchecked Sendable {
     }
 }
 
+@MainActor
+private final class ShareSelectionModel: ObservableObject {
+    @Published var selectedId: String?
+}
+
 /// Native macOS Share Extension (`Finder → Right Click → Share → DroidLink → Select Android Device`).
 /// Supports Photos, Videos, Documents, PDFs, Web URLs, and Text.
 @objc(ShareViewController)
@@ -34,12 +39,14 @@ final class ShareViewController: NSViewController {
 
     private let attachmentsBox = AttachmentBox()
     private let attachmentGroup = DispatchGroup()
+    private let selectionModel = ShareSelectionModel()
 
     override var nibName: NSNib.Name? { nil }
 
     override func loadView() {
         let devices = ShareExtensionIPC.readConnectedDevices()
         let rootView = ShareSheetExtensionView(
+            model: selectionModel,
             devices: devices,
             onSend: { [weak self] selectedDeviceId in
                 self?.completeShare(targetDeviceId: selectedDeviceId)
@@ -139,11 +146,10 @@ final class ShareViewController: NSViewController {
 }
 
 private struct ShareSheetExtensionView: View {
+    @ObservedObject var model: ShareSelectionModel
     let devices: [ShareExtensionIPC.ConnectedDeviceSnapshot]
     let onSend: (String?) -> Void
     let onCancel: () -> Void
-
-    @State private var selectedId: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -165,8 +171,8 @@ private struct ShareSheetExtensionView: View {
                     .foregroundStyle(.secondary)
             } else {
                 Picker("Android Device", selection: Binding(
-                    get: { selectedId ?? devices.first?.id ?? "" },
-                    set: { selectedId = $0 }
+                    get: { model.selectedId ?? devices.first?.id ?? "" },
+                    set: { model.selectedId = $0 }
                 )) {
                     ForEach(devices) { dev in
                         Text("\(dev.name) (\(dev.transport))").tag(dev.id)
@@ -182,7 +188,7 @@ private struct ShareSheetExtensionView: View {
                 Button("Cancel", action: onCancel)
                     .keyboardShortcut(.cancelAction)
                 Button("Send to Android") {
-                    onSend(selectedId ?? devices.first?.id)
+                    onSend(model.selectedId ?? devices.first?.id)
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
