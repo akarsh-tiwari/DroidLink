@@ -156,7 +156,7 @@ private func waitUntil(_ condition: () -> Bool) async throws {
     #expect(Status.from([device("abc123", "unauthorized")]) == .waitingForAllow)
     #expect(Status.from([device("abc123", "offline")]) == .notFound)
     #expect(Status.from([device("abc123", "device")]) == .ready("USB cable"))
-    #expect(Status.from([device("192.168.1.50:5555", "device")]) == .ready("Wi-Fi"))
+    #expect(Status.from([device("192.168.1.50:5555", "device")]) == .ready("Wireless ADB"))
     #expect(Status.from([device("192.168.1.50:5555", "device"), device("abc123", "device")]) == .ready("USB cable"))
 
     #expect(Status.waitingForAllow.debuggingIsOn && !Status.waitingForAllow.isReady)
