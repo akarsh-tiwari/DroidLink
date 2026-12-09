@@ -233,12 +233,9 @@ class IdentityStore private constructor(
         store.clearTrustedMacs()
     }
 
-    fun createSslContext(
-        requireAlreadyTrusted: Boolean = false,
-        onPeerCertificate: ((String) -> Unit)? = null
-    ): Pair<SSLContext, X509TrustManager> {
+    fun createKeyManager(): X509ExtendedKeyManager {
         val alias = VaultStrings.tlsIdentityAlias
-        val keyManager = object : X509ExtendedKeyManager() {
+        return object : X509ExtendedKeyManager() {
             override fun getClientAliases(keyType: String?, issuers: Array<out java.security.Principal>?) = arrayOf(alias)
             override fun chooseClientAlias(keyType: Array<out String>?, issuers: Array<out java.security.Principal>?, socket: Socket?) = alias
             override fun chooseEngineClientAlias(keyType: Array<out String>?, issuers: Array<out java.security.Principal>?, engine: SSLEngine?) = alias
@@ -248,6 +245,13 @@ class IdentityStore private constructor(
             override fun getCertificateChain(requestedAlias: String?): Array<X509Certificate> = arrayOf(certificate)
             override fun getPrivateKey(requestedAlias: String?): PrivateKey = privateKey
         }
+    }
+
+    fun createSslContext(
+        requireAlreadyTrusted: Boolean = false,
+        onPeerCertificate: ((String) -> Unit)? = null
+    ): Pair<SSLContext, X509TrustManager> {
+        val keyManager = createKeyManager()
 
         val trustManager = object : X509ExtendedTrustManager() {
             private fun verifyChain(chain: Array<out X509Certificate>?) {

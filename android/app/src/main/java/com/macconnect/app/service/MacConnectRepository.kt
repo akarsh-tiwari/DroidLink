@@ -82,6 +82,14 @@ class MacConnectRepository(context: Context) {
     val integrityReport: IntegrityReport = RuntimeIntegrityGuard.evaluate(appContext)
     val identityStore = IdentityStore.fromAndroidKeystore(appContext)
     val sessionManager = PeerSessionManager(identityStore = identityStore)
+    val v2Bridge: DroidLinkV2Bridge by lazy {
+        DroidLinkV2Bridge(
+            context = appContext,
+            identityStore = identityStore,
+            sessionManager = sessionManager,
+            activeMacHostProvider = { _connectionState.value.peerHost.ifBlank { null } }
+        )
+    }
 
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -351,6 +359,10 @@ class MacConnectRepository(context: Context) {
                     flashNotice("Text received from Mac")
                 }
             }
+
+            override fun onV2EnvelopeReceived(rawJson: String) {
+                v2Bridge.dispatchRawEnvelope(rawJson)
+            }
         }
     }
 
@@ -371,6 +383,7 @@ class MacConnectRepository(context: Context) {
         monitoringStarted = true
         networkMonitor.start()
         bindListenersOnActiveNetwork()
+        v2Bridge.start()
 
         val probeScheduleMs = longArrayOf(2_000L, 4_000L, 8_000L)
         scope.launch {
@@ -410,6 +423,7 @@ class MacConnectRepository(context: Context) {
     fun stopEngine() {
         monitoringStarted = false
         networkMonitor.stop()
+        v2Bridge.stop()
         suspendListenersForIdleSleep()
     }
 
@@ -593,16 +607,23 @@ class MacConnectRepository(context: Context) {
     }
 
     fun pairWithQrString(raw: String): Boolean {
-        val parsed = PairingUri.parse(raw) ?: run {
-            _connectionState.update { it.copy(lastStatusError = "Invalid DroidLink QR code") }
-            return false
+        val parsed = PairingUri.parse(raw)
+        if (parsed != null) {
+            if (!socketsBound) bindListenersOnActiveNetwork()
+            _connectionState.update {
+                it.copy(lastStatusError = null, lifecycleState = ConnectionLifecycleState.HANDSHAKING)
+            }
+            sessionManager.pairViaQrUri(parsed)
+            return true
         }
-        if (!socketsBound) bindListenersOnActiveNetwork()
-        _connectionState.update {
-            it.copy(lastStatusError = null, lifecycleState = ConnectionLifecycleState.HANDSHAKING)
+        if (v2Bridge.pairWithCompactQr(raw)) {
+            _connectionState.update {
+                it.copy(lastStatusError = null, lifecycleState = ConnectionLifecycleState.HANDSHAKING)
+            }
+            return true
         }
-        sessionManager.pairViaQrUri(parsed)
-        return true
+        _connectionState.update { it.copy(lastStatusError = "Invalid DroidLink QR code") }
+        return false
     }
 
     fun pairWithManualCode(rawHostPort: String, rawPin: String): Boolean {

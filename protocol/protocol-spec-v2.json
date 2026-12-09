@@ -1,0 +1,581 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "DroidLink Wire Protocol v2",
+  "version": 2,
+  "description": "Unified JSON wire protocol for DroidLink supporting multi-device routing (1 Mac <-> N Android devices) over mutual-TLS 1.3 WebSocket (47921/47931), File TCP (47922/47932), and mDNS/UDP discovery (47923).",
+  "transport": {
+    "wsPort": 47921,
+    "filePort": 47922,
+    "discoveryUdpPort": 47923,
+    "usbWsPort": 47931,
+    "usbFilePort": 47932,
+    "mdnsServiceType": "_droidlink._tcp",
+    "tlsMinVersion": "1.3",
+    "framing": "UTF-8 JSON text frames over WebSocket"
+  },
+  "envelope": {
+    "type": "object",
+    "required": ["v", "id", "ts", "deviceId", "type", "payload"],
+    "properties": {
+      "v": { "type": "integer", "const": 2 },
+      "id": { "type": "string", "format": "uuid" },
+      "ts": { "type": "integer", "description": "Unix epoch milliseconds" },
+      "deviceId": { "type": "string", "description": "Originating device UUID" },
+      "targetDeviceId": { "type": ["string", "null"], "description": "Optional target device UUID for multi-device routing; null means primary/broadcast" },
+      "type": { "type": "string", "description": "Discriminator matching messageTypes keys" },
+      "payload": { "type": "object", "description": "Message-specific JSON object" }
+    }
+  },
+  "qrPairingFormat": {
+    "uriScheme": "dl2://",
+    "encoding": "Base64URL-no-padding of compact JSON",
+    "fields": {
+      "v": "integer (2)",
+      "id": "string (Mac deviceId)",
+      "n": "string (Mac display name)",
+      "h": "array<string> (Candidate IPv4/host addresses ordered by priority)",
+      "p": "integer (wsPort, default 47921)",
+      "fp": "string (Full 64-hex SHA-256 X.509 certificate fingerprint)",
+      "t": "string (Single-use 128-bit hex pairing token valid for 180s)"
+    }
+  },
+  "messageTypes": {
+    "pair_request": {
+      "direction": "android->mac | mac->android",
+      "payload": {
+        "deviceId": "string",
+        "deviceName": "string",
+        "deviceModel": "string",
+        "platform": "android | macos",
+        "osVersion": "string",
+        "appVersion": "string",
+        "certFingerprint": "string",
+        "certPem": "string",
+        "pairingToken": "string",
+        "wsPort": "integer",
+        "filePort": "integer",
+        "replaceExisting": "boolean"
+      }
+    },
+    "pair_response": {
+      "direction": "bidirectional",
+      "payload": {
+        "accepted": "boolean",
+        "deviceId": "string",
+        "deviceName": "string",
+        "deviceModel": "string",
+        "platform": "android | macos",
+        "certFingerprint": "string",
+        "certPem": "string",
+        "wsPort": "integer",
+        "filePort": "integer",
+        "reason": "string | null"
+      }
+    },
+    "pair_confirm": {
+      "direction": "bidirectional",
+      "payload": {
+        "deviceId": "string",
+        "paired": "boolean",
+        "certFingerprint": "string"
+      }
+    },
+    "auth_hello": {
+      "direction": "bidirectional",
+      "payload": {
+        "deviceId": "string",
+        "deviceName": "string",
+        "deviceModel": "string",
+        "platform": "android | macos",
+        "osVersion": "string",
+        "appVersion": "string",
+        "certFingerprint": "string",
+        "capabilities": "array<string>"
+      }
+    },
+    "auth_ack": {
+      "direction": "bidirectional",
+      "payload": {
+        "authenticated": "boolean",
+        "deviceId": "string",
+        "deviceName": "string",
+        "reason": "string | null",
+        "requiresRepair": "boolean"
+      }
+    },
+    "ping": {
+      "direction": "bidirectional",
+      "payload": {
+        "seq": "integer"
+      }
+    },
+    "pong": {
+      "direction": "bidirectional",
+      "payload": {
+        "seq": "integer",
+        "echoTs": "integer"
+      }
+    },
+    "device_info": {
+      "direction": "bidirectional",
+      "payload": {
+        "deviceId": "string",
+        "deviceName": "string",
+        "deviceModel": "string",
+        "platform": "android | macos",
+        "osVersion": "string",
+        "ipAddresses": "array<string>",
+        "wsPort": "integer",
+        "filePort": "integer",
+        "transportMode": "wifi | usb"
+      }
+    },
+    "notification_post": {
+      "direction": "android->mac",
+      "payload": {
+        "key": "string",
+        "packageName": "string",
+        "appName": "string",
+        "title": "string",
+        "text": "string",
+        "subText": "string | null",
+        "bigText": "string | null",
+        "timestamp": "integer",
+        "canReply": "boolean",
+        "replyActionLabel": "string | null",
+        "isOngoing": "boolean",
+        "category": "string | null",
+        "groupKey": "string | null",
+        "appIconBase64": "string | null",
+        "actions": "array<{ id: string, title: string, isReply: boolean }>"
+      }
+    },
+    "notification_update": {
+      "direction": "android->mac",
+      "payload": "same as notification_post"
+    },
+    "notification_dismiss": {
+      "direction": "bidirectional",
+      "payload": {
+        "key": "string",
+        "packageName": "string | null"
+      }
+    },
+    "notification_reply": {
+      "direction": "mac->android",
+      "payload": {
+        "key": "string",
+        "actionId": "string | null",
+        "replyText": "string"
+      }
+    },
+    "notification_action": {
+      "direction": "mac->android",
+      "payload": {
+        "key": "string",
+        "actionId": "string"
+      }
+    },
+    "notification_sync_request": {
+      "direction": "mac->android",
+      "payload": {
+        "includeIcons": "boolean"
+      }
+    },
+    "sms_threads_request": {
+      "direction": "mac->android",
+      "payload": {
+        "limit": "integer",
+        "offset": "integer"
+      }
+    },
+    "sms_threads_response": {
+      "direction": "android->mac",
+      "payload": {
+        "threads": "array<{ threadId: string, addresses: array<string>, contactName: string | null, snippet: string, timestamp: integer, unreadCount: integer, isMms: boolean }>"
+      }
+    },
+    "sms_messages_request": {
+      "direction": "mac->android",
+      "payload": {
+        "threadId": "string",
+        "limit": "integer",
+        "beforeTimestamp": "integer | null"
+      }
+    },
+    "sms_messages_response": {
+      "direction": "android->mac",
+      "payload": {
+        "threadId": "string",
+        "messages": "array<{ messageId: string, threadId: string, address: string, contactName: string | null, body: string, timestamp: integer, isIncoming: boolean, isMms: boolean, status: string, attachmentMimeTypes: array<string> }>"
+      }
+    },
+    "sms_send": {
+      "direction": "mac->android",
+      "payload": {
+        "requestId": "string",
+        "address": "string",
+        "body": "string",
+        "threadId": "string | null",
+        "simSlot": "integer | null"
+      }
+    },
+    "sms_send_result": {
+      "direction": "android->mac",
+      "payload": {
+        "requestId": "string",
+        "success": "boolean",
+        "messageId": "string | null",
+        "threadId": "string | null",
+        "errorMessage": "string | null"
+      }
+    },
+    "sms_received": {
+      "direction": "android->mac",
+      "payload": {
+        "messageId": "string",
+        "threadId": "string",
+        "address": "string",
+        "contactName": "string | null",
+        "body": "string",
+        "timestamp": "integer",
+        "isIncoming": "boolean",
+        "isMms": "boolean",
+        "status": "string",
+        "attachmentMimeTypes": "array<string>"
+      }
+    },
+    "call_state": {
+      "direction": "android->mac",
+      "payload": {
+        "callId": "string",
+        "state": "idle | ringing | offhook | dialing | disconnected",
+        "phoneNumber": "string",
+        "contactName": "string | null",
+        "isIncoming": "boolean",
+        "startedAt": "integer | null",
+        "isMuted": "boolean"
+      }
+    },
+    "call_dial": {
+      "direction": "mac->android",
+      "payload": {
+        "phoneNumber": "string",
+        "simSlot": "integer | null"
+      }
+    },
+    "call_answer": {
+      "direction": "mac->android",
+      "payload": {
+        "callId": "string | null"
+      }
+    },
+    "call_decline": {
+      "direction": "mac->android",
+      "payload": {
+        "callId": "string | null",
+        "rejectSms": "string | null"
+      }
+    },
+    "call_end": {
+      "direction": "mac->android",
+      "payload": {
+        "callId": "string | null"
+      }
+    },
+    "call_mute": {
+      "direction": "mac->android",
+      "payload": {
+        "muted": "boolean"
+      }
+    },
+    "call_missed_alert": {
+      "direction": "android->mac",
+      "payload": {
+        "callId": "string",
+        "phoneNumber": "string",
+        "contactName": "string | null",
+        "timestamp": "integer"
+      }
+    },
+    "media_state": {
+      "direction": "bidirectional",
+      "payload": {
+        "isPlaying": "boolean",
+        "title": "string",
+        "artist": "string",
+        "album": "string",
+        "appName": "string",
+        "positionMs": "integer",
+        "durationMs": "integer",
+        "volumePercent": "integer",
+        "artworkBase64": "string | null"
+      }
+    },
+    "media_command": {
+      "direction": "bidirectional",
+      "payload": {
+        "command": "play | pause | play_pause | next | previous | stop | volume_up | volume_down | volume_set | seek",
+        "value": "integer | null"
+      }
+    },
+    "presentation_command": {
+      "direction": "android->mac",
+      "payload": {
+        "action": "next_slide | prev_slide | start_show | end_show | blank_screen | laser_move | laser_hide",
+        "normX": "number | null",
+        "normY": "number | null"
+      }
+    },
+    "presentation_state": {
+      "direction": "mac->android",
+      "payload": {
+        "active": "boolean",
+        "appName": "string",
+        "slideIndex": "integer | null",
+        "totalSlides": "integer | null",
+        "speakerNotes": "string | null"
+      }
+    },
+    "find_phone_ring": {
+      "direction": "mac->android",
+      "payload": {
+        "durationSeconds": "integer",
+        "maxVolume": "boolean",
+        "flashTorch": "boolean",
+        "message": "string | null"
+      }
+    },
+    "find_phone_stop": {
+      "direction": "bidirectional",
+      "payload": {
+        "reason": "string | null"
+      }
+    },
+    "find_phone_ack": {
+      "direction": "android->mac",
+      "payload": {
+        "ringing": "boolean",
+        "batteryLevel": "integer | null"
+      }
+    },
+    "clipboard_push": {
+      "direction": "bidirectional",
+      "payload": {
+        "entryId": "string",
+        "mimeType": "string",
+        "text": "string | null",
+        "imageBase64": "string | null",
+        "timestamp": "integer",
+        "sourceApp": "string | null"
+      }
+    },
+    "clipboard_sync_request": {
+      "direction": "bidirectional",
+      "payload": {
+        "limit": "integer"
+      }
+    },
+    "clipboard_history_response": {
+      "direction": "bidirectional",
+      "payload": {
+        "entries": "array<clipboard_push payload>"
+      }
+    },
+    "file_offer": {
+      "direction": "bidirectional",
+      "payload": {
+        "transferId": "string",
+        "fileName": "string",
+        "relativePath": "string | null",
+        "mimeType": "string",
+        "sizeBytes": "integer",
+        "sha256": "string",
+        "filePort": "integer",
+        "batchId": "string | null"
+      }
+    },
+    "file_accept": {
+      "direction": "bidirectional",
+      "payload": {
+        "transferId": "string",
+        "resumeOffset": "integer"
+      }
+    },
+    "file_reject": {
+      "direction": "bidirectional",
+      "payload": {
+        "transferId": "string",
+        "reason": "string"
+      }
+    },
+    "file_progress": {
+      "direction": "bidirectional",
+      "payload": {
+        "transferId": "string",
+        "bytesTransferred": "integer",
+        "totalBytes": "integer"
+      }
+    },
+    "file_complete": {
+      "direction": "bidirectional",
+      "payload": {
+        "transferId": "string",
+        "success": "boolean",
+        "savedPath": "string | null",
+        "sha256": "string | null",
+        "errorMessage": "string | null"
+      }
+    },
+    "folder_sync_manifest": {
+      "direction": "bidirectional",
+      "payload": {
+        "syncRootId": "string",
+        "rootName": "string",
+        "files": "array<{ relativePath: string, sizeBytes: integer, modifiedMs: integer, sha256: string, deleted: boolean }>"
+      }
+    },
+    "folder_sync_diff": {
+      "direction": "bidirectional",
+      "payload": {
+        "syncRootId": "string",
+        "requestedPaths": "array<string>",
+        "deletePaths": "array<string>"
+      }
+    },
+    "photo_backup_status": {
+      "direction": "bidirectional",
+      "payload": {
+        "enabled": "boolean",
+        "pendingCount": "integer",
+        "backedUpCount": "integer",
+        "lastBackupTimestamp": "integer | null",
+        "wifiOnly": "boolean"
+      }
+    },
+    "photo_backup_request": {
+      "direction": "mac->android",
+      "payload": {
+        "sinceTimestamp": "integer | null",
+        "maxItems": "integer"
+      }
+    },
+    "photo_backup_offer": {
+      "direction": "android->mac",
+      "payload": {
+        "mediaId": "string",
+        "transferId": "string",
+        "fileName": "string",
+        "mimeType": "string",
+        "sizeBytes": "integer",
+        "takenAt": "integer",
+        "sha256": "string",
+        "bucketName": "string"
+      }
+    },
+    "photo_backup_ack": {
+      "direction": "mac->android",
+      "payload": {
+        "mediaId": "string",
+        "transferId": "string",
+        "alreadyExists": "boolean",
+        "accepted": "boolean"
+      }
+    },
+    "open_link": {
+      "direction": "bidirectional",
+      "payload": {
+        "url": "string",
+        "title": "string | null",
+        "openInBackground": "boolean"
+      }
+    },
+    "battery_status": {
+      "direction": "bidirectional",
+      "payload": {
+        "levelPercent": "integer",
+        "isCharging": "boolean",
+        "isPowerSave": "boolean",
+        "temperatureC": "number | null",
+        "estimatedMinutesRemaining": "integer | null"
+      }
+    },
+    "dnd_state": {
+      "direction": "bidirectional",
+      "payload": {
+        "enabled": "boolean",
+        "mode": "off | priority | alarms_only | total_silence",
+        "untilTimestamp": "integer | null"
+      }
+    },
+    "dnd_set": {
+      "direction": "bidirectional",
+      "payload": {
+        "enabled": "boolean",
+        "mode": "off | priority | alarms_only | total_silence",
+        "durationMinutes": "integer | null"
+      }
+    },
+    "av_stream_start": {
+      "direction": "mac->android",
+      "payload": {
+        "sessionId": "string",
+        "video": "boolean",
+        "audio": "boolean",
+        "cameraFacing": "back | front",
+        "width": "integer",
+        "height": "integer",
+        "fps": "integer",
+        "bitrateKbps": "integer"
+      }
+    },
+    "av_stream_stop": {
+      "direction": "bidirectional",
+      "payload": {
+        "sessionId": "string",
+        "reason": "string | null"
+      }
+    },
+    "av_stream_offer": {
+      "direction": "bidirectional",
+      "payload": {
+        "sessionId": "string",
+        "sdp": "string"
+      }
+    },
+    "av_stream_answer": {
+      "direction": "bidirectional",
+      "payload": {
+        "sessionId": "string",
+        "sdp": "string"
+      }
+    },
+    "av_stream_ice": {
+      "direction": "bidirectional",
+      "payload": {
+        "sessionId": "string",
+        "sdpMid": "string",
+        "sdpMLineIndex": "integer",
+        "candidate": "string"
+      }
+    },
+    "av_stream_config": {
+      "direction": "mac->android",
+      "payload": {
+        "sessionId": "string",
+        "cameraFacing": "back | front | null",
+        "torchEnabled": "boolean | null",
+        "zoomRatio": "number | null",
+        "micMuted": "boolean | null"
+      }
+    },
+    "error": {
+      "direction": "bidirectional",
+      "payload": {
+        "code": "string",
+        "message": "string",
+        "relatedMessageId": "string | null"
+      }
+    }
+  }
+}

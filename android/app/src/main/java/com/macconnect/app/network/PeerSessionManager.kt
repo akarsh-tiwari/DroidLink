@@ -62,6 +62,7 @@ class PeerSessionManager(
         fun onTransferCompleteReceived(complete: TransferCompletePayload) {}
         fun onUrlShared(payload: UrlSharePayload) {}
         fun onTextShared(payload: TextSharePayload) {}
+        fun onV2EnvelopeReceived(rawJson: String) {}
     }
 
     var events: Events = object : Events {}
@@ -494,6 +495,12 @@ class PeerSessionManager(
         return cur.sendText(json)
     }
 
+    fun sendRawJson(json: String): Boolean {
+        val cur = active ?: return false
+        if (cur.trustedMac == null) return false
+        return cur.sendText(json)
+    }
+
     private fun handleIncomingJson(raw: String, transport: ActiveTransport) {
         val header = WireProtocol.decodeHeader(raw) ?: run {
             transport.close()
@@ -806,6 +813,9 @@ class PeerSessionManager(
             }
             WireProtocol.MessageType.TEXT_SHARE -> {
                 WireProtocol.decodeEnvelopePayload<TextSharePayload>(raw)?.let { events.onTextShared(it.payload) }
+            }
+            else -> {
+                events.onV2EnvelopeReceived(raw)
             }
         }
     }

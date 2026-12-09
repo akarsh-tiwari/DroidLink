@@ -1,0 +1,666 @@
+package com.droidlink.app.ui
+
+import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.droidlink.app.connection.AndroidConnectionState
+import com.droidlink.app.connection.AutoReconnectEngine
+import com.droidlink.app.control.MediaAndRemoteModule
+import com.droidlink.app.control.PresentationRemoteScreen
+import com.droidlink.app.pairing.DeviceTrustStore
+import com.droidlink.app.system.SystemSyncModule
+import com.droidlink.app.transfer.ClipboardHistoryModule
+import com.droidlink.app.transfer.FileAndFolderSyncModule
+
+private enum class AndroidDashboardTab(val label: String) {
+    HOME("Home"),
+    CLIPBOARD("Clipboard"),
+    REMOTE("Remote"),
+    PERMISSIONS("Permissions")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DashboardScreen(
+    trustStore: DeviceTrustStore,
+    reconnectEngine: AutoReconnectEngine,
+    clipboardModule: ClipboardHistoryModule,
+    fileSyncModule: FileAndFolderSyncModule,
+    mediaAndRemoteModule: MediaAndRemoteModule,
+    systemSyncModule: SystemSyncModule,
+    onOpenQrScanner: () -> Unit
+) {
+    val context = LocalContext.current
+    val connectionState by reconnectEngine.state.collectAsState()
+    val pairedMacs by trustStore.pairedDevices.collectAsState()
+    val macBattery by systemSyncModule.macBattery.collectAsState()
+    val transfers by fileSyncModule.transfers.collectAsState()
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var quickLinkText by remember { mutableStateOf("") }
+    var autoBackupEnabled by remember { mutableStateOf(fileSyncModule.autoPhotoBackupEnabled) }
+
+    val multiFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        uris.forEach { uri ->
+            val (name, size) = queryFileMeta(context, uri)
+            val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+            fileSyncModule.sendUriToMac(uri = uri, fileName = name, mimeType = mime, sizeBytes = size)
+        }
+    }
+
+    DroidLinkTheme {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("DroidLink", style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                text = connectionHeadline(connectionState),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = connectionAccentColor(connectionState)
+                            )
+                        }
+                    },
+                    actions = {
+                        FilledTonalButton(
+                            onClick = onOpenQrScanner,
+                            modifier = Modifier.padding(end = 12.dp)
+                        ) {
+                            Text(if (pairedMacs.isEmpty()) "Pair Mac" else "Re-Pair")
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    )
+                )
+            },
+            bottomBar = {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    AndroidDashboardTab.entries.forEachIndexed { index, tab ->
+                        NavigationBarItem(
+                            selected = selectedTab == index,
+                            onClick = { selectedTab = index },
+                            icon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (selectedTab == index) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                                        )
+                                )
+                            },
+                            label = { Text(tab.label) }
+                        )
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                when (AndroidDashboardTab.entries[selectedTab]) {
+                    AndroidDashboardTab.HOME -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            item {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                MacHeroConnectionCard(
+                                    state = connectionState,
+                                    pairedMacName = pairedMacs.firstOrNull()?.deviceName,
+                                    macBatteryPercent = macBattery?.levelPercent,
+                                    macCharging = macBattery?.isCharging == true,
+                                    onReconnect = { reconnectEngine.startReconnectLoop(resetBackoff = true) },
+                                    onPair = onOpenQrScanner
+                                )
+                            }
+
+                            // AirDrop Radar + Send Files
+                            item {
+                                AirDropRadarCard(
+                                    isConnected = connectionState is AndroidConnectionState.Connected,
+                                    targetName = pairedMacs.firstOrNull()?.deviceName ?: "No Mac Paired",
+                                    onSendFiles = { multiFilePicker.launch(arrayOf("*/*")) }
+                                )
+                            }
+
+                            // Quick Open Link on Mac
+                            item {
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+                                ) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text("Open Link or Text on Mac", style = MaterialTheme.typography.titleMedium)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            OutlinedTextField(
+                                                value = quickLinkText,
+                                                onValueChange = { quickLinkText = it },
+                                                modifier = Modifier.weight(1f),
+                                                singleLine = true,
+                                                placeholder = { Text("https://…") }
+                                            )
+                                            Button(
+                                                enabled = quickLinkText.isNotBlank(),
+                                                onClick = {
+                                                    fileSyncModule.openLinkOnMac(quickLinkText.trim())
+                                                    quickLinkText = ""
+                                                }
+                                            ) { Text("Open") }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Auto Photo Backup Toggle Card
+                            item {
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Auto Photo Backup (Wi-Fi)", style = MaterialTheme.typography.titleMedium)
+                                            Text(
+                                                text = "Silently backs up new photos to Mac ~/Pictures/DroidLink Backup",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Switch(
+                                            checked = autoBackupEnabled,
+                                            onCheckedChange = { enabled ->
+                                                autoBackupEnabled = enabled
+                                                fileSyncModule.autoPhotoBackupEnabled = enabled
+                                                if (enabled) fileSyncModule.startAutoPhotoBackupObserver()
+                                                else fileSyncModule.stopAutoPhotoBackupObserver()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Active Transfers
+                            if (transfers.isNotEmpty()) {
+                                item { Text("Recent Transfers", style = MaterialTheme.typography.titleMedium) }
+                                items(transfers.take(6), key = { it.transferId }) { tx ->
+                                    Card(
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text(tx.fileName, style = MaterialTheme.typography.titleSmall)
+                                                Text(tx.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            LinearProgressIndicator(
+                                                progress = { (tx.bytesTransferred.toFloat() / tx.totalBytes.coerceAtLeast(1L)).coerceIn(0f, 1f) },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            Text(
+                                                text = String.format("%.1f MB/s", tx.speedMBps),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            item { Spacer(modifier = Modifier.height(12.dp)) }
+                        }
+                    }
+
+                    AndroidDashboardTab.CLIPBOARD -> {
+                        AndroidClipboardHistoryTab(clipboardModule)
+                    }
+
+                    AndroidDashboardTab.REMOTE -> {
+                        PresentationRemoteScreen(module = mediaAndRemoteModule)
+                    }
+
+                    AndroidDashboardTab.PERMISSIONS -> {
+                        PermissionManagerTab()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MacHeroConnectionCard(
+    state: AndroidConnectionState,
+    pairedMacName: String?,
+    macBatteryPercent: Int?,
+    macCharging: Boolean,
+    onReconnect: () -> Unit,
+    onPair: () -> Unit
+) {
+    val accent = connectionAccentColor(state)
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = pairedMacName ?: "No Mac Paired",
+                        style = MaterialTheme.typography.headlineSmall
+                    )
+                    Text(
+                        text = when (state) {
+                            is AndroidConnectionState.Connected -> "${state.transport.uppercase()} • ${state.endpoint}"
+                            is AndroidConnectionState.Probing -> "Reconnecting… (attempt ${state.attempt}, retry ${state.nextRetrySeconds}s)"
+                            is AndroidConnectionState.Pairing -> "Pairing with ${state.targetName}…"
+                            is AndroidConnectionState.RepairRequired -> state.reason
+                            AndroidConnectionState.Disconnected -> "Searching for Mac over Wi-Fi & USB…"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = accent.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = connectionHeadline(state),
+                        color = accent,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            if (macBatteryPercent != null) {
+                Text(
+                    text = "Mac Battery: $macBatteryPercent%" + if (macCharging) " ⚡ Charging" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (state !is AndroidConnectionState.Connected && pairedMacName != null) {
+                    Button(modifier = Modifier.weight(1f), onClick = onReconnect) {
+                        Text("Reconnect Now")
+                    }
+                }
+                OutlinedButton(modifier = Modifier.weight(1f), onClick = onPair) {
+                    Text(if (pairedMacName == null) "Scan Mac QR" else "Switch / Re-Pair")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AirDropRadarCard(
+    isConnected: Boolean,
+    targetName: String,
+    onSendFiles: () -> Unit
+) {
+    val ringColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+    val nodeColor = if (isConnected) DroidLinkColors.EmeraldDark else DroidLinkColors.CobaltDark
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(modifier = Modifier.size(150.dp), contentAlignment = Alignment.Center) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    listOf(0.48f, 0.34f, 0.20f).forEach { factor ->
+                        drawCircle(
+                            color = ringColor,
+                            radius = size.minDimension * factor,
+                            center = center,
+                            style = Stroke(width = 1.5f)
+                        )
+                    }
+                    drawCircle(color = nodeColor.copy(alpha = 0.18f), radius = 26.dp.toPx(), center = center)
+                    drawCircle(color = nodeColor, radius = 9.dp.toPx(), center = center)
+                }
+            }
+            Text(
+                text = if (isConnected) "AirDrop Ready -> $targetName" else "Waiting for Mac on LAN/USB",
+                style = MaterialTheme.typography.titleSmall
+            )
+            Button(
+                modifier = Modifier.fillMaxWidth(),
+                enabled = isConnected,
+                onClick = onSendFiles
+            ) {
+                Text("Send Photos, Videos & Files")
+            }
+        }
+    }
+}
+
+@Composable
+private fun AndroidClipboardHistoryTab(module: ClipboardHistoryModule) {
+    val history by module.history.collectAsState()
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(history, query) { module.searchHistory(query) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Clipboard History (20)", style = MaterialTheme.typography.titleLarge)
+            FilledTonalButton(onClick = { module.pushCurrentClipboardToMac() }) {
+                Text("Push Now")
+            }
+        }
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("Search clipboard…") }
+        )
+
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(filtered, key = { it.entryId }) { item ->
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.text ?: "[Image • ${item.mimeType}]",
+                                maxLines = 2,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = item.sourceApp ?: "Synced",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(onClick = { module.copyFromHistory(item, alsoPushToMac = true) }) {
+                            Text("Copy")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionManagerTab() {
+    val context = LocalContext.current
+    var refreshTick by remember { mutableIntStateOf(0) }
+
+    val runtimeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        refreshTick++
+    }
+
+    val runtimePermissions = remember {
+        buildList {
+            add(Manifest.permission.CAMERA)
+            add(Manifest.permission.RECORD_AUDIO)
+            add(Manifest.permission.READ_SMS)
+            add(Manifest.permission.SEND_SMS)
+            add(Manifest.permission.RECEIVE_SMS)
+            add(Manifest.permission.READ_CONTACTS)
+            add(Manifest.permission.READ_PHONE_STATE)
+            add(Manifest.permission.CALL_PHONE)
+            add(Manifest.permission.ANSWER_PHONE_CALLS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+                add(Manifest.permission.READ_MEDIA_IMAGES)
+                add(Manifest.permission.READ_MEDIA_VIDEO)
+            }
+        }
+    }
+
+    val notifListenerGranted = remember(refreshTick) {
+        val enabled = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
+        enabled.contains(context.packageName)
+    }
+
+    val dndGranted = remember(refreshTick) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.isNotificationPolicyAccessGranted
+    }
+
+    val grantedRuntimeCount = remember(refreshTick) {
+        runtimePermissions.count {
+            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text("Permission Manager", style = MaterialTheme.typography.titleLarge)
+            Text(
+                text = "Grant access so DroidLink can mirror notifications, SMS, calls, photos, and DND.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        item {
+            PermissionRowCard(
+                title = "Core Runtime Permissions",
+                subtitle = "$grantedRuntimeCount / ${runtimePermissions.size} granted (SMS, Calls, Camera, Mic, Photos)",
+                granted = grantedRuntimeCount == runtimePermissions.size,
+                onAction = { runtimeLauncher.launch(runtimePermissions.toTypedArray()) }
+            )
+        }
+
+        item {
+            PermissionRowCard(
+                title = "Notification Mirroring & Inline Reply",
+                subtitle = "Required for NotificationSyncModule and Media Controls",
+                granted = notifListenerGranted,
+                onAction = {
+                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }
+            )
+        }
+
+        item {
+            PermissionRowCard(
+                title = "Do Not Disturb (DND) Sync",
+                subtitle = "Allows two-way Focus / DND synchronization with Mac",
+                granted = dndGranted,
+                onAction = {
+                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PermissionRowCard(
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    onAction: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            if (granted) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = DroidLinkColors.EmeraldDark.copy(alpha = 0.15f)
+                ) {
+                    Text(
+                        text = "Granted",
+                        color = DroidLinkColors.EmeraldDark,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            } else {
+                Button(onClick = onAction) { Text("Grant") }
+            }
+        }
+    }
+}
+
+private fun connectionHeadline(state: AndroidConnectionState): String = when (state) {
+    is AndroidConnectionState.Connected -> "Connected"
+    is AndroidConnectionState.Probing -> "Reconnecting…"
+    is AndroidConnectionState.Pairing -> "Pairing…"
+    is AndroidConnectionState.RepairRequired -> "Re-Pair Required"
+    AndroidConnectionState.Disconnected -> "Searching…"
+}
+
+private fun connectionAccentColor(state: AndroidConnectionState): Color = when (state) {
+    is AndroidConnectionState.Connected -> DroidLinkColors.EmeraldDark
+    is AndroidConnectionState.RepairRequired -> DroidLinkColors.Danger
+    else -> DroidLinkColors.Amber
+}
+
+private fun queryFileMeta(context: Context, uri: Uri): Pair<String, Long> {
+    var name = "shared_file"
+    var size = 0L
+    context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+        if (c.moveToFirst()) {
+            val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+            if (nameIdx >= 0) name = c.getString(nameIdx) ?: name
+            if (sizeIdx >= 0) size = c.getLong(sizeIdx)
+        }
+    }
+    return name to size
+}

@@ -4,6 +4,7 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+    alias(libs.plugins.kotlin.serialization)
 }
 
 base {
@@ -24,8 +25,8 @@ android {
         applicationId = "com.droidlink.app"
         minSdk = 31
         targetSdk = 35
-        versionCode = 121
-        versionName = "1.2.1"
+        versionCode = 200
+        versionName = "2.0.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -104,10 +105,12 @@ dependencies {
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.androidx.navigation.compose)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.serialization.json)
 
     implementation(libs.okhttp)
     implementation(libs.gson)
     implementation(libs.zxing.core)
+    implementation(libs.mlkit.barcode.scanning)
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)

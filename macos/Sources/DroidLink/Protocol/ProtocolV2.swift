@@ -1,0 +1,899 @@
+import Foundation
+
+public enum DroidLinkPorts {
+    public static let protocolVersion: Int = 2
+    public static let wsPort: UInt16 = 47921
+    public static let filePort: UInt16 = 47922
+    public static let discoveryUdpPort: UInt16 = 47923
+    public static let usbWsPort: UInt16 = 47931
+    public static let usbFilePort: UInt16 = 47932
+    public static let mdnsServiceType: String = "_droidlink._tcp"
+}
+
+public enum MessageType: String, Codable, CaseIterable, Sendable {
+    // Pairing & Session
+    case pairRequest = "pair_request"
+    case pairResponse = "pair_response"
+    case pairConfirm = "pair_confirm"
+    case authHello = "auth_hello"
+    case authAck = "auth_ack"
+    case ping = "ping"
+    case pong = "pong"
+    case deviceInfo = "device_info"
+
+    // Notifications
+    case notificationPost = "notification_post"
+    case notificationUpdate = "notification_update"
+    case notificationDismiss = "notification_dismiss"
+    case notificationReply = "notification_reply"
+    case notificationAction = "notification_action"
+    case notificationSyncRequest = "notification_sync_request"
+
+    // SMS / MMS
+    case smsThreadsRequest = "sms_threads_request"
+    case smsThreadsResponse = "sms_threads_response"
+    case smsMessagesRequest = "sms_messages_request"
+    case smsMessagesResponse = "sms_messages_response"
+    case smsSend = "sms_send"
+    case smsSendResult = "sms_send_result"
+    case smsReceived = "sms_received"
+
+    // Calls
+    case callState = "call_state"
+    case callDial = "call_dial"
+    case callAnswer = "call_answer"
+    case callDecline = "call_decline"
+    case callEnd = "call_end"
+    case callMute = "call_mute"
+    case callMissedAlert = "call_missed_alert"
+
+    // Media Control
+    case mediaState = "media_state"
+    case mediaCommand = "media_command"
+
+    // Presentation Remote
+    case presentationCommand = "presentation_command"
+    case presentationState = "presentation_state"
+
+    // Find My Phone
+    case findPhoneRing = "find_phone_ring"
+    case findPhoneStop = "find_phone_stop"
+    case findPhoneAck = "find_phone_ack"
+
+    // Clipboard
+    case clipboardPush = "clipboard_push"
+    case clipboardSyncRequest = "clipboard_sync_request"
+    case clipboardHistoryResponse = "clipboard_history_response"
+
+    // File & Folder Sync
+    case fileOffer = "file_offer"
+    case fileAccept = "file_accept"
+    case fileReject = "file_reject"
+    case fileProgress = "file_progress"
+    case fileComplete = "file_complete"
+    case folderSyncManifest = "folder_sync_manifest"
+    case folderSyncDiff = "folder_sync_diff"
+
+    // Auto Photo Backup
+    case photoBackupStatus = "photo_backup_status"
+    case photoBackupRequest = "photo_backup_request"
+    case photoBackupOffer = "photo_backup_offer"
+    case photoBackupAck = "photo_backup_ack"
+
+    // Link Open
+    case openLink = "open_link"
+
+    // Battery & DND
+    case batteryStatus = "battery_status"
+    case dndState = "dnd_state"
+    case dndSet = "dnd_set"
+
+    // Webcam & Mic Signaling
+    case avStreamStart = "av_stream_start"
+    case avStreamStop = "av_stream_stop"
+    case avStreamOffer = "av_stream_offer"
+    case avStreamAnswer = "av_stream_answer"
+    case avStreamIce = "av_stream_ice"
+    case avStreamConfig = "av_stream_config"
+
+    // Error
+    case error = "error"
+}
+
+// MARK: - Dynamic JSON Value for Type-Erased Routing
+
+public enum JSONValue: Codable, Equatable, Sendable {
+    case string(String)
+    case int(Int64)
+    case double(Double)
+    case bool(Bool)
+    case array([JSONValue])
+    case object([String: JSONValue])
+    case null
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let boolVal = try? container.decode(Bool.self) {
+            self = .bool(boolVal)
+        } else if let intVal = try? container.decode(Int64.self) {
+            self = .int(intVal)
+        } else if let doubleVal = try? container.decode(Double.self) {
+            self = .double(doubleVal)
+        } else if let stringVal = try? container.decode(String.self) {
+            self = .string(stringVal)
+        } else if let arrayVal = try? container.decode([JSONValue].self) {
+            self = .array(arrayVal)
+        } else if let objectVal = try? container.decode([String: JSONValue].self) {
+            self = .object(objectVal)
+        } else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unsupported JSON value")
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .string(let v): try container.encode(v)
+        case .int(let v): try container.encode(v)
+        case .double(let v): try container.encode(v)
+        case .bool(let v): try container.encode(v)
+        case .array(let v): try container.encode(v)
+        case .object(let v): try container.encode(v)
+        case .null: try container.encodeNil()
+        }
+    }
+}
+
+// MARK: - Envelopes
+
+public struct WireEnvelope<Payload: Codable & Sendable>: Codable, Sendable {
+    public let v: Int
+    public let id: String
+    public let ts: Int64
+    public let deviceId: String
+    public let targetDeviceId: String?
+    public let type: MessageType
+    public let payload: Payload
+
+    public init(
+        v: Int = DroidLinkPorts.protocolVersion,
+        id: String = UUID().uuidString,
+        ts: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        deviceId: String,
+        targetDeviceId: String? = nil,
+        type: MessageType,
+        payload: Payload
+    ) {
+        self.v = v
+        self.id = id
+        self.ts = ts
+        self.deviceId = deviceId
+        self.targetDeviceId = targetDeviceId
+        self.type = type
+        self.payload = payload
+    }
+}
+
+public struct RawWireEnvelope: Codable, Sendable {
+    public let v: Int
+    public let id: String
+    public let ts: Int64
+    public let deviceId: String
+    public let targetDeviceId: String?
+    public let type: MessageType
+    public let payload: [String: JSONValue]
+
+    public func decodePayload<T: Decodable>(_ type: T.Type) throws -> T {
+        let data = try ProtocolCodec.encoder.encode(payload)
+        return try ProtocolCodec.decoder.decode(T.self, from: data)
+    }
+}
+
+public enum ProtocolCodec {
+    public static let encoder: JSONEncoder = {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.withoutEscapingSlashes]
+        return enc
+    }()
+
+    public static let decoder: JSONDecoder = {
+        JSONDecoder()
+    }()
+
+    public static func encode<P: Codable & Sendable>(
+        type: MessageType,
+        deviceId: String,
+        targetDeviceId: String? = nil,
+        payload: P
+    ) throws -> Data {
+        let envelope = WireEnvelope(
+            deviceId: deviceId,
+            targetDeviceId: targetDeviceId,
+            type: type,
+            payload: payload
+        )
+        return try encoder.encode(envelope)
+    }
+
+    public static func decodeRaw(from data: Data) throws -> RawWireEnvelope {
+        try decoder.decode(RawWireEnvelope.self, from: data)
+    }
+}
+
+// MARK: - Compact QR Payload
+
+public struct CompactQRPayload: Codable, Equatable, Sendable {
+    public let v: Int
+    public let id: String
+    public let n: String
+    public let h: [String]
+    public let p: Int
+    public let fp: String
+    public let t: String
+
+    public init(
+        v: Int = DroidLinkPorts.protocolVersion,
+        id: String,
+        n: String,
+        h: [String],
+        p: Int = Int(DroidLinkPorts.wsPort),
+        fp: String,
+        t: String
+    ) {
+        self.v = v
+        self.id = id
+        self.n = n
+        self.h = h
+        self.p = p
+        self.fp = fp
+        self.t = t
+    }
+
+    public func encodeURI() throws -> String {
+        let data = try ProtocolCodec.encoder.encode(self)
+        let base64 = data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        return "dl2://\(base64)"
+    }
+
+    public static func decodeURI(_ uri: String) throws -> CompactQRPayload {
+        guard uri.hasPrefix("dl2://") else {
+            throw NSError(domain: "DroidLink.QR", code: 1, userInfo: [NSLocalizedDescriptionKey: "Invalid QR scheme"])
+        }
+        var b64 = String(uri.dropFirst("dl2://".count))
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let rem = b64.count % 4
+        if rem > 0 {
+            b64.append(String(repeating: "=", count: 4 - rem))
+        }
+        guard let data = Data(base64Encoded: b64) else {
+            throw NSError(domain: "DroidLink.QR", code: 2, userInfo: [NSLocalizedDescriptionKey: "Invalid Base64URL"])
+        }
+        return try ProtocolCodec.decoder.decode(CompactQRPayload.self, from: data)
+    }
+}
+
+// MARK: - Pairing & Session Payloads
+
+public struct PairRequestPayload: Codable, Sendable {
+    public let deviceId: String
+    public let deviceName: String
+    public let deviceModel: String
+    public let platform: String
+    public let osVersion: String
+    public let appVersion: String
+    public let certFingerprint: String
+    public let certPem: String
+    public let pairingToken: String
+    public let wsPort: Int
+    public let filePort: Int
+    public let replaceExisting: Bool
+
+    public init(
+        deviceId: String,
+        deviceName: String,
+        deviceModel: String,
+        platform: String,
+        osVersion: String,
+        appVersion: String,
+        certFingerprint: String,
+        certPem: String,
+        pairingToken: String,
+        wsPort: Int = Int(DroidLinkPorts.wsPort),
+        filePort: Int = Int(DroidLinkPorts.filePort),
+        replaceExisting: Bool = true
+    ) {
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+        self.deviceModel = deviceModel
+        self.platform = platform
+        self.osVersion = osVersion
+        self.appVersion = appVersion
+        self.certFingerprint = certFingerprint
+        self.certPem = certPem
+        self.pairingToken = pairingToken
+        self.wsPort = wsPort
+        self.filePort = filePort
+        self.replaceExisting = replaceExisting
+    }
+}
+
+public struct PairResponsePayload: Codable, Sendable {
+    public let accepted: Bool
+    public let deviceId: String
+    public let deviceName: String
+    public let deviceModel: String
+    public let platform: String
+    public let certFingerprint: String
+    public let certPem: String
+    public let wsPort: Int
+    public let filePort: Int
+    public let reason: String?
+
+    public init(
+        accepted: Bool,
+        deviceId: String,
+        deviceName: String,
+        deviceModel: String,
+        platform: String,
+        certFingerprint: String,
+        certPem: String,
+        wsPort: Int = Int(DroidLinkPorts.wsPort),
+        filePort: Int = Int(DroidLinkPorts.filePort),
+        reason: String? = nil
+    ) {
+        self.accepted = accepted
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+        self.deviceModel = deviceModel
+        self.platform = platform
+        self.certFingerprint = certFingerprint
+        self.certPem = certPem
+        self.wsPort = wsPort
+        self.filePort = filePort
+        self.reason = reason
+    }
+}
+
+public struct PairConfirmPayload: Codable, Sendable {
+    public let deviceId: String
+    public let paired: Bool
+    public let certFingerprint: String
+
+    public init(deviceId: String, paired: Bool, certFingerprint: String) {
+        self.deviceId = deviceId
+        self.paired = paired
+        self.certFingerprint = certFingerprint
+    }
+}
+
+public struct AuthHelloPayload: Codable, Sendable {
+    public let deviceId: String
+    public let deviceName: String
+    public let deviceModel: String
+    public let platform: String
+    public let osVersion: String
+    public let appVersion: String
+    public let certFingerprint: String
+    public let capabilities: [String]
+
+    public init(
+        deviceId: String,
+        deviceName: String,
+        deviceModel: String,
+        platform: String,
+        osVersion: String,
+        appVersion: String,
+        certFingerprint: String,
+        capabilities: [String]
+    ) {
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+        self.deviceModel = deviceModel
+        self.platform = platform
+        self.osVersion = osVersion
+        self.appVersion = appVersion
+        self.certFingerprint = certFingerprint
+        self.capabilities = capabilities
+    }
+}
+
+public struct AuthAckPayload: Codable, Sendable {
+    public let authenticated: Bool
+    public let deviceId: String
+    public let deviceName: String
+    public let reason: String?
+    public let requiresRepair: Bool
+
+    public init(
+        authenticated: Bool,
+        deviceId: String,
+        deviceName: String,
+        reason: String? = nil,
+        requiresRepair: Bool = false
+    ) {
+        self.authenticated = authenticated
+        self.deviceId = deviceId
+        self.deviceName = deviceName
+        self.reason = reason
+        self.requiresRepair = requiresRepair
+    }
+}
+
+public struct PingPayload: Codable, Sendable {
+    public let seq: Int
+    public init(seq: Int) { self.seq = seq }
+}
+
+public struct PongPayload: Codable, Sendable {
+    public let seq: Int
+    public let echoTs: Int64
+    public init(seq: Int, echoTs: Int64) { self.seq = seq; self.echoTs = echoTs }
+}
+
+public struct DeviceInfoPayload: Codable, Sendable {
+    public let deviceId: String
+    public let deviceName: String
+    public let deviceModel: String
+    public let platform: String
+    public let osVersion: String
+    public let ipAddresses: [String]
+    public let wsPort: Int
+    public let filePort: Int
+    public let transportMode: String
+}
+
+// MARK: - Notification Payloads
+
+public struct NotificationActionItem: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let title: String
+    public let isReply: Bool
+
+    public init(id: String, title: String, isReply: Bool) {
+        self.id = id
+        self.title = title
+        self.isReply = isReply
+    }
+}
+
+public struct NotificationPostPayload: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { key }
+    public let key: String
+    public let packageName: String
+    public let appName: String
+    public let title: String
+    public let text: String
+    public let subText: String?
+    public let bigText: String?
+    public let timestamp: Int64
+    public let canReply: Bool
+    public let replyActionLabel: String?
+    public let isOngoing: Bool
+    public let category: String?
+    public let groupKey: String?
+    public let appIconBase64: String?
+    public let actions: [NotificationActionItem]
+}
+
+public struct NotificationDismissPayload: Codable, Sendable {
+    public let key: String
+    public let packageName: String?
+
+    public init(key: String, packageName: String? = nil) {
+        self.key = key
+        self.packageName = packageName
+    }
+}
+
+public struct NotificationReplyPayload: Codable, Sendable {
+    public let key: String
+    public let actionId: String?
+    public let replyText: String
+
+    public init(key: String, actionId: String? = nil, replyText: String) {
+        self.key = key
+        self.actionId = actionId
+        self.replyText = replyText
+    }
+}
+
+public struct NotificationActionPayload: Codable, Sendable {
+    public let key: String
+    public let actionId: String
+
+    public init(key: String, actionId: String) {
+        self.key = key
+        self.actionId = actionId
+    }
+}
+
+public struct NotificationSyncRequestPayload: Codable, Sendable {
+    public let includeIcons: Bool
+    public init(includeIcons: Bool = true) { self.includeIcons = includeIcons }
+}
+
+// MARK: - SMS / MMS Payloads
+
+public struct SmsThreadsRequestPayload: Codable, Sendable {
+    public let limit: Int
+    public let offset: Int
+
+    public init(limit: Int = 40, offset: Int = 0) {
+        self.limit = limit
+        self.offset = offset
+    }
+}
+
+public struct SmsThreadItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { threadId }
+    public let threadId: String
+    public let addresses: [String]
+    public let contactName: String?
+    public let snippet: String
+    public let timestamp: Int64
+    public let unreadCount: Int
+    public let isMms: Bool
+}
+
+public struct SmsThreadsResponsePayload: Codable, Sendable {
+    public let threads: [SmsThreadItem]
+}
+
+public struct SmsMessagesRequestPayload: Codable, Sendable {
+    public let threadId: String
+    public let limit: Int
+    public let beforeTimestamp: Int64?
+
+    public init(threadId: String, limit: Int = 80, beforeTimestamp: Int64? = nil) {
+        self.threadId = threadId
+        self.limit = limit
+        self.beforeTimestamp = beforeTimestamp
+    }
+}
+
+public struct SmsMessageItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { messageId }
+    public let messageId: String
+    public let threadId: String
+    public let address: String
+    public let contactName: String?
+    public let body: String
+    public let timestamp: Int64
+    public let isIncoming: Bool
+    public let isMms: Bool
+    public let status: String
+    public let attachmentMimeTypes: [String]
+}
+
+public struct SmsMessagesResponsePayload: Codable, Sendable {
+    public let threadId: String
+    public let messages: [SmsMessageItem]
+}
+
+public struct SmsSendPayload: Codable, Sendable {
+    public let requestId: String
+    public let address: String
+    public let body: String
+    public let threadId: String?
+    public let simSlot: Int?
+
+    public init(
+        requestId: String = UUID().uuidString,
+        address: String,
+        body: String,
+        threadId: String? = nil,
+        simSlot: Int? = nil
+    ) {
+        self.requestId = requestId
+        self.address = address
+        self.body = body
+        self.threadId = threadId
+        self.simSlot = simSlot
+    }
+}
+
+public struct SmsSendResultPayload: Codable, Sendable {
+    public let requestId: String
+    public let success: Bool
+    public let messageId: String?
+    public let threadId: String?
+    public let errorMessage: String?
+}
+
+// MARK: - Call Payloads
+
+public struct CallStatePayload: Codable, Equatable, Sendable {
+    public let callId: String
+    public let state: String
+    public let phoneNumber: String
+    public let contactName: String?
+    public let isIncoming: Bool
+    public let startedAt: Int64?
+    public let isMuted: Bool
+}
+
+public struct CallDialPayload: Codable, Sendable {
+    public let phoneNumber: String
+    public let simSlot: Int?
+
+    public init(phoneNumber: String, simSlot: Int? = nil) {
+        self.phoneNumber = phoneNumber
+        self.simSlot = simSlot
+    }
+}
+
+public struct CallAnswerPayload: Codable, Sendable {
+    public let callId: String?
+    public init(callId: String? = nil) { self.callId = callId }
+}
+
+public struct CallDeclinePayload: Codable, Sendable {
+    public let callId: String?
+    public let rejectSms: String?
+
+    public init(callId: String? = nil, rejectSms: String? = nil) {
+        self.callId = callId
+        self.rejectSms = rejectSms
+    }
+}
+
+public struct CallEndPayload: Codable, Sendable {
+    public let callId: String?
+    public init(callId: String? = nil) { self.callId = callId }
+}
+
+public struct CallMutePayload: Codable, Sendable {
+    public let muted: Bool
+    public init(muted: Bool) { self.muted = muted }
+}
+
+public struct CallMissedAlertPayload: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { callId }
+    public let callId: String
+    public let phoneNumber: String
+    public let contactName: String?
+    public let timestamp: Int64
+}
+
+// MARK: - Media, Presentation, Find My Phone, Clipboard, Files, Photo Backup, Link, Battery/DND, AV
+
+public struct MediaStatePayload: Codable, Equatable, Sendable {
+    public let isPlaying: Bool
+    public let title: String
+    public let artist: String
+    public let album: String
+    public let appName: String
+    public let positionMs: Int64
+    public let durationMs: Int64
+    public let volumePercent: Int
+    public let artworkBase64: String?
+}
+
+public struct MediaCommandPayload: Codable, Sendable {
+    public let command: String
+    public let value: Int64?
+}
+
+public struct PresentationCommandPayload: Codable, Sendable {
+    public let action: String
+    public let normX: Double?
+    public let normY: Double?
+}
+
+public struct PresentationStatePayload: Codable, Sendable {
+    public let active: Bool
+    public let appName: String
+    public let slideIndex: Int?
+    public let totalSlides: Int?
+    public let speakerNotes: String?
+}
+
+public struct FindPhoneRingPayload: Codable, Sendable {
+    public let durationSeconds: Int
+    public let maxVolume: Bool
+    public let flashTorch: Bool
+    public let message: String?
+}
+
+public struct FindPhoneStopPayload: Codable, Sendable {
+    public let reason: String?
+}
+
+public struct FindPhoneAckPayload: Codable, Sendable {
+    public let ringing: Bool
+    public let batteryLevel: Int?
+}
+
+public struct ClipboardPushPayload: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { entryId }
+    public let entryId: String
+    public let mimeType: String
+    public let text: String?
+    public let imageBase64: String?
+    public let timestamp: Int64
+    public let sourceApp: String?
+}
+
+public struct ClipboardSyncRequestPayload: Codable, Sendable {
+    public let limit: Int
+}
+
+public struct ClipboardHistoryResponsePayload: Codable, Sendable {
+    public let entries: [ClipboardPushPayload]
+}
+
+public struct FileOfferPayload: Codable, Sendable {
+    public let transferId: String
+    public let fileName: String
+    public let relativePath: String?
+    public let mimeType: String
+    public let sizeBytes: Int64
+    public let sha256: String
+    public let filePort: Int
+    public let batchId: String?
+}
+
+public struct FileAcceptPayload: Codable, Sendable {
+    public let transferId: String
+    public let resumeOffset: Int64
+}
+
+public struct FileRejectPayload: Codable, Sendable {
+    public let transferId: String
+    public let reason: String
+}
+
+public struct FileProgressPayload: Codable, Sendable {
+    public let transferId: String
+    public let bytesTransferred: Int64
+    public let totalBytes: Int64
+}
+
+public struct FileCompletePayload: Codable, Sendable {
+    public let transferId: String
+    public let success: Bool
+    public let savedPath: String?
+    public let sha256: String?
+    public let errorMessage: String?
+}
+
+public struct FolderSyncFileEntry: Codable, Equatable, Sendable {
+    public let relativePath: String
+    public let sizeBytes: Int64
+    public let modifiedMs: Int64
+    public let sha256: String
+    public let deleted: Bool
+}
+
+public struct FolderSyncManifestPayload: Codable, Sendable {
+    public let syncRootId: String
+    public let rootName: String
+    public let files: [FolderSyncFileEntry]
+}
+
+public struct FolderSyncDiffPayload: Codable, Sendable {
+    public let syncRootId: String
+    public let requestedPaths: [String]
+    public let deletePaths: [String]
+}
+
+public struct PhotoBackupStatusPayload: Codable, Sendable {
+    public let enabled: Bool
+    public let pendingCount: Int
+    public let backedUpCount: Int
+    public let lastBackupTimestamp: Int64?
+    public let wifiOnly: Bool
+}
+
+public struct PhotoBackupRequestPayload: Codable, Sendable {
+    public let sinceTimestamp: Int64?
+    public let maxItems: Int
+}
+
+public struct PhotoBackupOfferPayload: Codable, Sendable {
+    public let mediaId: String
+    public let transferId: String
+    public let fileName: String
+    public let mimeType: String
+    public let sizeBytes: Int64
+    public let takenAt: Int64
+    public let sha256: String
+    public let bucketName: String
+}
+
+public struct PhotoBackupAckPayload: Codable, Sendable {
+    public let mediaId: String
+    public let transferId: String
+    public let alreadyExists: Bool
+    public let accepted: Bool
+}
+
+public struct OpenLinkPayload: Codable, Sendable {
+    public let url: String
+    public let title: String?
+    public let openInBackground: Bool
+}
+
+public struct BatteryStatusPayload: Codable, Equatable, Sendable {
+    public let levelPercent: Int
+    public let isCharging: Bool
+    public let isPowerSave: Bool
+    public let temperatureC: Double?
+    public let estimatedMinutesRemaining: Int?
+}
+
+public struct DndStatePayload: Codable, Equatable, Sendable {
+    public let enabled: Bool
+    public let mode: String
+    public let untilTimestamp: Int64?
+}
+
+public struct DndSetPayload: Codable, Sendable {
+    public let enabled: Bool
+    public let mode: String
+    public let durationMinutes: Int?
+}
+
+public struct AvStreamStartPayload: Codable, Sendable {
+    public let sessionId: String
+    public let video: Bool
+    public let audio: Bool
+    public let cameraFacing: String
+    public let width: Int
+    public let height: Int
+    public let fps: Int
+    public let bitrateKbps: Int
+}
+
+public struct AvStreamStopPayload: Codable, Sendable {
+    public let sessionId: String
+    public let reason: String?
+}
+
+public struct AvStreamSdpPayload: Codable, Sendable {
+    public let sessionId: String
+    public let sdp: String
+}
+
+public struct AvStreamIcePayload: Codable, Sendable {
+    public let sessionId: String
+    public let sdpMid: String
+    public let sdpMLineIndex: Int
+    public let candidate: String
+}
+
+public struct AvStreamConfigPayload: Codable, Sendable {
+    public let sessionId: String
+    public let cameraFacing: String?
+    public let torchEnabled: Bool?
+    public let zoomRatio: Double?
+    public let micMuted: Bool?
+}
+
+public struct ErrorPayload: Codable, Sendable {
+    public let code: String
+    public let message: String
+    public let relatedMessageId: String?
+}
+
+// MARK: - Transport Routing Contract
+
+public protocol DroidLinkTransportRouter: AnyObject, Sendable {
+    var localDeviceId: String { get }
+    func send<P: Codable & Sendable>(
+        type: MessageType,
+        payload: P,
+        toDeviceId targetDeviceId: String?
+    ) async throws
+}
+
+public protocol DroidLinkFeatureModule: AnyObject {
+    var handledTypes: Set<MessageType> { get }
+    func handle(envelope: RawWireEnvelope) async
+}

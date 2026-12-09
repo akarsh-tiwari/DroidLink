@@ -1,0 +1,717 @@
+package com.droidlink.app.protocol
+
+import android.util.Base64
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
+import java.util.UUID
+
+object DroidLinkPorts {
+    const val PROTOCOL_VERSION: Int = 2
+    const val WS_PORT: Int = 47921
+    const val FILE_PORT: Int = 47922
+    const val DISCOVERY_UDP_PORT: Int = 47923
+    const val USB_WS_PORT: Int = 47931
+    const val USB_FILE_PORT: Int = 47932
+    const val MDNS_SERVICE_TYPE: String = "_droidlink._tcp."
+}
+
+object MessageTypes {
+    // Pairing & Session
+    const val PAIR_REQUEST = "pair_request"
+    const val PAIR_RESPONSE = "pair_response"
+    const val PAIR_CONFIRM = "pair_confirm"
+    const val AUTH_HELLO = "auth_hello"
+    const val AUTH_ACK = "auth_ack"
+    const val PING = "ping"
+    const val PONG = "pong"
+    const val DEVICE_INFO = "device_info"
+
+    // Notifications
+    const val NOTIFICATION_POST = "notification_post"
+    const val NOTIFICATION_UPDATE = "notification_update"
+    const val NOTIFICATION_DISMISS = "notification_dismiss"
+    const val NOTIFICATION_REPLY = "notification_reply"
+    const val NOTIFICATION_ACTION = "notification_action"
+    const val NOTIFICATION_SYNC_REQUEST = "notification_sync_request"
+
+    // SMS / MMS
+    const val SMS_THREADS_REQUEST = "sms_threads_request"
+    const val SMS_THREADS_RESPONSE = "sms_threads_response"
+    const val SMS_MESSAGES_REQUEST = "sms_messages_request"
+    const val SMS_MESSAGES_RESPONSE = "sms_messages_response"
+    const val SMS_SEND = "sms_send"
+    const val SMS_SEND_RESULT = "sms_send_result"
+    const val SMS_RECEIVED = "sms_received"
+
+    // Calls
+    const val CALL_STATE = "call_state"
+    const val CALL_DIAL = "call_dial"
+    const val CALL_ANSWER = "call_answer"
+    const val CALL_DECLINE = "call_decline"
+    const val CALL_END = "call_end"
+    const val CALL_MUTE = "call_mute"
+    const val CALL_MISSED_ALERT = "call_missed_alert"
+
+    // Media Control
+    const val MEDIA_STATE = "media_state"
+    const val MEDIA_COMMAND = "media_command"
+
+    // Presentation Remote
+    const val PRESENTATION_COMMAND = "presentation_command"
+    const val PRESENTATION_STATE = "presentation_state"
+
+    // Find My Phone
+    const val FIND_PHONE_RING = "find_phone_ring"
+    const val FIND_PHONE_STOP = "find_phone_stop"
+    const val FIND_PHONE_ACK = "find_phone_ack"
+
+    // Clipboard
+    const val CLIPBOARD_PUSH = "clipboard_push"
+    const val CLIPBOARD_SYNC_REQUEST = "clipboard_sync_request"
+    const val CLIPBOARD_HISTORY_RESPONSE = "clipboard_history_response"
+
+    // File & Folder Sync
+    const val FILE_OFFER = "file_offer"
+    const val FILE_ACCEPT = "file_accept"
+    const val FILE_REJECT = "file_reject"
+    const val FILE_PROGRESS = "file_progress"
+    const val FILE_COMPLETE = "file_complete"
+    const val FOLDER_SYNC_MANIFEST = "folder_sync_manifest"
+    const val FOLDER_SYNC_DIFF = "folder_sync_diff"
+
+    // Auto Photo Backup
+    const val PHOTO_BACKUP_STATUS = "photo_backup_status"
+    const val PHOTO_BACKUP_REQUEST = "photo_backup_request"
+    const val PHOTO_BACKUP_OFFER = "photo_backup_offer"
+    const val PHOTO_BACKUP_ACK = "photo_backup_ack"
+
+    // Link Open
+    const val OPEN_LINK = "open_link"
+
+    // Battery & DND
+    const val BATTERY_STATUS = "battery_status"
+    const val DND_STATE = "dnd_state"
+    const val DND_SET = "dnd_set"
+
+    // Webcam & Mic Signaling
+    const val AV_STREAM_START = "av_stream_start"
+    const val AV_STREAM_STOP = "av_stream_stop"
+    const val AV_STREAM_OFFER = "av_stream_offer"
+    const val AV_STREAM_ANSWER = "av_stream_answer"
+    const val AV_STREAM_ICE = "av_stream_ice"
+    const val AV_STREAM_CONFIG = "av_stream_config"
+
+    // Error
+    const val ERROR = "error"
+}
+
+@Serializable
+data class RawWireEnvelope(
+    val v: Int = DroidLinkPorts.PROTOCOL_VERSION,
+    val id: String = UUID.randomUUID().toString(),
+    val ts: Long = System.currentTimeMillis(),
+    val deviceId: String,
+    val targetDeviceId: String? = null,
+    val type: String,
+    val payload: JsonObject = JsonObject(emptyMap())
+)
+
+object ProtocolCodec {
+    val json: Json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        explicitNulls = true
+    }
+
+    fun <T> encodeEnvelope(
+        type: String,
+        deviceId: String,
+        targetDeviceId: String? = null,
+        payload: T,
+        serializer: KSerializer<T>
+    ): String {
+        val payloadObj = json.encodeToJsonElement(serializer, payload).jsonObject
+        val envelope = RawWireEnvelope(
+            v = DroidLinkPorts.PROTOCOL_VERSION,
+            id = UUID.randomUUID().toString(),
+            ts = System.currentTimeMillis(),
+            deviceId = deviceId,
+            targetDeviceId = targetDeviceId,
+            type = type,
+            payload = payloadObj
+        )
+        return json.encodeToString(envelope)
+    }
+
+    fun decodeRaw(text: String): RawWireEnvelope {
+        return json.decodeFromString(RawWireEnvelope.serializer(), text)
+    }
+
+    fun <T> decodePayload(envelope: RawWireEnvelope, serializer: KSerializer<T>): T {
+        return json.decodeFromJsonElement(serializer, envelope.payload)
+    }
+}
+
+// MARK: - Compact QR Payload
+
+@Serializable
+data class CompactQRPayload(
+    val v: Int = DroidLinkPorts.PROTOCOL_VERSION,
+    val id: String,
+    val n: String,
+    val h: List<String>,
+    val p: Int = DroidLinkPorts.WS_PORT,
+    val fp: String,
+    val t: String
+) {
+    fun encodeURI(): String {
+        val raw = ProtocolCodec.json.encodeToString(serializer(), this)
+        val encoded = Base64.encodeToString(
+            raw.toByteArray(Charsets.UTF_8),
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+        )
+        return "dl2://$encoded"
+    }
+
+    companion object {
+        fun decodeURI(uri: String): CompactQRPayload {
+            require(uri.startsWith("dl2://")) { "Invalid DroidLink QR scheme" }
+            val b64 = uri.removePrefix("dl2://")
+            val decodedBytes = Base64.decode(
+                b64,
+                Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+            )
+            return ProtocolCodec.json.decodeFromString(
+                serializer(),
+                String(decodedBytes, Charsets.UTF_8)
+            )
+        }
+    }
+}
+
+// MARK: - Pairing & Session Payloads
+
+@Serializable
+data class PairRequestPayload(
+    val deviceId: String,
+    val deviceName: String,
+    val deviceModel: String,
+    val platform: String = "android",
+    val osVersion: String,
+    val appVersion: String,
+    val certFingerprint: String,
+    val certPem: String,
+    val pairingToken: String,
+    val wsPort: Int = DroidLinkPorts.WS_PORT,
+    val filePort: Int = DroidLinkPorts.FILE_PORT,
+    val replaceExisting: Boolean = true
+)
+
+@Serializable
+data class PairResponsePayload(
+    val accepted: Boolean,
+    val deviceId: String,
+    val deviceName: String,
+    val deviceModel: String,
+    val platform: String,
+    val certFingerprint: String,
+    val certPem: String,
+    val wsPort: Int = DroidLinkPorts.WS_PORT,
+    val filePort: Int = DroidLinkPorts.FILE_PORT,
+    val reason: String? = null
+)
+
+@Serializable
+data class PairConfirmPayload(
+    val deviceId: String,
+    val paired: Boolean,
+    val certFingerprint: String
+)
+
+@Serializable
+data class AuthHelloPayload(
+    val deviceId: String,
+    val deviceName: String,
+    val deviceModel: String,
+    val platform: String = "android",
+    val osVersion: String,
+    val appVersion: String,
+    val certFingerprint: String,
+    val capabilities: List<String>
+)
+
+@Serializable
+data class AuthAckPayload(
+    val authenticated: Boolean,
+    val deviceId: String,
+    val deviceName: String,
+    val reason: String? = null,
+    val requiresRepair: Boolean = false
+)
+
+@Serializable
+data class PingPayload(
+    val seq: Int
+)
+
+@Serializable
+data class PongPayload(
+    val seq: Int,
+    val echoTs: Long
+)
+
+@Serializable
+data class DeviceInfoPayload(
+    val deviceId: String,
+    val deviceName: String,
+    val deviceModel: String,
+    val platform: String,
+    val osVersion: String,
+    val ipAddresses: List<String>,
+    val wsPort: Int,
+    val filePort: Int,
+    val transportMode: String
+)
+
+// MARK: - Notification Payloads
+
+@Serializable
+data class NotificationActionItem(
+    val id: String,
+    val title: String,
+    val isReply: Boolean
+)
+
+@Serializable
+data class NotificationPostPayload(
+    val key: String,
+    val packageName: String,
+    val appName: String,
+    val title: String,
+    val text: String,
+    val subText: String? = null,
+    val bigText: String? = null,
+    val timestamp: Long,
+    val canReply: Boolean,
+    val replyActionLabel: String? = null,
+    val isOngoing: Boolean = false,
+    val category: String? = null,
+    val groupKey: String? = null,
+    val appIconBase64: String? = null,
+    val actions: List<NotificationActionItem> = emptyList()
+)
+
+@Serializable
+data class NotificationDismissPayload(
+    val key: String,
+    val packageName: String? = null
+)
+
+@Serializable
+data class NotificationReplyPayload(
+    val key: String,
+    val actionId: String? = null,
+    val replyText: String
+)
+
+@Serializable
+data class NotificationActionPayload(
+    val key: String,
+    val actionId: String
+)
+
+@Serializable
+data class NotificationSyncRequestPayload(
+    val includeIcons: Boolean = true
+)
+
+// MARK: - SMS / MMS Payloads
+
+@Serializable
+data class SmsThreadsRequestPayload(
+    val limit: Int = 40,
+    val offset: Int = 0
+)
+
+@Serializable
+data class SmsThreadItem(
+    val threadId: String,
+    val addresses: List<String>,
+    val contactName: String? = null,
+    val snippet: String,
+    val timestamp: Long,
+    val unreadCount: Int,
+    val isMms: Boolean
+)
+
+@Serializable
+data class SmsThreadsResponsePayload(
+    val threads: List<SmsThreadItem>
+)
+
+@Serializable
+data class SmsMessagesRequestPayload(
+    val threadId: String,
+    val limit: Int = 80,
+    val beforeTimestamp: Long? = null
+)
+
+@Serializable
+data class SmsMessageItem(
+    val messageId: String,
+    val threadId: String,
+    val address: String,
+    val contactName: String? = null,
+    val body: String,
+    val timestamp: Long,
+    val isIncoming: Boolean,
+    val isMms: Boolean,
+    val status: String,
+    val attachmentMimeTypes: List<String> = emptyList()
+)
+
+@Serializable
+data class SmsMessagesResponsePayload(
+    val threadId: String,
+    val messages: List<SmsMessageItem>
+)
+
+@Serializable
+data class SmsSendPayload(
+    val requestId: String,
+    val address: String,
+    val body: String,
+    val threadId: String? = null,
+    val simSlot: Int? = null
+)
+
+@Serializable
+data class SmsSendResultPayload(
+    val requestId: String,
+    val success: Boolean,
+    val messageId: String? = null,
+    val threadId: String? = null,
+    val errorMessage: String? = null
+)
+
+// MARK: - Call Payloads
+
+@Serializable
+data class CallStatePayload(
+    val callId: String,
+    val state: String,
+    val phoneNumber: String,
+    val contactName: String? = null,
+    val isIncoming: Boolean,
+    val startedAt: Long? = null,
+    val isMuted: Boolean = false
+)
+
+@Serializable
+data class CallDialPayload(
+    val phoneNumber: String,
+    val simSlot: Int? = null
+)
+
+@Serializable
+data class CallAnswerPayload(
+    val callId: String? = null
+)
+
+@Serializable
+data class CallDeclinePayload(
+    val callId: String? = null,
+    val rejectSms: String? = null
+)
+
+@Serializable
+data class CallEndPayload(
+    val callId: String? = null
+)
+
+@Serializable
+data class CallMutePayload(
+    val muted: Boolean
+)
+
+@Serializable
+data class CallMissedAlertPayload(
+    val callId: String,
+    val phoneNumber: String,
+    val contactName: String? = null,
+    val timestamp: Long
+)
+
+// MARK: - Media, Presentation, Find My Phone, Clipboard, Files, Photo Backup, Link, Battery/DND, AV
+
+@Serializable
+data class MediaStatePayload(
+    val isPlaying: Boolean,
+    val title: String,
+    val artist: String,
+    val album: String,
+    val appName: String,
+    val positionMs: Long,
+    val durationMs: Long,
+    val volumePercent: Int,
+    val artworkBase64: String? = null
+)
+
+@Serializable
+data class MediaCommandPayload(
+    val command: String,
+    val value: Long? = null
+)
+
+@Serializable
+data class PresentationCommandPayload(
+    val action: String,
+    val normX: Double? = null,
+    val normY: Double? = null
+)
+
+@Serializable
+data class PresentationStatePayload(
+    val active: Boolean,
+    val appName: String,
+    val slideIndex: Int? = null,
+    val totalSlides: Int? = null,
+    val speakerNotes: String? = null
+)
+
+@Serializable
+data class FindPhoneRingPayload(
+    val durationSeconds: Int,
+    val maxVolume: Boolean,
+    val flashTorch: Boolean,
+    val message: String? = null
+)
+
+@Serializable
+data class FindPhoneStopPayload(
+    val reason: String? = null
+)
+
+@Serializable
+data class FindPhoneAckPayload(
+    val ringing: Boolean,
+    val batteryLevel: Int? = null
+)
+
+@Serializable
+data class ClipboardPushPayload(
+    val entryId: String,
+    val mimeType: String,
+    val text: String? = null,
+    val imageBase64: String? = null,
+    val timestamp: Long,
+    val sourceApp: String? = null
+)
+
+@Serializable
+data class ClipboardSyncRequestPayload(
+    val limit: Int = 25
+)
+
+@Serializable
+data class ClipboardHistoryResponsePayload(
+    val entries: List<ClipboardPushPayload>
+)
+
+@Serializable
+data class FileOfferPayload(
+    val transferId: String,
+    val fileName: String,
+    val relativePath: String? = null,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val sha256: String,
+    val filePort: Int = DroidLinkPorts.FILE_PORT,
+    val batchId: String? = null
+)
+
+@Serializable
+data class FileAcceptPayload(
+    val transferId: String,
+    val resumeOffset: Long = 0
+)
+
+@Serializable
+data class FileRejectPayload(
+    val transferId: String,
+    val reason: String
+)
+
+@Serializable
+data class FileProgressPayload(
+    val transferId: String,
+    val bytesTransferred: Long,
+    val totalBytes: Long
+)
+
+@Serializable
+data class FileCompletePayload(
+    val transferId: String,
+    val success: Boolean,
+    val savedPath: String? = null,
+    val sha256: String? = null,
+    val errorMessage: String? = null
+)
+
+@Serializable
+data class FolderSyncFileEntry(
+    val relativePath: String,
+    val sizeBytes: Long,
+    val modifiedMs: Long,
+    val sha256: String,
+    val deleted: Boolean = false
+)
+
+@Serializable
+data class FolderSyncManifestPayload(
+    val syncRootId: String,
+    val rootName: String,
+    val files: List<FolderSyncFileEntry>
+)
+
+@Serializable
+data class FolderSyncDiffPayload(
+    val syncRootId: String,
+    val requestedPaths: List<String>,
+    val deletePaths: List<String>
+)
+
+@Serializable
+data class PhotoBackupStatusPayload(
+    val enabled: Boolean,
+    val pendingCount: Int,
+    val backedUpCount: Int,
+    val lastBackupTimestamp: Long? = null,
+    val wifiOnly: Boolean = true
+)
+
+@Serializable
+data class PhotoBackupRequestPayload(
+    val sinceTimestamp: Long? = null,
+    val maxItems: Int = 50
+)
+
+@Serializable
+data class PhotoBackupOfferPayload(
+    val mediaId: String,
+    val transferId: String,
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val takenAt: Long,
+    val sha256: String,
+    val bucketName: String
+)
+
+@Serializable
+data class PhotoBackupAckPayload(
+    val mediaId: String,
+    val transferId: String,
+    val alreadyExists: Boolean,
+    val accepted: Boolean
+)
+
+@Serializable
+data class OpenLinkPayload(
+    val url: String,
+    val title: String? = null,
+    val openInBackground: Boolean = false
+)
+
+@Serializable
+data class BatteryStatusPayload(
+    val levelPercent: Int,
+    val isCharging: Boolean,
+    val isPowerSave: Boolean,
+    val temperatureC: Double? = null,
+    val estimatedMinutesRemaining: Int? = null
+)
+
+@Serializable
+data class DndStatePayload(
+    val enabled: Boolean,
+    val mode: String,
+    val untilTimestamp: Long? = null
+)
+
+@Serializable
+data class DndSetPayload(
+    val enabled: Boolean,
+    val mode: String,
+    val durationMinutes: Int? = null
+)
+
+@Serializable
+data class AvStreamStartPayload(
+    val sessionId: String,
+    val video: Boolean,
+    val audio: Boolean,
+    val cameraFacing: String,
+    val width: Int,
+    val height: Int,
+    val fps: Int,
+    val bitrateKbps: Int
+)
+
+@Serializable
+data class AvStreamStopPayload(
+    val sessionId: String,
+    val reason: String? = null
+)
+
+@Serializable
+data class AvStreamSdpPayload(
+    val sessionId: String,
+    val sdp: String
+)
+
+@Serializable
+data class AvStreamIcePayload(
+    val sessionId: String,
+    val sdpMid: String,
+    val sdpMLineIndex: Int,
+    val candidate: String
+)
+
+@Serializable
+data class AvStreamConfigPayload(
+    val sessionId: String,
+    val cameraFacing: String? = null,
+    val torchEnabled: Boolean? = null,
+    val zoomRatio: Double? = null,
+    val micMuted: Boolean? = null
+)
+
+@Serializable
+data class ErrorPayload(
+    val code: String,
+    val message: String,
+    val relatedMessageId: String? = null
+)
+
+// MARK: - Transport Routing Contract
+
+interface DroidLinkTransportRouter {
+    val localDeviceId: String
+    suspend fun <T> send(
+        type: String,
+        payload: T,
+        serializer: KSerializer<T>,
+        targetDeviceId: String? = null
+    )
+}
+
+interface DroidLinkFeatureModule {
+    val handledTypes: Set<String>
+    suspend fun handle(envelope: RawWireEnvelope)
+}
