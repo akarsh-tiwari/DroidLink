@@ -1,8 +1,17 @@
-# DROIDLINK
+# DROIDLINK `v1.2.1`
 
 > **Your Android. Your Mac. One Ecosystem.**
 
-DroidLink is a native **macOS + Android 13+ Continuity Ecosystem** engineered for Apple Silicon Macs (M1–M5) and modern Android smartphones (such as Motorola G82 5G). It brings an AirDrop-, Universal Clipboard-, Notification/Call/SMS Continuity-, and iPhone-Mirroring-caliber experience to Android + macOS using **100% public Apple and Android APIs, mutual-TLS encryption, and zero cloud accounts or telemetry**.
+DroidLink is a native **macOS + Android 13+ Continuity Ecosystem** engineered for Apple Silicon Macs (M1–M5) and modern Android smartphones. It brings an AirDrop-, Universal Clipboard-, Notification/Call/SMS Continuity-, and iPhone-Mirroring-caliber experience to Android + macOS using **100% public Apple and Android APIs, mutual-TLS encryption, and zero cloud accounts or telemetry**.
+
+---
+
+## What's New in v1.2.1
+
+- **Sub-Second QR & Zero-QR Nearby Pairing**: Compact QR payload, `280x280pt` pure white card with `24pt` quiet zone, CameraX `720p` center-crop QR scanner with torch & haptics, plus Bonjour (`_droidlink._tcp`) + UDP subnet (`47923`) 1-tap nearby pairing.
+- **Reliable Auto-Reconnect & Clean Re-Pairing**: Persistent trusted device store, clean certificate overwrite on re-pair, `hello_untrusted` escalation, and `2s -> 4s -> 8s` dual-engine auto-reconnect (mDNS + cached IP + USB).
+- **AirDrop-Grade Sharing**: Nearby device radar with circular nodes, Accept/Decline banner with Auto-Accept toggle, recursive folder streaming, image thumbnails, live `MB/s` & ETA, and 1-tap **Send Clipboard** / **Latest Screenshot** handoff.
+- **Apple Continuity UI**: Translucent macOS Menu Bar popover (`NSVisualEffectView` / `.ultraThinMaterial`) & Continuity Dashboard + refined Material 3 Android dark (`#0B0F17`) & light (`#F8FAFC`) theme.
 
 ---
 
@@ -41,8 +50,20 @@ DroidLink never touches private Apple frameworks or undocumented private protoco
 - [protocol/protocol-spec.json](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/protocol/protocol-spec.json) — Canonical wire protocol specification, ports, limits, and framing.
 - [macos/](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/macos) — Complete SwiftUI + AppKit macOS Menu Bar app, Continuity Dashboard, and Finder Share Extension (`DroidLinkShareExtension.appex`).
 - [android/](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/android) — Complete Kotlin + Jetpack Compose + Material 3 Android 13+ companion app.
-- [dist/DroidLink-v1.0.0-debug.apk](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/dist/DroidLink-v1.0.0-debug.apk) — Compiled & tested Android APK artifact.
+- [dist/DroidLink-v1.2.1-debug.apk](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/dist/DroidLink-v1.2.1-debug.apk) — Compiled & tested Android v1.2.1 APK artifact.
 - [INSTALL.md](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/INSTALL.md) — Step-by-step installation, pairing, and permission guide.
 - [SECURITY.md](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/SECURITY.md) — Mutual TLS, Keychain/Keystore, path validation, and threat model documentation.
 - [THIRD-PARTY-NOTICES.md](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/THIRD-PARTY-NOTICES.md) — Open-source attribution and license compliance notices.
 - [TESTING_REPORT.md](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/TESTING_REPORT.md) — Phase-by-phase build, unit test, mutual-TLS integration test, and verification results.
+
+---
+
+## Quick Build
+
+```bash
+# macOS (Apple Silicon)
+cd macos && swift test && ./build.sh
+
+# Android
+cd android && ./gradlew testDebugUnitTest assembleDebug
+```
