@@ -1,0 +1,4683 @@
+=== FILE: macos/Sources/DroidLink/Control/MediaAndRemoteModule.swift ===
+import Foundation
+import AppKit
+import SwiftUI
+import CoreGraphics
+
+/// Controls Android media playback from Mac AND handles Presentation Remote commands from Android
+/// (Keynote / PowerPoint / Preview slide navigation, black screen toggle, and laser pointer overlay).
+@MainActor
+public final class MediaAndRemoteModule: ObservableObject, DroidLinkFeatureModule {
+    @Published public private(set) var mediaStateByDevice: [String: MediaStatePayload] = [:]
+    @Published public private(set) var presentationActive: Bool = false
+    @Published public private(set) var activePresentationApp: String = "Desktop"
+    @Published public private(set) var laserVisible: Bool = false
+
+    public let handledTypes: Set<MessageType> = [
+        .mediaState,
+        .presentationCommand
+    ]
+
+    private weak var router: DroidLinkTransportRouter?
+    private var laserWindow: NSWindow?
+
+    public init(router: DroidLinkTransportRouter? = nil) {
+        self.router = router
+    }
+
+    public func attach(router: DroidLinkTransportRouter) {
+        self.router = router
+    }
+
+    // MARK: - Mac -> Android Media Commands
+
+    public func sendMediaCommand(deviceId: String? = nil, command: String, value: Int64? = nil) {
+        Task {
+            try? await router?.send(
+                type: .mediaCommand,
+                payload: MediaCommandPayload(command: command, value: value),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func togglePlayPause(deviceId: String? = nil) {
+        sendMediaCommand(deviceId: deviceId, command: "play_pause")
+    }
+
+    public func nextTrack(deviceId: String? = nil) {
+        sendMediaCommand(deviceId: deviceId, command: "next")
+    }
+
+    public func previousTrack(deviceId: String? = nil) {
+        sendMediaCommand(deviceId: deviceId, command: "previous")
+    }
+
+    public func setVolume(deviceId: String? = nil, percent: Int) {
+        let clamped = max(0, min(100, percent))
+        sendMediaCommand(deviceId: deviceId, command: "volume_set", value: Int64(clamped))
+    }
+
+    public func seek(deviceId: String? = nil, positionMs: Int64) {
+        sendMediaCommand(deviceId: deviceId, command: "seek", value: max(0, positionMs))
+    }
+
+    // MARK: - DroidLinkFeatureModule
+
+    public func handle(envelope: RawWireEnvelope) async {
+        switch envelope.type {
+        case .mediaState:
+            guard let state = try? envelope.decodePayload(MediaStatePayload.self) else { return }
+            mediaStateByDevice[envelope.deviceId] = state
+
+        case .presentationCommand:
+            guard let cmd = try? envelope.decodePayload(PresentationCommandPayload.self) else { return }
+            executePresentationCommand(cmd, requesterDeviceId: envelope.deviceId)
+
+        default:
+            break
+        }
+    }
+
+    // MARK: - Presentation Remote Execution via CGEvent
+
+    private func executePresentationCommand(_ cmd: PresentationCommandPayload, requesterDeviceId: String) {
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        let appName = frontApp?.localizedName ?? "Desktop"
+        let bundleId = frontApp?.bundleIdentifier ?? ""
+        activePresentationApp = appName
+
+        switch cmd.action {
+        case "next_slide":
+            postKeyPress(keyCode: 0x7C) // Right Arrow
+            presentationActive = true
+
+        case "prev_slide":
+            postKeyPress(keyCode: 0x7B) // Left Arrow
+            presentationActive = true
+
+        case "blank_screen":
+            postKeyPress(keyCode: 0x0B) // 'B' toggles black screen in Keynote & PowerPoint
+
+        case "start_show":
+            if bundleId.contains("iWork.Keynote") {
+                postKeyPress(keyCode: 0x23, flags: [.maskCommand, .maskAlternate]) // Cmd+Opt+P
+            } else if bundleId.contains("microsoft.Powerpoint") {
+                postKeyPress(keyCode: 0x24, flags: [.maskCommand, .maskShift]) // Cmd+Shift+Return
+            } else {
+                postKeyPress(keyCode: 0x03, flags: [.maskCommand, .maskControl]) // Fullscreen shortcut
+            }
+            presentationActive = true
+
+        case "end_show":
+            postKeyPress(keyCode: 0x35) // Escape
+            hideLaserPointer()
+            presentationActive = false
+
+        case "laser_move":
+            if let nx = cmd.normX, let ny = cmd.normY {
+                showLaserPointer(normX: nx, normY: ny)
+            }
+
+        case "laser_hide":
+            hideLaserPointer()
+
+        default:
+            break
+        }
+
+        Task {
+            try? await router?.send(
+                type: .presentationState,
+                payload: PresentationStatePayload(
+                    active: presentationActive,
+                    appName: appName,
+                    slideIndex: nil,
+                    totalSlides: nil,
+                    speakerNotes: nil
+                ),
+                toDeviceId: requesterDeviceId
+            )
+        }
+    }
+
+    private func postKeyPress(keyCode: CGKeyCode, flags: CGEventFlags = []) {
+        guard let source = CGEventSource(stateID: .hidSystemState) else { return }
+        let keyDown = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: true)
+        keyDown?.flags = flags
+        let keyUp = CGEvent(keyboardEventSource: source, virtualKey: keyCode, keyDown: false)
+        keyUp?.flags = flags
+        keyDown?.post(tap: .cghidEventTap)
+        keyUp?.post(tap: .cghidEventTap)
+    }
+
+    // MARK: - Virtual Laser Pointer Overlay
+
+    private func showLaserPointer(normX: Double, normY: Double) {
+        guard let screen = NSScreen.main else { return }
+        let clampedX = max(0.0, min(1.0, normX))
+        let clampedY = max(0.0, min(1.0, normY))
+        let dotSize: CGFloat = 24
+        let frame = screen.frame
+        let x = frame.minX + CGFloat(clampedX) * frame.width - dotSize / 2
+        let y = frame.minY + CGFloat(1.0 - clampedY) * frame.height - dotSize / 2
+
+        if laserWindow == nil {
+            let win = NSWindow(
+                contentRect: NSRect(x: x, y: y, width: dotSize, height: dotSize),
+                styleMask: [.borderless],
+                backing: .buffered,
+                defer: false
+            )
+            win.isOpaque = false
+            win.backgroundColor = .clear
+            win.ignoresMouseEvents = true
+            win.level = .screenSaver
+            win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+            let view = NSView(frame: NSRect(x: 0, y: 0, width: dotSize, height: dotSize))
+            view.wantsLayer = true
+            view.layer?.backgroundColor = NSColor.systemRed.withAlphaComponent(0.9).cgColor
+            view.layer?.cornerRadius = dotSize / 2
+            view.layer?.shadowColor = NSColor.systemRed.cgColor
+            view.layer?.shadowRadius = 8
+            view.layer?.shadowOpacity = 1.0
+            view.layer?.shadowOffset = .zero
+            win.contentView = view
+            laserWindow = win
+        }
+
+        laserWindow?.setFrameOrigin(NSPoint(x: x, y: y))
+        laserWindow?.orderFrontRegardless()
+        laserVisible = true
+    }
+
+    private func hideLaserPointer() {
+        laserWindow?.orderOut(nil)
+        laserVisible = false
+    }
+}
+
+// MARK: - SwiftUI Media Control Card
+
+public struct MediaControlCardView: View {
+    @ObservedObject private var module: MediaAndRemoteModule
+    private let deviceId: String
+    @State private var sliderVolume: Double = 50
+
+    public init(module: MediaAndRemoteModule, deviceId: String) {
+        self.module = module
+        self.deviceId = deviceId
+    }
+
+    private var state: MediaStatePayload? {
+        module.mediaStateByDevice[deviceId]
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                if let b64 = state?.artworkBase64,
+                   let data = Data(base64Encoded: b64),
+                   let img = NSImage(data: data) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 56, height: 56)
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                } else {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color.accentColor.opacity(0.15))
+                        .frame(width: 56, height: 56)
+                        .overlay(Image(systemName: "music.note").font(.title2))
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(state?.title.isEmpty == false ? state!.title : "Nothing Playing")
+                        .font(.headline)
+                        .lineLimit(1)
+                    Text(state?.artist.isEmpty == false ? state!.artist : "Android Media")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if let app = state?.appName, !app.isEmpty {
+                        Text(app)
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                Spacer()
+            }
+
+            HStack(spacing: 18) {
+                Spacer()
+                Button {
+                    module.previousTrack(deviceId: deviceId)
+                } label: {
+                    Image(systemName: "backward.fill").font(.title3)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    module.togglePlayPause(deviceId: deviceId)
+                } label: {
+                    Image(systemName: state?.isPlaying == true ? "pause.circle.fill" : "play.circle.fill")
+                        .font(.largeTitle)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    module.nextTrack(deviceId: deviceId)
+                } label: {
+                    Image(systemName: "forward.fill").font(.title3)
+                }
+                .buttonStyle(.plain)
+                Spacer()
+            }
+
+            HStack(spacing: 8) {
+                Image(systemName: "speaker.fill").foregroundStyle(.secondary)
+                Slider(value: $sliderVolume, in: 0...100, step: 1) { editing in
+                    if !editing {
+                        module.setVolume(deviceId: deviceId, percent: Int(sliderVolume))
+                    }
+                }
+                Image(systemName: "speaker.wave.3.fill").foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color(nsColor: .controlBackgroundColor)))
+        .onChange(of: state?.volumePercent) { _, newVal in
+            if let v = newVal { sliderVolume = Double(v) }
+        }
+    }
+}
+=== END FILE ===
+
+=== FILE: android/app/src/main/java/com/droidlink/app/control/MediaAndRemoteModule.kt ===
+package com.droidlink.app.control
+
+import android.content.ComponentName
+import android.content.Context
+import android.graphics.Bitmap
+import android.media.AudioManager
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.os.SystemClock
+import android.util.Base64
+import android.view.KeyEvent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.dp
+import com.droidlink.app.communication.DroidLinkNotificationListenerService
+import com.droidlink.app.protocol.DroidLinkFeatureModule
+import com.droidlink.app.protocol.DroidLinkTransportRouter
+import com.droidlink.app.protocol.MediaCommandPayload
+import com.droidlink.app.protocol.MediaStatePayload
+import com.droidlink.app.protocol.MessageTypes
+import com.droidlink.app.protocol.PresentationCommandPayload
+import com.droidlink.app.protocol.PresentationStatePayload
+import com.droidlink.app.protocol.ProtocolCodec
+import com.droidlink.app.protocol.RawWireEnvelope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+
+/**
+ * Android side of Media Control & Presentation Remote:
+ * - Streams active media session metadata & playback state to Mac
+ * - Executes play/pause/next/prev/seek/volume commands from Mac
+ * - Sends Presentation Remote slide & laser pointer commands to Mac
+ */
+class MediaAndRemoteModule(
+    context: Context,
+    private val router: DroidLinkTransportRouter
+) : DroidLinkFeatureModule {
+
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val mediaSessionManager = appContext.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+
+    override val handledTypes: Set<String> = setOf(
+        MessageTypes.MEDIA_COMMAND,
+        MessageTypes.PRESENTATION_STATE
+    )
+
+    private val _presentationState = MutableStateFlow(
+        PresentationStatePayload(active = false, appName = "Mac")
+    )
+    val presentationState: StateFlow<PresentationStatePayload> = _presentationState.asStateFlow()
+
+    private var pollJob: Job? = null
+    private var lastPushedSignature: String? = null
+
+    fun startMediaObserver() {
+        if (pollJob != null) return
+        pollJob = scope.launch {
+            while (isActive) {
+                pushMediaStateIfChanged()
+                delay(1_500)
+            }
+        }
+    }
+
+    fun stopMediaObserver() {
+        pollJob?.cancel()
+        pollJob = null
+    }
+
+    override suspend fun handle(envelope: RawWireEnvelope) {
+        when (envelope.type) {
+            MessageTypes.MEDIA_COMMAND -> {
+                val cmd = ProtocolCodec.decodePayload(envelope, MediaCommandPayload.serializer())
+                executeMediaCommand(cmd)
+                pushMediaStateIfChanged(force = true)
+            }
+
+            MessageTypes.PRESENTATION_STATE -> {
+                val state = ProtocolCodec.decodePayload(envelope, PresentationStatePayload.serializer())
+                _presentationState.value = state
+            }
+        }
+    }
+
+    // MARK: - Android -> Mac Presentation Remote
+
+    fun sendPresentationAction(action: String, normX: Double? = null, normY: Double? = null) {
+        scope.launch {
+            router.send(
+                type = MessageTypes.PRESENTATION_COMMAND,
+                payload = PresentationCommandPayload(action = action, normX = normX, normY = normY),
+                serializer = PresentationCommandPayload.serializer()
+            )
+        }
+    }
+
+    // MARK: - Media Session Inspection & Control
+
+    private fun getActiveController(): MediaController? {
+        val listenerComponent = ComponentName(appContext, DroidLinkNotificationListenerService::class.java)
+        val controllers = runCatching {
+            mediaSessionManager.getActiveSessions(listenerComponent)
+        }.getOrDefault(emptyList())
+
+        return controllers.firstOrNull {
+            it.playbackState?.state == PlaybackState.STATE_PLAYING
+        } ?: controllers.firstOrNull()
+    }
+
+    private fun executeMediaCommand(cmd: MediaCommandPayload) {
+        val controller = getActiveController()
+        when (cmd.command) {
+            "play" -> controller?.transportControls?.play() ?: dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY)
+            "pause" -> controller?.transportControls?.pause() ?: dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PAUSE)
+            "play_pause" -> {
+                if (controller != null) {
+                    val isPlaying = controller.playbackState?.state == PlaybackState.STATE_PLAYING
+                    if (isPlaying) controller.transportControls.pause() else controller.transportControls.play()
+                } else {
+                    dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+                }
+            }
+            "next" -> controller?.transportControls?.skipToNext() ?: dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_NEXT)
+            "previous" -> controller?.transportControls?.skipToPrevious() ?: dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_PREVIOUS)
+            "stop" -> controller?.transportControls?.stop() ?: dispatchMediaKey(KeyEvent.KEYCODE_MEDIA_STOP)
+            "seek" -> {
+                val pos = cmd.value ?: return
+                controller?.transportControls?.seekTo(pos)
+            }
+            "volume_up" -> {
+                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
+            }
+            "volume_down" -> {
+                audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
+            }
+            "volume_set" -> {
+                val pct = (cmd.value ?: 50L).coerceIn(0L, 100L)
+                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                val targetVol = ((pct / 100.0) * maxVol).toInt().coerceIn(0, maxVol)
+                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+            }
+        }
+    }
+
+    private fun dispatchMediaKey(keyCode: Int) {
+        val now = SystemClock.uptimeMillis()
+        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0))
+        audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
+    }
+
+    private suspend fun pushMediaStateIfChanged(force: Boolean = false) {
+        val controller = getActiveController()
+        val metadata = controller?.metadata
+        val playback = controller?.playbackState
+
+        val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+        val volumePercent = ((curVol * 100.0) / maxVol).toInt().coerceIn(0, 100)
+
+        val isPlaying = playback?.state == PlaybackState.STATE_PLAYING
+        val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE).orEmpty()
+        val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+        val album = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty()
+        val durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION) ?: 0L
+        val positionMs = playback?.position ?: 0L
+        val pkg = controller?.packageName.orEmpty()
+        val appName = if (pkg.isNotBlank()) {
+            runCatching {
+                val info = appContext.packageManager.getApplicationInfo(pkg, 0)
+                appContext.packageManager.getApplicationLabel(info).toString()
+            }.getOrDefault(pkg)
+        } else {
+            ""
+        }
+
+        val signature = "$isPlaying|$title|$artist|$album|$appName|$volumePercent|${positionMs / 2000}"
+        if (!force && signature == lastPushedSignature) return
+        lastPushedSignature = signature
+
+        val artworkBitmap = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
+            ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
+        val artworkBase64 = artworkBitmap?.let { encodeArtwork(it) }
+
+        val payload = MediaStatePayload(
+            isPlaying = isPlaying,
+            title = title,
+            artist = artist,
+            album = album,
+            appName = appName,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            volumePercent = volumePercent,
+            artworkBase64 = artworkBase64
+        )
+
+        router.send(
+            type = MessageTypes.MEDIA_STATE,
+            payload = payload,
+            serializer = MediaStatePayload.serializer()
+        )
+    }
+
+    private fun encodeArtwork(bitmap: Bitmap): String? = runCatching {
+        val scaled = Bitmap.createScaledBitmap(bitmap, 160, 160, true)
+        val baos = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 75, baos)
+        Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+    }.getOrNull()
+}
+
+// MARK: - Jetpack Compose Presentation Remote UI
+
+@Composable
+fun PresentationRemoteScreen(module: MediaAndRemoteModule) {
+    val state by module.presentationState.collectAsState()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text(
+            text = "Presentation Remote",
+            style = MaterialTheme.typography.headlineSmall
+        )
+        Text(
+            text = "Target: ${state.appName}" + if (state.active) " • Presenting" else "",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            FilledTonalButton(
+                modifier = Modifier.weight(1f),
+                onClick = { module.sendPresentationAction("start_show") }
+            ) { Text("Start Show") }
+
+            OutlinedButton(
+                modifier = Modifier.weight(1f),
+                onClick = { module.sendPresentationAction("blank_screen") }
+            ) { Text("Black Screen") }
+
+            OutlinedButton(
+                modifier = Modifier.weight(1f),
+                onClick = { module.sendPresentationAction("end_show") }
+            ) { Text("End") }
+        }
+
+        // Laser Pointer Touchpad
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(RoundedCornerShape(20.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .pointerInput(Unit) {
+                    detectDragGestures(
+                        onDragEnd = { module.sendPresentationAction("laser_hide") },
+                        onDragCancel = { module.sendPresentationAction("laser_hide") }
+                    ) { change, _ ->
+                        val nx = (change.position.x / size.width.coerceAtLeast(1)).toDouble().coerceIn(0.0, 1.0)
+                        val ny = (change.position.y / size.height.coerceAtLeast(1)).toDouble().coerceIn(0.0, 1.0)
+                        module.sendPresentationAction("laser_move", normX = nx, normY = ny)
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "Drag here for Mac Laser Pointer",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        // Giant Prev / Next Slide Controls
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(84.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            FilledTonalButton(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxSize(),
+                shape = RoundedCornerShape(18.dp),
+                onClick = { module.sendPresentationAction("prev_slide") }
+            ) {
+                Text("Previous", style = MaterialTheme.typography.titleMedium)
+            }
+            Button(
+                modifier = Modifier
+                    .weight(1.4f)
+                    .fillMaxSize(),
+                shape = RoundedCornerShape(18.dp),
+                onClick = { module.sendPresentationAction("next_slide") }
+            ) {
+                Text("Next Slide", style = MaterialTheme.typography.titleLarge)
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+    }
+}
+=== END FILE ===
+
+=== FILE: macos/Sources/DroidLink/Control/FindMyPhoneModule.swift ===
+import Foundation
+import SwiftUI
+
+public struct FindPhoneDeviceStatus: Equatable, Sendable {
+    public let ringing: Bool
+    public let batteryLevel: Int?
+    public let updatedAt: Date
+}
+
+/// Triggers max-volume alarm + flashlight strobe + full-screen stop button on Android from Mac,
+/// bypassing Android Silent and Do Not Disturb modes.
+@MainActor
+public final class FindMyPhoneModule: ObservableObject, DroidLinkFeatureModule {
+    @Published public private(set) var statusByDevice: [String: FindPhoneDeviceStatus] = [:]
+
+    public let handledTypes: Set<MessageType> = [
+        .findPhoneAck,
+        .findPhoneStop
+    ]
+
+    private weak var router: DroidLinkTransportRouter?
+
+    public init(router: DroidLinkTransportRouter? = nil) {
+        self.router = router
+    }
+
+    public func attach(router: DroidLinkTransportRouter) {
+        self.router = router
+    }
+
+    public func ringPhone(
+        deviceId: String? = nil,
+        durationSeconds: Int = 60,
+        maxVolume: Bool = true,
+        flashTorch: Bool = true,
+        message: String? = "Ring triggered from Mac via DroidLink"
+    ) {
+        Task {
+            try? await router?.send(
+                type: .findPhoneRing,
+                payload: FindPhoneRingPayload(
+                    durationSeconds: durationSeconds,
+                    maxVolume: maxVolume,
+                    flashTorch: flashTorch,
+                    message: message
+                ),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func stopRinging(deviceId: String? = nil, reason: String = "Stopped from Mac") {
+        if let deviceId {
+            statusByDevice[deviceId] = FindPhoneDeviceStatus(
+                ringing: false,
+                batteryLevel: statusByDevice[deviceId]?.batteryLevel,
+                updatedAt: Date()
+            )
+        }
+        Task {
+            try? await router?.send(
+                type: .findPhoneStop,
+                payload: FindPhoneStopPayload(reason: reason),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func handle(envelope: RawWireEnvelope) async {
+        switch envelope.type {
+        case .findPhoneAck:
+            guard let ack = try? envelope.decodePayload(FindPhoneAckPayload.self) else { return }
+            statusByDevice[envelope.deviceId] = FindPhoneDeviceStatus(
+                ringing: ack.ringing,
+                batteryLevel: ack.batteryLevel,
+                updatedAt: Date()
+            )
+
+        case .findPhoneStop:
+            let prevBat = statusByDevice[envelope.deviceId]?.batteryLevel
+            statusByDevice[envelope.deviceId] = FindPhoneDeviceStatus(
+                ringing: false,
+                batteryLevel: prevBat,
+                updatedAt: Date()
+            )
+
+        default:
+            break
+        }
+    }
+}
+
+public struct FindMyPhoneControlView: View {
+    @ObservedObject private var module: FindMyPhoneModule
+    private let deviceId: String
+    @State private var flashTorch: Bool = true
+    @State private var maxVolume: Bool = true
+
+    public init(module: FindMyPhoneModule, deviceId: String) {
+        self.module = module
+        self.deviceId = deviceId
+    }
+
+    private var isRinging: Bool {
+        module.statusByDevice[deviceId]?.ringing == true
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Find My Phone", systemImage: "bell.and.waves.left.and.right.fill")
+                    .font(.headline)
+                Spacer()
+                if isRinging {
+                    Text("RINGING")
+                        .font(.caption.bold())
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Capsule().fill(Color.red))
+                        .foregroundStyle(.white)
+                }
+            }
+
+            Toggle("Override Silent / DND at Max Volume", isOn: $maxVolume)
+            Toggle("Strobe Rear Flashlight", isOn: $flashTorch)
+
+            HStack(spacing: 10) {
+                Button {
+                    module.ringPhone(deviceId: deviceId, durationSeconds: 60, maxVolume: maxVolume, flashTorch: flashTorch)
+                } label: {
+                    Label("Ring Phone Now", systemImage: "speaker.wave.3.fill")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(.orange)
+                .disabled(isRinging)
+
+                if isRinging {
+                    Button {
+                        module.stopRinging(deviceId: deviceId)
+                    } label: {
+                        Label("Stop Alarm", systemImage: "stop.circle.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                }
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color(nsColor: .controlBackgroundColor)))
+    }
+}
+=== END FILE ===
+
+=== FILE: android/app/src/main/java/com/droidlink/app/control/FindMyPhoneModule.kt ===
+package com.droidlink.app.control
+
+import android.content.Context
+import android.content.Intent
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.AudioAttributes
+import android.media.AudioManager
+import android.media.MediaPlayer
+import android.media.RingtoneManager
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.droidlink.app.protocol.DroidLinkFeatureModule
+import com.droidlink.app.protocol.DroidLinkTransportRouter
+import com.droidlink.app.protocol.FindPhoneAckPayload
+import com.droidlink.app.protocol.FindPhoneRingPayload
+import com.droidlink.app.protocol.FindPhoneStopPayload
+import com.droidlink.app.protocol.MessageTypes
+import com.droidlink.app.protocol.ProtocolCodec
+import com.droidlink.app.protocol.RawWireEnvelope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * Triggers max-volume alarm (USAGE_ALARM bypasses Silent/DND), rear flashlight strobe,
+ * and launches a full-screen lockscreen-visible stop UI when triggered from Mac.
+ */
+class FindMyPhoneModule(
+    context: Context,
+    private val router: DroidLinkTransportRouter
+) : DroidLinkFeatureModule {
+
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val cameraManager = appContext.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+
+    override val handledTypes: Set<String> = setOf(
+        MessageTypes.FIND_PHONE_RING,
+        MessageTypes.FIND_PHONE_STOP
+    )
+
+    private var mediaPlayer: MediaPlayer? = null
+    private var strobeJob: Job? = null
+    private var autoStopJob: Job? = null
+    private var previousAlarmVolume: Int? = null
+    private var torchCameraId: String? = null
+
+    @Volatile
+    private var isRinging: Boolean = false
+
+    @Volatile
+    private var lastRequesterDeviceId: String? = null
+
+    init {
+        FindMyPhoneBridge.attach(this)
+    }
+
+    override suspend fun handle(envelope: RawWireEnvelope) {
+        when (envelope.type) {
+            MessageTypes.FIND_PHONE_RING -> {
+                val req = ProtocolCodec.decodePayload(envelope, FindPhoneRingPayload.serializer())
+                lastRequesterDeviceId = envelope.deviceId
+                startRinging(req, requesterDeviceId = envelope.deviceId)
+            }
+
+            MessageTypes.FIND_PHONE_STOP -> {
+                stopRinging(notifyMac = false, reason = "Stopped by Mac")
+            }
+        }
+    }
+
+    @Synchronized
+    fun startRinging(req: FindPhoneRingPayload, requesterDeviceId: String?) {
+        stopRingingInternal()
+        isRinging = true
+
+        // 1. Override alarm volume to max (AudioAttributes.USAGE_ALARM bypasses Silent/DND)
+        if (req.maxVolume) {
+            previousAlarmVolume = audioManager.getStreamVolume(AudioManager.STREAM_ALARM)
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM)
+            runCatching {
+                audioManager.setStreamVolume(AudioManager.STREAM_ALARM, maxVol, 0)
+            }
+        }
+
+        // 2. Start looping loud alarm audio
+        val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
+        runCatching {
+            val player = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                setDataSource(appContext, alarmUri)
+                isLooping = true
+                prepare()
+                start()
+            }
+            mediaPlayer = player
+        }
+
+        // 3. Strobe rear flashlight if requested
+        if (req.flashTorch) {
+            startTorchStrobe()
+        }
+
+        // 4. Launch full-screen stop button Activity over lockscreen
+        val intent = Intent(appContext, FindMyPhoneAlertActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(FindMyPhoneAlertActivity.EXTRA_MESSAGE, req.message ?: "DroidLink Find My Phone")
+        }
+        runCatching { appContext.startActivity(intent) }
+
+        // 5. Auto-stop timeout
+        val durationSec = req.durationSeconds.coerceIn(5, 300)
+        autoStopJob = scope.launch {
+            delay(durationSec * 1_000L)
+            stopRinging(notifyMac = true, reason = "Timeout elapsed")
+        }
+
+        // 6. Send ACK back to Mac
+        scope.launch {
+            router.send(
+                type = MessageTypes.FIND_PHONE_ACK,
+                payload = FindPhoneAckPayload(ringing = true, batteryLevel = currentBatteryPercent()),
+                serializer = FindPhoneAckPayload.serializer(),
+                targetDeviceId = requesterDeviceId
+            )
+        }
+    }
+
+    fun stopRinging(notifyMac: Boolean = true, reason: String = "Stopped on phone") {
+        val wasRinging = isRinging
+        stopRingingInternal()
+        FindMyPhoneBridge.closeAlertActivity()
+
+        if (notifyMac && wasRinging) {
+            val target = lastRequesterDeviceId
+            scope.launch {
+                router.send(
+                    type = MessageTypes.FIND_PHONE_STOP,
+                    payload = FindPhoneStopPayload(reason = reason),
+                    serializer = FindPhoneStopPayload.serializer(),
+                    targetDeviceId = target
+                )
+                router.send(
+                    type = MessageTypes.FIND_PHONE_ACK,
+                    payload = FindPhoneAckPayload(ringing = false, batteryLevel = currentBatteryPercent()),
+                    serializer = FindPhoneAckPayload.serializer(),
+                    targetDeviceId = target
+                )
+            }
+        }
+    }
+
+    @Synchronized
+    private fun stopRingingInternal() {
+        isRinging = false
+        autoStopJob?.cancel()
+        autoStopJob = null
+
+        strobeJob?.cancel()
+        strobeJob = null
+        setTorchSafe(false)
+
+        mediaPlayer?.let { player ->
+            runCatching {
+                if (player.isPlaying) player.stop()
+                player.release()
+            }
+        }
+        mediaPlayer = null
+
+        previousAlarmVolume?.let { prev ->
+            runCatching { audioManager.setStreamVolume(AudioManager.STREAM_ALARM, prev, 0) }
+        }
+        previousAlarmVolume = null
+    }
+
+    private fun startTorchStrobe() {
+        torchCameraId = findRearFlashCameraId() ?: return
+        strobeJob = scope.launch {
+            var on = false
+            while (isActive && isRinging) {
+                on = !on
+                setTorchSafe(on)
+                delay(220)
+            }
+            setTorchSafe(false)
+        }
+    }
+
+    private fun findRearFlashCameraId(): String? = runCatching {
+        cameraManager.cameraIdList.firstOrNull { id ->
+            val chars = cameraManager.getCameraCharacteristics(id)
+            val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            val lensFacing = chars.get(CameraCharacteristics.LENS_FACING)
+            hasFlash && lensFacing == CameraCharacteristics.LENS_FACING_BACK
+        }
+    }.getOrNull()
+
+    private fun setTorchSafe(enabled: Boolean) {
+        val id = torchCameraId ?: return
+        runCatching { cameraManager.setTorchMode(id, enabled) }
+    }
+
+    private fun currentBatteryPercent(): Int? = runCatching {
+        val bm = appContext.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
+    }.getOrNull()
+}
+
+object FindMyPhoneBridge {
+    @Volatile
+    private var module: FindMyPhoneModule? = null
+
+    @Volatile
+    private var activeActivity: FindMyPhoneAlertActivity? = null
+
+    fun attach(m: FindMyPhoneModule) {
+        module = m
+    }
+
+    fun registerActivity(activity: FindMyPhoneAlertActivity?) {
+        activeActivity = activity
+    }
+
+    fun userTappedStop() {
+        module?.stopRinging(notifyMac = true, reason = "Found by user on Android")
+    }
+
+    fun closeAlertActivity() {
+        activeActivity?.runOnUiThread {
+            activeActivity?.finish()
+        }
+    }
+}
+
+class FindMyPhoneAlertActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        FindMyPhoneBridge.registerActivity(this)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(
+                WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                    WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+            )
+        }
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+
+        val message = intent.getStringExtra(EXTRA_MESSAGE) ?: "Your Mac is ringing this phone"
+
+        setContent {
+            MaterialTheme {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFFB91C1C))
+                        .padding(32.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "FIND MY PHONE",
+                        color = Color.White,
+                        fontSize = 32.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                    Spacer(modifier = Modifier.height(16.dp))
+                    Text(
+                        text = message,
+                        color = Color.White.copy(alpha = 0.9f),
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                    Spacer(modifier = Modifier.height(48.dp))
+                    Button(
+                        onClick = {
+                            FindMyPhoneBridge.userTappedStop()
+                            finish()
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(84.dp),
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color.White,
+                            contentColor = Color(0xFFB91C1C)
+                        )
+                    ) {
+                        Text(
+                            text = "STOP ALARM",
+                            fontSize = 24.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        FindMyPhoneBridge.registerActivity(null)
+        super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_MESSAGE = "extra_message"
+    }
+}
+=== END FILE ===
+
+=== FILE: macos/Sources/DroidLink/Control/ScrcpyController.swift ===
+import Foundation
+import SwiftUI
+
+public enum ScrcpyTransportMode: String, CaseIterable, Identifiable, Sendable {
+    case usb = "USB"
+    case wifi = "Wi-Fi"
+    public var id: String { rawValue }
+}
+
+public struct ScrcpyOptions: Equatable, Sendable {
+    public var maxFps: Int = 60
+    public var maxSize: Int = 1920
+    public var videoBitRateMbps: Int = 12
+    public var forwardAudio: Bool = true
+    public var pocketModeScreenOff: Bool = false
+    public var stayAwake: Bool = true
+    public var useUhidInput: Bool = true
+    public var transport: ScrcpyTransportMode = .usb
+    public var wifiIpAddress: String = ""
+    public var adbTcpPort: Int = 5555
+
+    public init() {}
+}
+
+/// Apple Silicon `scrcpy` controller supporting 60fps mirroring, audio forwarding,
+/// keyboard/mouse HID control, Pocket Mode (screen off), and 1-click USB <-> Wi-Fi switch.
+@MainActor
+public final class ScrcpyController: ObservableObject {
+    @Published public var options = ScrcpyOptions()
+    @Published public private(set) var isRunning: Bool = false
+    @Published public private(set) var statusMessage: String = "Idle"
+    @Published public private(set) var recentLogs: [String] = []
+    @Published public private(set) var scrcpyBinaryPath: String?
+    @Published public private(set) var adbBinaryPath: String?
+
+    private var activeProcess: Process?
+
+    public init() {
+        scrcpyBinaryPath = Self.locateBinary(named: "scrcpy")
+        adbBinaryPath = Self.locateBinary(named: "adb")
+    }
+
+    public func startMirroring(deviceSerial: String? = nil, deviceDisplayName: String = "DroidLink Mirror") {
+        guard !isRunning else { return }
+        guard let scrcpyPath = scrcpyBinaryPath ?? Self.locateBinary(named: "scrcpy") else {
+            statusMessage = "scrcpy not found. Install via: brew install scrcpy"
+            return
+        }
+        scrcpyBinaryPath = scrcpyPath
+
+        Task {
+            var resolvedSerial = deviceSerial
+            if options.transport == .wifi {
+                let ip = options.wifiIpAddress.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !ip.isEmpty else {
+                    statusMessage = "Enter Android Wi-Fi IP address first"
+                    return
+                }
+                let target = "\(ip):\(options.adbTcpPort)"
+                statusMessage = "Connecting ADB over Wi-Fi (\(target))…"
+                _ = await runAdb(arguments: ["connect", target])
+                resolvedSerial = target
+            }
+
+            launchScrcpyProcess(
+                binaryPath: scrcpyPath,
+                serial: resolvedSerial,
+                windowTitle: deviceDisplayName
+            )
+        }
+    }
+
+    public func stopMirroring() {
+        guard let proc = activeProcess else { return }
+        if proc.isRunning {
+            proc.terminate()
+        }
+        activeProcess = nil
+        isRunning = false
+        statusMessage = "Stopped"
+    }
+
+    /// Switches a USB-connected phone into wireless `adb tcpip 5555` mode and connects over Wi-Fi.
+    public func switchUsbToWifi(wifiIp: String) {
+        let ip = wifiIp.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !ip.isEmpty else {
+            statusMessage = "Wi-Fi IP required for wireless switch"
+            return
+        }
+        options.wifiIpAddress = ip
+        Task {
+            statusMessage = "Enabling ADB TCP/IP on port \(options.adbTcpPort)…"
+            _ = await runAdb(arguments: ["tcpip", "\(options.adbTcpPort)"])
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            let target = "\(ip):\(options.adbTcpPort)"
+            let out = await runAdb(arguments: ["connect", target])
+            options.transport = .wifi
+            statusMessage = out.isEmpty ? "Wi-Fi ADB ready (\(target))" : out.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    private func launchScrcpyProcess(binaryPath: String, serial: String?, windowTitle: String) {
+        var args: [String] = [
+            "--window-title", windowTitle,
+            "--max-fps", "\(options.maxFps)",
+            "--max-size", "\(options.maxSize)",
+            "--video-bit-rate", "\(options.videoBitRateMbps)M",
+            "--video-codec", "h264"
+        ]
+
+        if let serial, !serial.isEmpty {
+            args.append(contentsOf: ["--serial", serial])
+        } else if options.transport == .usb {
+            args.append("--select-usb")
+        } else {
+            args.append("--select-tcpip")
+        }
+
+        if options.forwardAudio {
+            args.append(contentsOf: ["--audio-codec", "opus"])
+        } else {
+            args.append("--no-audio")
+        }
+
+        if options.pocketModeScreenOff {
+            args.append("--turn-screen-off")
+        }
+
+        if options.stayAwake {
+            args.append("--stay-awake")
+        }
+
+        if options.useUhidInput {
+            args.append(contentsOf: ["--keyboard=uhid", "--mouse=uhid"])
+        }
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: binaryPath)
+        process.arguments = args
+
+        var env = ProcessInfo.processInfo.environment
+        let extraPath = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        env["PATH"] = extraPath + ":" + (env["PATH"] ?? "")
+        if let adb = adbBinaryPath {
+            env["ADB"] = adb
+        }
+        process.environment = env
+
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty, let line = String(data: data, encoding: .utf8) else { return }
+            Task { @MainActor [weak self] in
+                self?.appendLog(line)
+            }
+        }
+
+        process.terminationHandler = { [weak self] proc in
+            pipe.fileHandleForReading.readabilityHandler = nil
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isRunning = false
+                self.activeProcess = nil
+                self.statusMessage = proc.terminationStatus == 0 ? "Mirroring ended" : "Exited (code \(proc.terminationStatus))"
+            }
+        }
+
+        do {
+            try process.run()
+            activeProcess = process
+            isRunning = true
+            statusMessage = "Mirroring (\(options.transport.rawValue) • \(options.maxFps)fps)"
+        } catch {
+            statusMessage = "Failed to launch scrcpy: \(error.localizedDescription)"
+        }
+    }
+
+    private func runAdb(arguments: [String]) async -> String {
+        guard let adbPath = adbBinaryPath ?? Self.locateBinary(named: "adb") else {
+            return "adb not found"
+        }
+        adbBinaryPath = adbPath
+
+        return await Task.detached(priority: .userInitiated) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: adbPath)
+            proc.arguments = arguments
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = pipe
+            do {
+                try proc.run()
+                proc.waitUntilExit()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                return String(data: data, encoding: .utf8) ?? ""
+            } catch {
+                return error.localizedDescription
+            }
+        }.value
+    }
+
+    private func appendLog(_ text: String) {
+        let lines = text.split(separator: "\n").map(String.init)
+        recentLogs.append(contentsOf: lines)
+        if recentLogs.count > 80 {
+            recentLogs.removeFirst(recentLogs.count - 80)
+        }
+    }
+
+    private static func locateBinary(named name: String) -> String? {
+        let candidates = [
+            "/opt/homebrew/bin/\(name)",
+            "/usr/local/bin/\(name)",
+            Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/bin/\(name)").path
+        ]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+}
+
+public struct ScrcpyControlView: View {
+    @ObservedObject private var controller: ScrcpyController
+    private let defaultWifiIp: String
+
+    public init(controller: ScrcpyController, defaultWifiIp: String = "") {
+        self.controller = controller
+        self.defaultWifiIp = defaultWifiIp
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Screen Mirroring (scrcpy)", systemImage: "iphone.and.arrow.forward")
+                    .font(.headline)
+                Spacer()
+                Text(controller.statusMessage)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Picker("Transport", selection: $controller.options.transport) {
+                ForEach(ScrcpyTransportMode.allCases) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+
+            if controller.options.transport == .wifi {
+                HStack(spacing: 8) {
+                    TextField("Phone IP (e.g. 192.168.1.42)", text: $controller.options.wifiIpAddress)
+                        .textFieldStyle(.roundedBorder)
+                    Button("USB -> Wi-Fi") {
+                        controller.switchUsbToWifi(wifiIp: controller.options.wifiIpAddress)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+
+            HStack(spacing: 16) {
+                Toggle("Forward Audio", isOn: $controller.options.forwardAudio)
+                Toggle("Pocket Mode (Screen Off)", isOn: $controller.options.pocketModeScreenOff)
+                Toggle("60 FPS", isOn: Binding(
+                    get: { controller.options.maxFps >= 60 },
+                    set: { controller.options.maxFps = $0 ? 60 : 30 }
+                ))
+            }
+
+            HStack(spacing: 10) {
+                if controller.isRunning {
+                    Button("Stop Mirroring", role: .destructive) {
+                        controller.stopMirroring()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                } else {
+                    Button("Start Mirroring") {
+                        controller.startMirroring()
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color(nsColor: .controlBackgroundColor)))
+        .onAppear {
+            if controller.options.wifiIpAddress.isEmpty && !defaultWifiIp.isEmpty {
+                controller.options.wifiIpAddress = defaultWifiIp
+            }
+        }
+    }
+}
+=== END FILE ===
+
+=== FILE: macos/Sources/DroidLink/Transfer/ClipboardHistoryModule.swift ===
+import Foundation
+import AppKit
+import SwiftUI
+import CryptoKit
+
+/// Bidirectional text/URL/image clipboard sync with loop prevention,
+/// password-manager exclusion, and persistent 20-item searchable Clipboard History.
+@MainActor
+public final class ClipboardHistoryModule: ObservableObject, DroidLinkFeatureModule {
+    @Published public private(set) var history: [ClipboardPushPayload] = []
+    @Published public var searchQuery: String = ""
+    @Published public var autoSyncEnabled: Bool = true
+
+    public let handledTypes: Set<MessageType> = [
+        .clipboardPush,
+        .clipboardSyncRequest,
+        .clipboardHistoryResponse
+    ]
+
+    public var filteredHistory: [ClipboardPushPayload] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return history }
+        return history.filter { item in
+            (item.text?.lowercased().contains(q) == true) ||
+            (item.sourceApp?.lowercased().contains(q) == true) ||
+            item.mimeType.lowercased().contains(q)
+        }
+    }
+
+    private weak var router: DroidLinkTransportRouter?
+    private let maxItems = 20
+    private let historyURL: URL
+    private var pollTask: Task<Void, Never>?
+    private var lastChangeCount: Int = NSPasteboard.general.changeCount
+    private var lastAppliedContentHash: String?
+    private var lastAppliedAt: Date = .distantPast
+
+    private static let excludedBundlePrefixes: [String] = [
+        "com.1password.",
+        "com.agilebits.",
+        "com.bitwarden.",
+        "com.apple.keychainaccess",
+        "org.keepassxc.",
+        "com.lastpass.",
+        "com.dashlane."
+    ]
+
+    private static let concealedPasteboardTypes: Set<NSPasteboard.PasteboardType> = [
+        NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
+        NSPasteboard.PasteboardType("org.nspasteboard.TransientType"),
+        NSPasteboard.PasteboardType("org.nspasteboard.AutoGeneratedType"),
+        NSPasteboard.PasteboardType("com.agilebits.onepassword")
+    ]
+
+    public init(router: DroidLinkTransportRouter? = nil, directory: URL? = nil) {
+        self.router = router
+        let baseDir = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first!.appendingPathComponent("DroidLink", isDirectory: true)
+        try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+        self.historyURL = baseDir.appendingPathComponent("clipboard-history-v2.json")
+        loadHistory()
+    }
+
+    public func attach(router: DroidLinkTransportRouter) {
+        self.router = router
+    }
+
+    public func startMonitoring() {
+        guard pollTask == nil else { return }
+        lastChangeCount = NSPasteboard.general.changeCount
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 400_000_000)
+                self?.checkLocalPasteboard()
+            }
+        }
+    }
+
+    public func stopMonitoring() {
+        pollTask?.cancel()
+        pollTask = nil
+    }
+
+    public func copyItemToMacClipboard(_ entry: ClipboardPushPayload, alsoPushToPhone: Bool = false) {
+        applyToLocalPasteboard(entry)
+        if alsoPushToPhone {
+            Task {
+                try? await router?.send(type: .clipboardPush, payload: entry, toDeviceId: nil)
+            }
+        }
+    }
+
+    public func clearHistory() {
+        history.removeAll()
+        persistHistory()
+    }
+
+    // MARK: - DroidLinkFeatureModule
+
+    public func handle(envelope: RawWireEnvelope) async {
+        switch envelope.type {
+        case .clipboardPush:
+            guard let item = try? envelope.decodePayload(ClipboardPushPayload.self) else { return }
+            recordEntry(item)
+            if autoSyncEnabled {
+                applyToLocalPasteboard(item)
+            }
+
+        case .clipboardSyncRequest:
+            guard let req = try? envelope.decodePayload(ClipboardSyncRequestPayload.self) else { return }
+            let slice = Array(history.prefix(max(1, min(maxItems, req.limit))))
+            try? await router?.send(
+                type: .clipboardHistoryResponse,
+                payload: ClipboardHistoryResponsePayload(entries: slice),
+                toDeviceId: envelope.deviceId
+            )
+
+        case .clipboardHistoryResponse:
+            guard let resp = try? envelope.decodePayload(ClipboardHistoryResponsePayload.self) else { return }
+            for entry in resp.entries.reversed() {
+                recordEntry(entry)
+            }
+
+        default:
+            break
+        }
+    }
+
+    // MARK: - Local Pasteboard Polling & Password Manager Filtering
+
+    private func checkLocalPasteboard() {
+        let pb = NSPasteboard.general
+        guard pb.changeCount != lastChangeCount else { return }
+        lastChangeCount = pb.changeCount
+
+        guard autoSyncEnabled else { return }
+        if isSensitivePasteboard(pb) { return }
+
+        let sourceApp = NSWorkspace.shared.frontmostApplication?.localizedName
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+
+        var payload: ClipboardPushPayload?
+        if let str = pb.string(forType: .string), !str.isEmpty {
+            let hash = Self.sha256Hex(str)
+            if isLoopEcho(hash: hash) { return }
+            lastAppliedContentHash = hash
+            lastAppliedAt = Date()
+            let mime = str.hasPrefix("http://") || str.hasPrefix("https://") ? "text/uri-list" : "text/plain"
+            payload = ClipboardPushPayload(
+                entryId: UUID().uuidString,
+                mimeType: mime,
+                text: str,
+                imageBase64: nil,
+                timestamp: nowMs,
+                sourceApp: sourceApp
+            )
+        } else if let img = NSImage(pasteboard: pb),
+                  let pngData = compressedPngData(from: img, maxDimension: 1280) {
+            let b64 = pngData.base64EncodedString()
+            let hash = Self.sha256Hex(b64)
+            if isLoopEcho(hash: hash) { return }
+            lastAppliedContentHash = hash
+            lastAppliedAt = Date()
+            payload = ClipboardPushPayload(
+                entryId: UUID().uuidString,
+                mimeType: "image/png",
+                text: nil,
+                imageBase64: b64,
+                timestamp: nowMs,
+                sourceApp: sourceApp
+            )
+        }
+
+        guard let item = payload else { return }
+        recordEntry(item)
+
+        Task {
+            try? await router?.send(type: .clipboardPush, payload: item, toDeviceId: nil)
+        }
+    }
+
+    private func applyToLocalPasteboard(_ entry: ClipboardPushPayload) {
+        let pb = NSPasteboard.general
+        if let text = entry.text, !text.isEmpty {
+            lastAppliedContentHash = Self.sha256Hex(text)
+            lastAppliedAt = Date()
+            pb.clearContents()
+            pb.setString(text, forType: .string)
+            lastChangeCount = pb.changeCount
+        } else if let b64 = entry.imageBase64,
+                  let data = Data(base64Encoded: b64),
+                  let img = NSImage(data: data) {
+            lastAppliedContentHash = Self.sha256Hex(b64)
+            lastAppliedAt = Date()
+            pb.clearContents()
+            pb.writeObjects([img])
+            lastChangeCount = pb.changeCount
+        }
+    }
+
+    private func isSensitivePasteboard(_ pb: NSPasteboard) -> Bool {
+        if let types = pb.types, !Self.concealedPasteboardTypes.isDisjoint(with: types) {
+            return true
+        }
+        if let bundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier?.lowercased() {
+            if Self.excludedBundlePrefixes.contains(where: { bundleId.hasPrefix($0) }) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func isLoopEcho(hash: String) -> Bool {
+        hash == lastAppliedContentHash && Date().timeIntervalSince(lastAppliedAt) < 4.0
+    }
+
+    private func recordEntry(_ entry: ClipboardPushPayload) {
+        let contentSig = entry.text ?? entry.imageBase64 ?? entry.entryId
+        history.removeAll { ($0.text ?? $0.imageBase64 ?? $0.entryId) == contentSig }
+        history.insert(entry, at: 0)
+        if history.count > maxItems {
+            history = Array(history.prefix(maxItems))
+        }
+        persistHistory()
+    }
+
+    private func compressedPngData(from image: NSImage, maxDimension: CGFloat) -> Data? {
+        guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        let width = CGFloat(rep.pixelsWide)
+        let height = CGFloat(rep.pixelsHigh)
+        guard width > 0, height > 0 else { return nil }
+
+        let scale = min(1.0, maxDimension / max(width, height))
+        let targetW = Int(width * scale)
+        let targetH = Int(height * scale)
+
+        let resized = NSImage(size: NSSize(width: targetW, height: targetH))
+        resized.lockFocus()
+        image.draw(in: NSRect(x: 0, y: 0, width: targetW, height: targetH))
+        resized.unlockFocus()
+
+        guard let outTiff = resized.tiffRepresentation,
+              let outRep = NSBitmapImageRep(data: outTiff) else { return nil }
+        let png = outRep.representation(using: .png, properties: [:])
+        if let png, png.count <= 2_500_000 {
+            return png
+        }
+        return outRep.representation(using: .jpeg, properties: [.compressionFactor: 0.78])
+    }
+
+    private func loadHistory() {
+        guard let data = try? Data(contentsOf: historyURL),
+              let decoded = try? ProtocolCodec.decoder.decode([ClipboardPushPayload].self, from: data) else {
+            return
+        }
+        history = Array(decoded.prefix(maxItems))
+    }
+
+    private func persistHistory() {
+        if let data = try? ProtocolCodec.encoder.encode(history) {
+            try? data.write(to: historyURL, options: [.atomic])
+        }
+    }
+
+    private static func sha256Hex(_ text: String) -> String {
+        let digest = SHA256.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+public struct ClipboardHistoryView: View {
+    @ObservedObject private var module: ClipboardHistoryModule
+
+    public init(module: ClipboardHistoryModule) {
+        self.module = module
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("Clipboard History (20)", systemImage: "doc.on.clipboard")
+                    .font(.headline)
+                Spacer()
+                Toggle("Auto-Sync", isOn: $module.autoSyncEnabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                Button("Clear") { module.clearHistory() }
+                    .controlSize(.small)
+            }
+
+            TextField("Search clipboard history…", text: $module.searchQuery)
+                .textFieldStyle(.roundedBorder)
+
+            List(module.filteredHistory) { item in
+                HStack(spacing: 10) {
+                    if let b64 = item.imageBase64,
+                       let data = Data(base64Encoded: b64),
+                       let img = NSImage(data: data) {
+                        Image(nsImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 44, height: 44)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                    } else {
+                        Image(systemName: item.mimeType == "text/uri-list" ? "link" : "text.alignleft")
+                            .frame(width: 24)
+                            .foregroundStyle(.secondary)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.text ?? "[Image • \(item.mimeType)]")
+                            .lineLimit(2)
+                            .font(.subheadline)
+                        Text(item.sourceApp ?? "Synced")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+
+                    Button("Copy") {
+                        module.copyItemToMacClipboard(item, alsoPushToPhone: true)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .padding(12)
+    }
+}
+=== END FILE ===
+
+=== FILE: android/app/src/main/java/com/droidlink/app/transfer/ClipboardHistoryModule.kt ===
+package com.droidlink.app.transfer
+
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.net.Uri
+import android.os.Build
+import android.service.quicksettings.Tile
+import android.service.quicksettings.TileService
+import android.util.Base64
+import com.droidlink.app.protocol.ClipboardHistoryResponsePayload
+import com.droidlink.app.protocol.ClipboardPushPayload
+import com.droidlink.app.protocol.ClipboardSyncRequestPayload
+import com.droidlink.app.protocol.DroidLinkFeatureModule
+import com.droidlink.app.protocol.DroidLinkTransportRouter
+import com.droidlink.app.protocol.MessageTypes
+import com.droidlink.app.protocol.ProtocolCodec
+import com.droidlink.app.protocol.RawWireEnvelope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.serialization.builtins.ListSerializer
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
+import java.util.UUID
+
+/**
+ * Bidirectional Android <-> Mac Clipboard Sync:
+ * - Text, URL, and image sync with SHA-256 loop prevention
+ * - Sensitive / password-manager exclusion via ClipDescription.EXTRA_IS_SENSITIVE
+ * - Persistent 20-item searchable Clipboard History
+ * - Quick Settings Tile trigger for instant manual push even when app is backgrounded
+ */
+class ClipboardHistoryModule(
+    context: Context,
+    private val router: DroidLinkTransportRouter
+) : DroidLinkFeatureModule {
+
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val clipboardManager = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    override val handledTypes: Set<String> = setOf(
+        MessageTypes.CLIPBOARD_PUSH,
+        MessageTypes.CLIPBOARD_SYNC_REQUEST,
+        MessageTypes.CLIPBOARD_HISTORY_RESPONSE
+    )
+
+    private val _history = MutableStateFlow<List<ClipboardPushPayload>>(emptyList())
+    val history: StateFlow<List<ClipboardPushPayload>> = _history.asStateFlow()
+
+    @Volatile
+    var autoSyncEnabled: Boolean = true
+
+    @Volatile
+    private var lastAppliedHash: String? = null
+
+    @Volatile
+    private var lastAppliedAtMs: Long = 0L
+
+    private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
+        if (autoSyncEnabled) {
+            pushCurrentClipboardToMac()
+        }
+    }
+
+    init {
+        loadHistory()
+        ClipboardTileBridge.attach(this)
+    }
+
+    fun startMonitoring() {
+        clipboardManager.addPrimaryClipChangedListener(clipListener)
+    }
+
+    fun stopMonitoring() {
+        clipboardManager.removePrimaryClipChangedListener(clipListener)
+    }
+
+    fun searchHistory(query: String): List<ClipboardPushPayload> {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return _history.value
+        return _history.value.filter { item ->
+            item.text?.lowercase()?.contains(q) == true ||
+                item.sourceApp?.lowercase()?.contains(q) == true ||
+                item.mimeType.lowercase().contains(q)
+        }
+    }
+
+    fun pushCurrentClipboardToMac() {
+        val clip = runCatching { clipboardManager.primaryClip }.getOrNull() ?: return
+        val desc = clip.description ?: return
+        if (isSensitiveClip(desc)) return
+        if (clip.itemCount <= 0) return
+
+        val item = clip.getItemAt(0)
+        val text = item.coerceToText(appContext)?.toString()
+        val uri = item.uri
+        val now = System.currentTimeMillis()
+
+        val payload = when {
+            !text.isNullOrEmpty() -> {
+                val hash = sha256Hex(text)
+                if (isLoopEcho(hash)) return
+                lastAppliedHash = hash
+                lastAppliedAtMs = now
+                val mime = if (text.startsWith("http://") || text.startsWith("https://")) {
+                    "text/uri-list"
+                } else {
+                    "text/plain"
+                }
+                ClipboardPushPayload(
+                    entryId = UUID.randomUUID().toString(),
+                    mimeType = mime,
+                    text = text,
+                    imageBase64 = null,
+                    timestamp = now,
+                    sourceApp = "Android"
+                )
+            }
+
+            uri != null -> {
+                val b64 = encodeImageUriToBase64(uri) ?: return
+                val hash = sha256Hex(b64)
+                if (isLoopEcho(hash)) return
+                lastAppliedHash = hash
+                lastAppliedAtMs = now
+                ClipboardPushPayload(
+                    entryId = UUID.randomUUID().toString(),
+                    mimeType = "image/png",
+                    text = null,
+                    imageBase64 = b64,
+                    timestamp = now,
+                    sourceApp = "Android"
+                )
+            }
+
+            else -> return
+        }
+
+        recordEntry(payload)
+        scope.launch {
+            router.send(
+                type = MessageTypes.CLIPBOARD_PUSH,
+                payload = payload,
+                serializer = ClipboardPushPayload.serializer()
+            )
+        }
+    }
+
+    fun copyFromHistory(entry: ClipboardPushPayload, alsoPushToMac: Boolean = false) {
+        applyToAndroidClipboard(entry)
+        if (alsoPushToMac) {
+            scope.launch {
+                router.send(
+                    type = MessageTypes.CLIPBOARD_PUSH,
+                    payload = entry,
+                    serializer = ClipboardPushPayload.serializer()
+                )
+            }
+        }
+    }
+
+    override suspend fun handle(envelope: RawWireEnvelope) {
+        when (envelope.type) {
+            MessageTypes.CLIPBOARD_PUSH -> {
+                val item = ProtocolCodec.decodePayload(envelope, ClipboardPushPayload.serializer())
+                recordEntry(item)
+                if (autoSyncEnabled) {
+                    applyToAndroidClipboard(item)
+                }
+            }
+
+            MessageTypes.CLIPBOARD_SYNC_REQUEST -> {
+                val req = ProtocolCodec.decodePayload(envelope, ClipboardSyncRequestPayload.serializer())
+                val slice = _history.value.take(req.limit.coerceIn(1, MAX_ITEMS))
+                router.send(
+                    type = MessageTypes.CLIPBOARD_HISTORY_RESPONSE,
+                    payload = ClipboardHistoryResponsePayload(entries = slice),
+                    serializer = ClipboardHistoryResponsePayload.serializer(),
+                    targetDeviceId = envelope.deviceId
+                )
+            }
+
+            MessageTypes.CLIPBOARD_HISTORY_RESPONSE -> {
+                val resp = ProtocolCodec.decodePayload(envelope, ClipboardHistoryResponsePayload.serializer())
+                resp.entries.reversed().forEach { recordEntry(it) }
+            }
+        }
+    }
+
+    private fun applyToAndroidClipboard(entry: ClipboardPushPayload) {
+        val text = entry.text ?: return
+        lastAppliedHash = sha256Hex(text)
+        lastAppliedAtMs = System.currentTimeMillis()
+        val clip = ClipData.newPlainText("DroidLink", text)
+        runCatching { clipboardManager.setPrimaryClip(clip) }
+    }
+
+    private fun isSensitiveClip(description: ClipDescription): Boolean {
+        val extras = description.extras
+        if (extras != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)) return true
+            }
+            if (extras.getBoolean("android.content.extra.IS_SENSITIVE", false)) return true
+        }
+        val label = description.label?.toString()?.lowercase().orEmpty()
+        return label.contains("password") || label.contains("passcode") || label.contains("otp") || label.contains("1password") || label.contains("bitwarden")
+    }
+
+    private fun isLoopEcho(hash: String): Boolean {
+        return hash == lastAppliedHash && (System.currentTimeMillis() - lastAppliedAtMs) < 4_000L
+    }
+
+    @Synchronized
+    private fun recordEntry(entry: ClipboardPushPayload) {
+        val sig = entry.text ?: entry.imageBase64 ?: entry.entryId
+        val updated = (listOf(entry) + _history.value.filterNot { (it.text ?: it.imageBase64 ?: it.entryId) == sig })
+            .take(MAX_ITEMS)
+        _history.value = updated
+        persistHistory(updated)
+    }
+
+    private fun encodeImageUriToBase64(uri: Uri): String? = runCatching {
+        val source = ImageDecoder.createSource(appContext.contentResolver, uri)
+        val bitmap = ImageDecoder.decodeBitmap(source)
+        val maxDim = 1280f
+        val scale = minOf(1f, maxDim / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1))
+        val scaled = Bitmap.createScaledBitmap(
+            bitmap,
+            (bitmap.width * scale).toInt().coerceAtLeast(1),
+            (bitmap.height * scale).toInt().coerceAtLeast(1),
+            true
+        )
+        val baos = ByteArrayOutputStream()
+        scaled.compress(Bitmap.CompressFormat.JPEG, 80, baos)
+        Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
+    }.getOrNull()
+
+    private fun loadHistory() {
+        val raw = prefs.getString(KEY_HISTORY, null) ?: return
+        runCatching {
+            ProtocolCodec.json.decodeFromString(ListSerializer(ClipboardPushPayload.serializer()), raw)
+        }.onSuccess { list ->
+            _history.value = list.take(MAX_ITEMS)
+        }
+    }
+
+    private fun persistHistory(list: List<ClipboardPushPayload>) {
+        val raw = ProtocolCodec.json.encodeToString(ListSerializer(ClipboardPushPayload.serializer()), list)
+        prefs.edit().putString(KEY_HISTORY, raw).apply()
+    }
+
+    private fun sha256Hex(value: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "droidlink_clipboard_v2"
+        private const val KEY_HISTORY = "history_json"
+        private const val MAX_ITEMS = 20
+    }
+}
+
+object ClipboardTileBridge {
+    @Volatile
+    private var module: ClipboardHistoryModule? = null
+
+    fun attach(m: ClipboardHistoryModule) {
+        module = m
+    }
+
+    fun triggerPushFromTile() {
+        module?.pushCurrentClipboardToMac()
+    }
+}
+
+/**
+ * Android Quick Settings Tile ("Send Clipboard to Mac") so users can push clipboard items
+ * reliably from any screen without bringing DroidLink to the foreground.
+ */
+class DroidLinkClipboardTileService : TileService() {
+    override fun onStartListening() {
+        super.onStartListening()
+        qsTile?.apply {
+            state = Tile.STATE_ACTIVE
+            label = "Sync Clipboard"
+            updateTile()
+        }
+    }
+
+    override fun onClick() {
+        super.onClick()
+        ClipboardTileBridge.triggerPushFromTile()
+        qsTile?.apply {
+            subtitle = "Sent to Mac"
+            updateTile()
+        }
+    }
+}
+=== END FILE ===
+
+=== FILE: macos/Sources/DroidLink/Transfer/FileAndFolderSyncModule.swift ===
+import Foundation
+import AppKit
+import SwiftUI
+import Network
+import CryptoKit
+
+public struct ActiveFileTransfer: Identifiable, Equatable, Sendable {
+    public var id: String { transferId }
+    public let transferId: String
+    public let deviceId: String
+    public let fileName: String
+    public let direction: String // "incoming" | "outgoing"
+    public let totalBytes: Int64
+    public var bytesTransferred: Int64
+    public var speedMBps: Double
+    public var etaSeconds: Double?
+    public var status: String // "pending" | "transferring" | "completed" | "failed" | "rejected"
+    public var savedPath: String?
+    public var isPhotoBackup: Bool
+}
+
+/// AirDrop-grade multi-file & folder transfer (live MB/s, ETA, SHA-256 integrity, Accept/Decline + Auto-Accept),
+/// Auto Photo Backup receiver (`~/Pictures/DroidLink Backup`), Two-Way Folder Sync, and 1-Click Open Link/Text.
+@MainActor
+public final class FileAndFolderSyncModule: ObservableObject, DroidLinkFeatureModule {
+    @Published public private(set) var transfers: [ActiveFileTransfer] = []
+    @Published public private(set) var pendingIncomingOffers: [(deviceId: String, offer: FileOfferPayload)] = []
+    @Published public private(set) var photoBackupStatusByDevice: [String: PhotoBackupStatusPayload] = [:]
+    @Published public private(set) var backedUpPhotoCount: Int = 0
+    @Published public var autoAcceptTrustedDevices: Bool = true
+    @Published public var syncFolderURL: URL
+
+    public let handledTypes: Set<MessageType> = [
+        .fileOffer,
+        .fileAccept,
+        .fileReject,
+        .fileProgress,
+        .fileComplete,
+        .folderSyncManifest,
+        .folderSyncDiff,
+        .photoBackupStatus,
+        .photoBackupOffer,
+        .openLink
+    ]
+
+    private weak var router: DroidLinkTransportRouter?
+    private let downloadsDir: URL
+    private let photoBackupDir: URL
+    private let photoIndexURL: URL
+    private var backedUpSha256Set: Set<String> = []
+    private var outgoingFileURLs: [String: URL] = [:]
+    private var expectedIncomingOffers: [String: (deviceId: String, offer: FileOfferPayload, destURL: URL, isPhotoBackup: Bool)] = [:]
+    private var fileServerListener: NWListener?
+    private let ioQueue = DispatchQueue(label: "com.droidlink.macos.fileio", qos: .userInitiated)
+
+    public init(router: DroidLinkTransportRouter? = nil) {
+        self.router = router
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        self.downloadsDir = home.appendingPathComponent("Downloads/DroidLink", isDirectory: true)
+        self.photoBackupDir = home.appendingPathComponent("Pictures/DroidLink Backup", isDirectory: true)
+        self.syncFolderURL = home.appendingPathComponent("Documents/DroidLink Sync", isDirectory: true)
+        self.photoIndexURL = photoBackupDir.appendingPathComponent(".backup-index.json")
+
+        try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: photoBackupDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: syncFolderURL, withIntermediateDirectories: true)
+        loadPhotoBackupIndex()
+    }
+
+    public func attach(router: DroidLinkTransportRouter) {
+        self.router = router
+    }
+
+    public func startFileServer() {
+        guard fileServerListener == nil else { return }
+        guard let port = NWEndpoint.Port(rawValue: DroidLinkPorts.filePort) else { return }
+        do {
+            let listener = try NWListener(using: .tcp, on: port)
+            listener.newConnectionHandler = { [weak self] conn in
+                Task { @MainActor [weak self] in
+                    self?.handleIncomingFileSocket(conn)
+                }
+            }
+            listener.start(queue: ioQueue)
+            fileServerListener = listener
+        } catch {
+            NSLog("[DroidLink][File] Failed to bind filePort \(DroidLinkPorts.filePort): \(error.localizedDescription)")
+        }
+    }
+
+    public func stopFileServer() {
+        fileServerListener?.cancel()
+        fileServerListener = nil
+    }
+
+    // MARK: - Outgoing AirDrop-Style Multi-File & Folder Send
+
+    public func sendFiles(_ urls: [URL], toDeviceId deviceId: String, batchId: String = UUID().uuidString) {
+        for url in urls {
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                sendDirectoryRecursively(url, rootName: url.lastPathComponent, toDeviceId: deviceId, batchId: batchId)
+            } else {
+                queueSingleFileOffer(url: url, relativePath: nil, toDeviceId: deviceId, batchId: batchId)
+            }
+        }
+    }
+
+    private func sendDirectoryRecursively(_ dirURL: URL, rootName: String, toDeviceId: String, batchId: String) {
+        guard let enumerator = FileManager.default.enumerator(
+            at: dirURL,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        for case let fileURL as URL in enumerator {
+            let isFile = (try? fileURL.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) ?? false
+            guard isFile else { continue }
+            let rel = rootName + "/" + fileURL.path.replacingOccurrences(of: dirURL.path + "/", with: "")
+            queueSingleFileOffer(url: fileURL, relativePath: rel, toDeviceId: toDeviceId, batchId: batchId)
+        }
+    }
+
+    private func queueSingleFileOffer(url: URL, relativePath: String?, toDeviceId: String, batchId: String?) {
+        Task {
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let sizeBytes = attrs[.size] as? Int64 else { return }
+            let sha = await Self.computeFileSha256(url: url)
+            let transferId = UUID().uuidString
+            outgoingFileURLs[transferId] = url
+
+            let record = ActiveFileTransfer(
+                transferId: transferId,
+                deviceId: toDeviceId,
+                fileName: url.lastPathComponent,
+                direction: "outgoing",
+                totalBytes: sizeBytes,
+                bytesTransferred: 0,
+                speedMBps: 0,
+                etaSeconds: nil,
+                status: "pending",
+                savedPath: url.path,
+                isPhotoBackup: false
+            )
+            upsertTransfer(record)
+
+            let offer = FileOfferPayload(
+                transferId: transferId,
+                fileName: url.lastPathComponent,
+                relativePath: relativePath,
+                mimeType: Self.mimeType(for: url),
+                sizeBytes: sizeBytes,
+                sha256: sha,
+                filePort: Int(DroidLinkPorts.filePort),
+                batchId: batchId
+            )
+            try? await router?.send(type: .fileOffer, payload: offer, toDeviceId: toDeviceId)
+        }
+    }
+
+    // MARK: - Accept / Decline Incoming File Offers
+
+    public func acceptIncomingOffer(transferId: String) {
+        guard let idx = pendingIncomingOffers.firstIndex(where: { $0.offer.transferId == transferId }) else { return }
+        let (deviceId, offer) = pendingIncomingOffers.remove(at: idx)
+        let dest = destinationURL(for: offer, isPhotoBackup: false)
+        expectedIncomingOffers[offer.transferId] = (deviceId, offer, dest, false)
+
+        upsertTransfer(
+            ActiveFileTransfer(
+                transferId: offer.transferId,
+                deviceId: deviceId,
+                fileName: offer.fileName,
+                direction: "incoming",
+                totalBytes: offer.sizeBytes,
+                bytesTransferred: 0,
+                speedMBps: 0,
+                etaSeconds: nil,
+                status: "transferring",
+                savedPath: dest.path,
+                isPhotoBackup: false
+            )
+        )
+
+        Task {
+            try? await router?.send(
+                type: .fileAccept,
+                payload: FileAcceptPayload(transferId: offer.transferId, resumeOffset: 0),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func rejectIncomingOffer(transferId: String, reason: String = "Declined on Mac") {
+        guard let idx = pendingIncomingOffers.firstIndex(where: { $0.offer.transferId == transferId }) else { return }
+        let (deviceId, offer) = pendingIncomingOffers.remove(at: idx)
+        Task {
+            try? await router?.send(
+                type: .fileReject,
+                payload: FileRejectPayload(transferId: offer.transferId, reason: reason),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    // MARK: - 1-Click Open Link / Text & Two-Way Folder Sync & Photo Backup Trigger
+
+    public func openLinkOnPhone(deviceId: String? = nil, url: String, title: String? = nil) {
+        let trimmed = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        Task {
+            try? await router?.send(
+                type: .openLink,
+                payload: OpenLinkPayload(url: trimmed, title: title, openInBackground: false),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func triggerPhotoBackupNow(deviceId: String? = nil) {
+        Task {
+            try? await router?.send(
+                type: .photoBackupRequest,
+                payload: PhotoBackupRequestPayload(sinceTimestamp: nil, maxItems: 100),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func startTwoWayFolderSync(deviceId: String) {
+        Task {
+            let entries = await scanLocalSyncFolder()
+            let manifest = FolderSyncManifestPayload(
+                syncRootId: "default_sync",
+                rootName: syncFolderURL.lastPathComponent,
+                files: entries
+            )
+            try? await router?.send(type: .folderSyncManifest, payload: manifest, toDeviceId: deviceId)
+        }
+    }
+
+    // MARK: - DroidLinkFeatureModule
+
+    public func handle(envelope: RawWireEnvelope) async {
+        let devId = envelope.deviceId
+
+        switch envelope.type {
+        case .fileOffer:
+            guard let offer = try? envelope.decodePayload(FileOfferPayload.self) else { return }
+            pendingIncomingOffers.append((deviceId: devId, offer: offer))
+            if autoAcceptTrustedDevices {
+                acceptIncomingOffer(transferId: offer.transferId)
+            }
+
+        case .fileAccept:
+            guard let accept = try? envelope.decodePayload(FileAcceptPayload.self) else { return }
+            if let fileURL = outgoingFileURLs[accept.transferId] {
+                markTransferStatus(accept.transferId, status: "transferring")
+                // Note: peer connects to our filePort or we stream over accepted TCP endpoint
+                NSLog("[DroidLink][File] Offer \(accept.transferId) accepted for \(fileURL.lastPathComponent) at offset \(accept.resumeOffset)")
+            }
+
+        case .fileReject:
+            guard let rej = try? envelope.decodePayload(FileRejectPayload.self) else { return }
+            markTransferStatus(rej.transferId, status: "rejected")
+            outgoingFileURLs.removeValue(forKey: rej.transferId)
+
+        case .fileProgress:
+            guard let prog = try? envelope.decodePayload(FileProgressPayload.self) else { return }
+            updateTransferProgress(transferId: prog.transferId, transferred: prog.bytesTransferred, total: prog.totalBytes, speedMBps: 0)
+
+        case .fileComplete:
+            guard let done = try? envelope.decodePayload(FileCompletePayload.self) else { return }
+            markTransferStatus(done.transferId, status: done.success ? "completed" : "failed")
+            outgoingFileURLs.removeValue(forKey: done.transferId)
+
+        case .photoBackupStatus:
+            guard let status = try? envelope.decodePayload(PhotoBackupStatusPayload.self) else { return }
+            photoBackupStatusByDevice[devId] = status
+
+        case .photoBackupOffer:
+            guard let offer = try? envelope.decodePayload(PhotoBackupOfferPayload.self) else { return }
+            let alreadyExists = backedUpSha256Set.contains(offer.sha256.lowercased())
+            if !alreadyExists {
+                let fileOffer = FileOfferPayload(
+                    transferId: offer.transferId,
+                    fileName: offer.fileName,
+                    relativePath: photoMonthSubpath(takenAtMs: offer.takenAt, fileName: offer.fileName),
+                    mimeType: offer.mimeType,
+                    sizeBytes: offer.sizeBytes,
+                    sha256: offer.sha256,
+                    filePort: Int(DroidLinkPorts.filePort),
+                    batchId: "photo_backup"
+                )
+                let dest = destinationURL(for: fileOffer, isPhotoBackup: true)
+                expectedIncomingOffers[offer.transferId] = (devId, fileOffer, dest, true)
+                upsertTransfer(
+                    ActiveFileTransfer(
+                        transferId: offer.transferId,
+                        deviceId: devId,
+                        fileName: offer.fileName,
+                        direction: "incoming",
+                        totalBytes: offer.sizeBytes,
+                        bytesTransferred: 0,
+                        speedMBps: 0,
+                        etaSeconds: nil,
+                        status: "transferring",
+                        savedPath: dest.path,
+                        isPhotoBackup: true
+                    )
+                )
+            }
+            try? await router?.send(
+                type: .photoBackupAck,
+                payload: PhotoBackupAckPayload(
+                    mediaId: offer.mediaId,
+                    transferId: offer.transferId,
+                    alreadyExists: alreadyExists,
+                    accepted: !alreadyExists
+                ),
+                toDeviceId: devId
+            )
+
+        case .folderSyncManifest:
+            guard let remoteManifest = try? envelope.decodePayload(FolderSyncManifestPayload.self) else { return }
+            await handleFolderSyncManifest(remoteManifest, fromDeviceId: devId)
+
+        case .folderSyncDiff:
+            guard let diff = try? envelope.decodePayload(FolderSyncDiffPayload.self) else { return }
+            for relPath in diff.requestedPaths {
+                let localFile = syncFolderURL.appendingPathComponent(relPath)
+                if FileManager.default.fileExists(atPath: localFile.path) {
+                    queueSingleFileOffer(url: localFile, relativePath: relPath, toDeviceId: devId, batchId: diff.syncRootId)
+                }
+            }
+
+        case .openLink:
+            guard let req = try? envelope.decodePayload(OpenLinkPayload.self) else { return }
+            if let url = URL(string: req.url), url.scheme == "http" || url.scheme == "https" {
+                NSWorkspace.shared.open(url)
+            } else {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(req.url, forType: .string)
+            }
+
+        default:
+            break
+        }
+    }
+
+    // MARK: - Binary File Receiver Socket (Header: "<transferId>\n" followed by raw bytes)
+
+    private func handleIncomingFileSocket(_ connection: NWConnection) {
+        connection.start(queue: ioQueue)
+        readHeaderLine(on: connection, accumulated: Data()) { [weak self] transferId, initialBody in
+            guard let self, let transferId else {
+                connection.cancel()
+                return
+            }
+            Task { @MainActor in
+                guard let meta = self.expectedIncomingOffers.removeValue(forKey: transferId) else {
+                    connection.cancel()
+                    return
+                }
+                self.receiveStreamToFile(
+                    connection: connection,
+                    meta: meta,
+                    initialBytes: initialBody
+                )
+            }
+        }
+    }
+
+    private func readHeaderLine(
+        on connection: NWConnection,
+        accumulated: Data,
+        completion: @escaping (String?, Data) -> Void
+    ) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 256) { data, _, isComplete, error in
+            guard let data, error == nil else {
+                completion(nil, Data())
+                return
+            }
+            var buf = accumulated
+            buf.append(data)
+            if let newlineIdx = buf.firstIndex(of: 0x0A) {
+                let headerData = buf[..<newlineIdx]
+                let rest = buf[buf.index(after: newlineIdx)...]
+                let id = String(data: headerData, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                completion(id, Data(rest))
+            } else if isComplete || buf.count > 256 {
+                completion(nil, Data())
+            } else {
+                self.readHeaderLine(on: connection, accumulated: buf, completion: completion)
+            }
+        }
+    }
+
+    private func receiveStreamToFile(
+        connection: NWConnection,
+        meta: (deviceId: String, offer: FileOfferPayload, destURL: URL, isPhotoBackup: Bool),
+        initialBytes: Data
+    ) {
+        ioQueue.async {
+            do {
+                try FileManager.default.createDirectory(
+                    at: meta.destURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                FileManager.default.createFile(atPath: meta.destURL.path, contents: nil)
+                let handle = try FileHandle(forWritingTo: meta.destURL)
+                var hasher = SHA256()
+                var totalReceived: Int64 = 0
+                let startedAt = Date()
+
+                if !initialBytes.isEmpty {
+                    handle.write(initialBytes)
+                    hasher.update(data: initialBytes)
+                    totalReceived += Int64(initialBytes.count)
+                }
+
+                func pump() {
+                    connection.receive(minimumIncompleteLength: 1, maximumLength: 131_072) { chunk, _, isComplete, error in
+                        if let chunk, !chunk.isEmpty {
+                            handle.write(chunk)
+                            hasher.update(data: chunk)
+                            totalReceived += Int64(chunk.count)
+                            let elapsed = max(0.05, Date().timeIntervalSince(startedAt))
+                            let speedMBps = (Double(totalReceived) / (1024.0 * 1024.0)) / elapsed
+                            Task { @MainActor in
+                                self.updateTransferProgress(
+                                    transferId: meta.offer.transferId,
+                                    transferred: totalReceived,
+                                    total: meta.offer.sizeBytes,
+                                    speedMBps: speedMBps
+                                )
+                            }
+                        }
+
+                        if isComplete || error != nil || totalReceived >= meta.offer.sizeBytes {
+                            try? handle.close()
+                            connection.cancel()
+                            let actualSha = hasher.finalize().map { String(format: "%02x", $0) }.joined()
+                            let valid = meta.offer.sha256.isEmpty || actualSha == meta.offer.sha256.lowercased()
+
+                            Task { @MainActor in
+                                self.markTransferStatus(meta.offer.transferId, status: valid ? "completed" : "failed")
+                                if valid && meta.isPhotoBackup {
+                                    self.backedUpSha256Set.insert(actualSha)
+                                    self.backedUpPhotoCount = self.backedUpSha256Set.count
+                                    self.persistPhotoBackupIndex()
+                                }
+                                try? await self.router?.send(
+                                    type: .fileComplete,
+                                    payload: FileCompletePayload(
+                                        transferId: meta.offer.transferId,
+                                        success: valid,
+                                        savedPath: valid ? meta.destURL.path : nil,
+                                        sha256: actualSha,
+                                        errorMessage: valid ? nil : "SHA-256 verification failed"
+                                    ),
+                                    toDeviceId: meta.deviceId
+                                )
+                            }
+                            return
+                        }
+                        pump()
+                    }
+                }
+                pump()
+            } catch {
+                connection.cancel()
+                Task { @MainActor in
+                    self.markTransferStatus(meta.offer.transferId, status: "failed")
+                }
+            }
+        }
+    }
+
+    // MARK: - Folder Sync & Photo Backup Helpers
+
+    private func handleFolderSyncManifest(_ remote: FolderSyncManifestPayload, fromDeviceId deviceId: String) async {
+        let localEntries = await scanLocalSyncFolder()
+        let localByPath = Dictionary(uniqueKeysWithValues: localEntries.map { ($0.relativePath, $0) })
+        let remoteByPath = Dictionary(uniqueKeysWithValues: remote.files.map { ($0.relativePath, $0) })
+
+        var requestedFromPhone: [String] = []
+        for rFile in remote.files where !rFile.deleted {
+            if let lFile = localByPath[rFile.relativePath] {
+                if lFile.sha256 != rFile.sha256 && rFile.modifiedMs > lFile.modifiedMs {
+                    requestedFromPhone.append(rFile.relativePath)
+                }
+            } else {
+                requestedFromPhone.append(rFile.relativePath)
+            }
+        }
+
+        if !requestedFromPhone.isEmpty {
+            try? await router?.send(
+                type: .folderSyncDiff,
+                payload: FolderSyncDiffPayload(
+                    syncRootId: remote.syncRootId,
+                    requestedPaths: requestedFromPhone,
+                    deletePaths: []
+                ),
+                toDeviceId: deviceId
+            )
+        }
+
+        // Push newer local files to phone
+        for lFile in localEntries where !lFile.deleted {
+            let rFile = remoteByPath[lFile.relativePath]
+            if rFile == nil || (rFile!.sha256 != lFile.sha256 && lFile.modifiedMs > rFile!.modifiedMs) {
+                let url = syncFolderURL.appendingPathComponent(lFile.relativePath)
+                queueSingleFileOffer(url: url, relativePath: lFile.relativePath, toDeviceId: deviceId, batchId: remote.syncRootId)
+            }
+        }
+    }
+
+    private func scanLocalSyncFolder() async -> [FolderSyncFileEntry] {
+        let root = syncFolderURL
+        return await Task.detached(priority: .utility) {
+            var entries: [FolderSyncFileEntry] = []
+            guard let enumerator = FileManager.default.enumerator(
+                at: root,
+                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else { return entries }
+
+            for case let fileURL as URL in enumerator {
+                guard let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
+                      vals.isRegularFile == true else { continue }
+                let rel = fileURL.path.replacingOccurrences(of: root.path + "/", with: "")
+                let sha = await Self.computeFileSha256(url: fileURL)
+                entries.append(
+                    FolderSyncFileEntry(
+                        relativePath: rel,
+                        sizeBytes: Int64(vals.fileSize ?? 0),
+                        modifiedMs: Int64((vals.contentModificationDate ?? Date()).timeIntervalSince1970 * 1000),
+                        sha256: sha,
+                        deleted: false
+                    )
+                )
+            }
+            return entries
+        }.value
+    }
+
+    private func destinationURL(for offer: FileOfferPayload, isPhotoBackup: Bool) -> URL {
+        let root = isPhotoBackup ? photoBackupDir : (offer.batchId == "default_sync" ? syncFolderURL : downloadsDir)
+        let rawRel = offer.relativePath?.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let sanitizedRel = (rawRel?.isEmpty == false ? rawRel! : offer.fileName)
+            .replacingOccurrences(of: "..", with: "_")
+        return root.appendingPathComponent(sanitizedRel)
+    }
+
+    private func photoMonthSubpath(takenAtMs: Int64, fileName: String) -> String {
+        let date = Date(timeIntervalSince1970: TimeInterval(takenAtMs) / 1000.0)
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM"
+        return "\(formatter.string(from: date))/\(fileName)"
+    }
+
+    private func loadPhotoBackupIndex() {
+        if let data = try? Data(contentsOf: photoIndexURL),
+           let list = try? JSONDecoder().decode([String].self, from: data) {
+            backedUpSha256Set = Set(list)
+            backedUpPhotoCount = backedUpSha256Set.count
+        }
+    }
+
+    private func persistPhotoBackupIndex() {
+        if let data = try? JSONEncoder().encode(Array(backedUpSha256Set)) {
+            try? data.write(to: photoIndexURL, options: [.atomic])
+        }
+    }
+
+    private func upsertTransfer(_ item: ActiveFileTransfer) {
+        if let idx = transfers.firstIndex(where: { $0.transferId == item.transferId }) {
+            transfers[idx] = item
+        } else {
+            transfers.insert(item, at: 0)
+        }
+    }
+
+    private func updateTransferProgress(transferId: String, transferred: Int64, total: Int64, speedMBps: Double) {
+        guard let idx = transfers.firstIndex(where: { $0.transferId == transferId }) else { return }
+        transfers[idx].bytesTransferred = transferred
+        transfers[idx].speedMBps = speedMBps
+        if speedMBps > 0.01 {
+            let remainingMB = Double(max(0, total - transferred)) / (1024.0 * 1024.0)
+            transfers[idx].etaSeconds = remainingMB / speedMBps
+        }
+    }
+
+    private func markTransferStatus(_ transferId: String, status: String) {
+        guard let idx = transfers.firstIndex(where: { $0.transferId == transferId }) else { return }
+        transfers[idx].status = status
+        if status == "completed" {
+            transfers[idx].bytesTransferred = transfers[idx].totalBytes
+            transfers[idx].etaSeconds = 0
+        }
+    }
+
+    private nonisolated static func computeFileSha256(url: URL) async -> String {
+        await Task.detached(priority: .utility) {
+            guard let handle = try? FileHandle(forReadingFrom: url) else { return "" }
+            defer { try? handle.close() }
+            var hasher = SHA256()
+            while true {
+                let chunk = handle.readData(ofLength: 262_144)
+                if chunk.isEmpty { break }
+                hasher.update(data: chunk)
+            }
+            return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        }.value
+    }
+
+    private static func mimeType(for url: URL) -> String {
+        switch url.pathExtension.lowercased() {
+        case "jpg", "jpeg": return "image/jpeg"
+        case "png": return "image/png"
+        case "mp4": return "video/mp4"
+        case "pdf": return "application/pdf"
+        case "zip": return "application/zip"
+        default: return "application/octet-stream"
+        }
+    }
+}
+
+public struct FileTransferAndBackupView: View {
+    @ObservedObject private var module: FileAndFolderSyncModule
+    private let deviceId: String
+    @State private var quickLink: String = ""
+
+    public init(module: FileAndFolderSyncModule, deviceId: String) {
+        self.module = module
+        self.deviceId = deviceId
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("AirDrop, Sync & Photo Backup", systemImage: "arrow.up.arrow.down.circle.fill")
+                    .font(.headline)
+                Spacer()
+                Toggle("Auto-Accept Trusted", isOn: $module.autoAcceptTrustedDevices)
+                    .controlSize(.small)
+            }
+
+            HStack(spacing: 8) {
+                TextField("Paste link or text to open on phone…", text: $quickLink)
+                    .textFieldStyle(.roundedBorder)
+                Button("Open on Phone") {
+                    module.openLinkOnPhone(deviceId: deviceId, url: quickLink)
+                    quickLink = ""
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(quickLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            HStack(spacing: 10) {
+                Button("Sync Folder Now") {
+                    module.startTwoWayFolderSync(deviceId: deviceId)
+                }
+                .buttonStyle(.bordered)
+
+                Button("Backup Photos Now (\(module.backedUpPhotoCount) saved)") {
+                    module.triggerPhotoBackupNow(deviceId: deviceId)
+                }
+                .buttonStyle(.bordered)
+            }
+
+            if !module.pendingIncomingOffers.isEmpty {
+                ForEach(module.pendingIncomingOffers, id: \.offer.transferId) { item in
+                    HStack {
+                        Text("Incoming: \(item.offer.fileName) (\(ByteCountFormatter.string(fromByteCount: item.offer.sizeBytes, countStyle: .file)))")
+                            .font(.subheadline)
+                        Spacer()
+                        Button("Decline") { module.rejectIncomingOffer(transferId: item.offer.transferId) }
+                        Button("Accept") { module.acceptIncomingOffer(transferId: item.offer.transferId) }
+                            .buttonStyle(.borderedProminent)
+                    }
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.1)))
+                }
+            }
+
+            List(module.transfers) { tx in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(tx.fileName).font(.subheadline.bold())
+                        if tx.isPhotoBackup {
+                            Text("Photo Backup").font(.caption2).padding(.horizontal, 6).background(Capsule().fill(Color.green.opacity(0.2)))
+                        }
+                        Spacer()
+                        Text(tx.status.capitalized).font(.caption).foregroundStyle(.secondary)
+                    }
+                    ProgressView(value: Double(tx.bytesTransferred), total: Double(max(1, tx.totalBytes)))
+                    HStack {
+                        Text(String(format: "%.1f MB/s", tx.speedMBps)).font(.caption2).foregroundStyle(.secondary)
+                        Spacer()
+                        if let eta = tx.etaSeconds, eta > 0 {
+                            Text(String(format: "ETA %.0fs", eta)).font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(12)
+    }
+}
+=== END FILE ===
+
+=== FILE: android/app/src/main/java/com/droidlink/app/transfer/FileAndFolderSyncModule.kt ===
+package com.droidlink.app.transfer
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContentUris
+import android.content.Context
+import android.content.Intent
+import android.database.ContentObserver
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.net.Uri
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import com.droidlink.app.protocol.DroidLinkFeatureModule
+import com.droidlink.app.protocol.DroidLinkPorts
+import com.droidlink.app.protocol.DroidLinkTransportRouter
+import com.droidlink.app.protocol.FileAcceptPayload
+import com.droidlink.app.protocol.FileCompletePayload
+import com.droidlink.app.protocol.FileOfferPayload
+import com.droidlink.app.protocol.FileProgressPayload
+import com.droidlink.app.protocol.FileRejectPayload
+import com.droidlink.app.protocol.FolderSyncDiffPayload
+import com.droidlink.app.protocol.FolderSyncFileEntry
+import com.droidlink.app.protocol.FolderSyncManifestPayload
+import com.droidlink.app.protocol.MessageTypes
+import com.droidlink.app.protocol.OpenLinkPayload
+import com.droidlink.app.protocol.PhotoBackupAckPayload
+import com.droidlink.app.protocol.PhotoBackupOfferPayload
+import com.droidlink.app.protocol.PhotoBackupRequestPayload
+import com.droidlink.app.protocol.PhotoBackupStatusPayload
+import com.droidlink.app.protocol.ProtocolCodec
+import com.droidlink.app.protocol.RawWireEnvelope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileInputStream
+import java.io.InputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+data class AndroidTransferProgress(
+    val transferId: String,
+    val fileName: String,
+    val direction: String,
+    val bytesTransferred: Long,
+    val totalBytes: Long,
+    val speedMBps: Double,
+    val etaSeconds: Double?,
+    val status: String
+)
+
+/**
+ * Android AirDrop-grade File Transfer, Auto Photo Backup (MediaStore watcher on Wi-Fi),
+ * Two-Way Folder Sync, and 1-Click Open Link/Text handler.
+ */
+class FileAndFolderSyncModule(
+    context: Context,
+    private val router: DroidLinkTransportRouter,
+    private val macHostProvider: () -> String?
+) : DroidLinkFeatureModule {
+
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    override val handledTypes: Set<String> = setOf(
+        MessageTypes.FILE_OFFER,
+        MessageTypes.FILE_ACCEPT,
+        MessageTypes.FILE_REJECT,
+        MessageTypes.FILE_COMPLETE,
+        MessageTypes.FOLDER_SYNC_MANIFEST,
+        MessageTypes.FOLDER_SYNC_DIFF,
+        MessageTypes.PHOTO_BACKUP_REQUEST,
+        MessageTypes.PHOTO_BACKUP_ACK,
+        MessageTypes.OPEN_LINK
+    )
+
+    private val _transfers = MutableStateFlow<List<AndroidTransferProgress>>(emptyList())
+    val transfers: StateFlow<List<AndroidTransferProgress>> = _transfers.asStateFlow()
+
+    @Volatile
+    var autoPhotoBackupEnabled: Boolean = true
+
+    @Volatile
+    var photoBackupWifiOnly: Boolean = true
+
+    @Volatile
+    var autoAcceptTrustedMac: Boolean = true
+
+    private val syncFolder = File(
+        appContext.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),
+        "DroidLinkSync"
+    ).apply { mkdirs() }
+
+    private val pendingOutgoingFiles = ConcurrentHashMap<String, Pair<() -> InputStream?, Long>>()
+    private val pendingPhotoMediaIds = ConcurrentHashMap<String, String>()
+    private val backedUpMediaIds: MutableSet<String> =
+        prefs.getStringSet(KEY_BACKED_UP_IDS, emptySet())?.toMutableSet() ?: mutableSetOf()
+
+    private var mediaObserver: ContentObserver? = null
+
+    fun startAutoPhotoBackupObserver() {
+        if (mediaObserver != null) return
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                super.onChange(selfChange)
+                if (autoPhotoBackupEnabled) {
+                    scope.launch { scanAndBackupNewPhotos(maxItems = 20) }
+                }
+            }
+        }
+        runCatching {
+            appContext.contentResolver.registerContentObserver(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer
+            )
+            mediaObserver = observer
+        }
+    }
+
+    fun stopAutoPhotoBackupObserver() {
+        mediaObserver?.let { runCatching { appContext.contentResolver.unregisterContentObserver(it) } }
+        mediaObserver = null
+    }
+
+    // MARK: - Outgoing Send File / Open Link / Folder Sync
+
+    fun sendUriToMac(uri: Uri, fileName: String, mimeType: String, sizeBytes: Long, relativePath: String? = null) {
+        scope.launch {
+            val transferId = UUID.randomUUID().toString()
+            val sha = computeStreamSha256 { appContext.contentResolver.openInputStream(uri) }
+            pendingOutgoingFiles[transferId] = ({ appContext.contentResolver.openInputStream(uri) } to sizeBytes)
+
+            upsertProgress(
+                AndroidTransferProgress(
+                    transferId = transferId,
+                    fileName = fileName,
+                    direction = "outgoing",
+                    bytesTransferred = 0,
+                    totalBytes = sizeBytes,
+                    speedMBps = 0.0,
+                    etaSeconds = null,
+                    status = "pending"
+                )
+            )
+
+            router.send(
+                type = MessageTypes.FILE_OFFER,
+                payload = FileOfferPayload(
+                    transferId = transferId,
+                    fileName = fileName,
+                    relativePath = relativePath,
+                    mimeType = mimeType,
+                    sizeBytes = sizeBytes,
+                    sha256 = sha,
+                    filePort = DroidLinkPorts.FILE_PORT,
+                    batchId = null
+                ),
+                serializer = FileOfferPayload.serializer()
+            )
+        }
+    }
+
+    fun openLinkOnMac(urlOrText: String, title: String? = null) {
+        scope.launch {
+            router.send(
+                type = MessageTypes.OPEN_LINK,
+                payload = OpenLinkPayload(url = urlOrText, title = title, openInBackground = false),
+                serializer = OpenLinkPayload.serializer()
+            )
+        }
+    }
+
+    // MARK: - DroidLinkFeatureModule
+
+    override suspend fun handle(envelope: RawWireEnvelope) {
+        when (envelope.type) {
+            MessageTypes.FILE_ACCEPT -> {
+                val accept = ProtocolCodec.decodePayload(envelope, FileAcceptPayload.serializer())
+                streamFileToMac(accept.transferId)
+            }
+
+            MessageTypes.FILE_REJECT -> {
+                val rej = ProtocolCodec.decodePayload(envelope, FileRejectPayload.serializer())
+                pendingOutgoingFiles.remove(rej.transferId)
+                updateStatus(rej.transferId, "rejected")
+            }
+
+            MessageTypes.FILE_COMPLETE -> {
+                val done = ProtocolCodec.decodePayload(envelope, FileCompletePayload.serializer())
+                updateStatus(done.transferId, if (done.success) "completed" else "failed")
+                pendingOutgoingFiles.remove(done.transferId)
+                if (done.success) {
+                    pendingPhotoMediaIds.remove(done.transferId)?.let { mediaId ->
+                        markPhotoBackedUp(mediaId)
+                    }
+                }
+            }
+
+            MessageTypes.FILE_OFFER -> {
+                val offer = ProtocolCodec.decodePayload(envelope, FileOfferPayload.serializer())
+                if (autoAcceptTrustedMac) {
+                    router.send(
+                        type = MessageTypes.FILE_ACCEPT,
+                        payload = FileAcceptPayload(transferId = offer.transferId, resumeOffset = 0),
+                        serializer = FileAcceptPayload.serializer(),
+                        targetDeviceId = envelope.deviceId
+                    )
+                }
+            }
+
+            MessageTypes.PHOTO_BACKUP_REQUEST -> {
+                val req = ProtocolCodec.decodePayload(envelope, PhotoBackupRequestPayload.serializer())
+                scanAndBackupNewPhotos(sinceTimestamp = req.sinceTimestamp, maxItems = req.maxItems)
+            }
+
+            MessageTypes.PHOTO_BACKUP_ACK -> {
+                val ack = ProtocolCodec.decodePayload(envelope, PhotoBackupAckPayload.serializer())
+                if (ack.alreadyExists) {
+                    markPhotoBackedUp(ack.mediaId)
+                    pendingOutgoingFiles.remove(ack.transferId)
+                    pendingPhotoMediaIds.remove(ack.transferId)
+                } else if (ack.accepted) {
+                    streamFileToMac(ack.transferId)
+                }
+            }
+
+            MessageTypes.FOLDER_SYNC_MANIFEST -> {
+                val remote = ProtocolCodec.decodePayload(envelope, FolderSyncManifestPayload.serializer())
+                handleRemoteSyncManifest(remote, requesterDeviceId = envelope.deviceId)
+            }
+
+            MessageTypes.FOLDER_SYNC_DIFF -> {
+                val diff = ProtocolCodec.decodePayload(envelope, FolderSyncDiffPayload.serializer())
+                for (relPath in diff.requestedPaths) {
+                    val file = File(syncFolder, relPath)
+                    if (file.exists() && file.isFile) {
+                        queueLocalFileOffer(file, relPath, batchId = diff.syncRootId, targetDeviceId = envelope.deviceId)
+                    }
+                }
+            }
+
+            MessageTypes.OPEN_LINK -> {
+                val req = ProtocolCodec.decodePayload(envelope, OpenLinkPayload.serializer())
+                openLinkOrCopyLocally(req.url)
+            }
+        }
+    }
+
+    // MARK: - Auto Photo Backup (MediaStore -> Mac Wi-Fi Backup)
+
+    suspend fun scanAndBackupNewPhotos(sinceTimestamp: Long? = null, maxItems: Int = 50) {
+        if (!autoPhotoBackupEnabled) return
+        if (photoBackupWifiOnly && !isOnWifi()) return
+
+        val projection = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.MIME_TYPE,
+            MediaStore.Images.Media.SIZE,
+            MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME
+        )
+
+        val selection = if (sinceTimestamp != null) "${MediaStore.Images.Media.DATE_TAKEN} > ?" else null
+        val args = if (sinceTimestamp != null) arrayOf(sinceTimestamp.toString()) else null
+        var offeredCount = 0
+
+        appContext.contentResolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            projection,
+            selection,
+            args,
+            "${MediaStore.Images.Media.DATE_ADDED} DESC"
+        )?.use { cursor ->
+            val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+            val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+            val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
+            val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+            val takenCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
+            val bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+
+            while (cursor.moveToNext() && offeredCount < maxItems) {
+                val id = cursor.getLong(idCol)
+                val mediaId = id.toString()
+                if (mediaId in backedUpMediaIds) continue
+
+                val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                val name = cursor.getString(nameCol) ?: "IMG_$id.jpg"
+                val mime = cursor.getString(mimeCol) ?: "image/jpeg"
+                val size = cursor.getLong(sizeCol)
+                val takenAt = cursor.getLong(takenCol).takeIf { it > 0 } ?: System.currentTimeMillis()
+                val bucket = cursor.getString(bucketCol) ?: "Camera"
+                val sha = computeStreamSha256 { appContext.contentResolver.openInputStream(uri) }
+                if (sha.isBlank()) continue
+
+                val transferId = UUID.randomUUID().toString()
+                pendingOutgoingFiles[transferId] = ({ appContext.contentResolver.openInputStream(uri) } to size)
+                pendingPhotoMediaIds[transferId] = mediaId
+
+                router.send(
+                    type = MessageTypes.PHOTO_BACKUP_OFFER,
+                    payload = PhotoBackupOfferPayload(
+                        mediaId = mediaId,
+                        transferId = transferId,
+                        fileName = name,
+                        mimeType = mime,
+                        sizeBytes = size,
+                        takenAt = takenAt,
+                        sha256 = sha,
+                        bucketName = bucket
+                    ),
+                    serializer = PhotoBackupOfferPayload.serializer()
+                )
+                offeredCount++
+            }
+        }
+
+        router.send(
+            type = MessageTypes.PHOTO_BACKUP_STATUS,
+            payload = PhotoBackupStatusPayload(
+                enabled = autoPhotoBackupEnabled,
+                pendingCount = offeredCount,
+                backedUpCount = backedUpMediaIds.size,
+                lastBackupTimestamp = System.currentTimeMillis(),
+                wifiOnly = photoBackupWifiOnly
+            ),
+            serializer = PhotoBackupStatusPayload.serializer()
+        )
+    }
+
+    // MARK: - Two-Way Folder Sync
+
+    private suspend fun handleRemoteSyncManifest(remote: FolderSyncManifestPayload, requesterDeviceId: String) {
+        val localEntries = scanSyncFolder()
+        val localByPath = localEntries.associateBy { it.relativePath }
+        val remoteByPath = remote.files.associateBy { it.relativePath }
+
+        val requestedFromMac = remote.files.filter { rf ->
+            !rf.deleted && (localByPath[rf.relativePath] == null ||
+                (localByPath[rf.relativePath]!!.sha256 != rf.sha256 && rf.modifiedMs > localByPath[rf.relativePath]!!.modifiedMs))
+        }.map { it.relativePath }
+
+        if (requestedFromMac.isNotEmpty()) {
+            router.send(
+                type = MessageTypes.FOLDER_SYNC_DIFF,
+                payload = FolderSyncDiffPayload(
+                    syncRootId = remote.syncRootId,
+                    requestedPaths = requestedFromMac,
+                    deletePaths = emptyList()
+                ),
+                serializer = FolderSyncDiffPayload.serializer(),
+                targetDeviceId = requesterDeviceId
+            )
+        }
+
+        // Offer newer local Android sync files back to Mac
+        for (lf in localEntries) {
+            val rf = remoteByPath[lf.relativePath]
+            if (rf == null || (rf.sha256 != lf.sha256 && lf.modifiedMs > rf.modifiedMs)) {
+                val file = File(syncFolder, lf.relativePath)
+                if (file.exists()) {
+                    queueLocalFileOffer(file, lf.relativePath, batchId = remote.syncRootId, targetDeviceId = requesterDeviceId)
+                }
+            }
+        }
+    }
+
+    private fun scanSyncFolder(): List<FolderSyncFileEntry> {
+        val entries = mutableListOf<FolderSyncFileEntry>()
+        syncFolder.walkTopDown().filter { it.isFile }.forEach { file ->
+            val rel = file.relativeTo(syncFolder).path.replace(File.separatorChar, '/')
+            val sha = computeStreamSha256 { FileInputStream(file) }
+            entries.add(
+                FolderSyncFileEntry(
+                    relativePath = rel,
+                    sizeBytes = file.length(),
+                    modifiedMs = file.lastModified(),
+                    sha256 = sha,
+                    deleted = false
+                )
+            )
+        }
+        return entries
+    }
+
+    private suspend fun queueLocalFileOffer(file: File, relativePath: String, batchId: String?, targetDeviceId: String) {
+        val transferId = UUID.randomUUID().toString()
+        val sha = computeStreamSha256 { FileInputStream(file) }
+        pendingOutgoingFiles[transferId] = ({ FileInputStream(file) } to file.length())
+        router.send(
+            type = MessageTypes.FILE_OFFER,
+            payload = FileOfferPayload(
+                transferId = transferId,
+                fileName = file.name,
+                relativePath = relativePath,
+                mimeType = "application/octet-stream",
+                sizeBytes = file.length(),
+                sha256 = sha,
+                filePort = DroidLinkPorts.FILE_PORT,
+                batchId = batchId
+            ),
+            serializer = FileOfferPayload.serializer(),
+            targetDeviceId = targetDeviceId
+        )
+    }
+
+    // MARK: - Binary TCP Stream Sender to Mac filePort
+
+    private fun streamFileToMac(transferId: String) {
+        val entry = pendingOutgoingFiles[transferId] ?: return
+        val host = macHostProvider() ?: return
+        val port = if (host == "127.0.0.1") DroidLinkPorts.USB_FILE_PORT else DroidLinkPorts.FILE_PORT
+
+        scope.launch {
+            val (streamFactory, totalBytes) = entry
+            val input = streamFactory() ?: return@launch
+            runCatching {
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress(host, port), 4_000)
+                    val out = socket.getOutputStream()
+                    out.write("$transferId\n".toByteArray(Charsets.UTF_8))
+
+                    val buffer = ByteArray(131_072)
+                    var sent = 0L
+                    val startedAt = System.currentTimeMillis()
+                    var lastProgressEmit = 0L
+
+                    input.use { stream ->
+                        while (true) {
+                            val read = stream.read(buffer)
+                            if (read <= 0) break
+                            out.write(buffer, 0, read)
+                            sent += read
+
+                            val now = System.currentTimeMillis()
+                            if (now - lastProgressEmit >= 250 || sent >= totalBytes) {
+                                lastProgressEmit = now
+                                val elapsedSec = ((now - startedAt).coerceAtLeast(50)) / 1000.0
+                                val speedMBps = (sent / (1024.0 * 1024.0)) / elapsedSec
+                                val eta = if (speedMBps > 0.01) ((totalBytes - sent).coerceAtLeast(0) / (1024.0 * 1024.0)) / speedMBps else null
+                                updateProgress(transferId, sent, totalBytes, speedMBps, eta)
+                                router.send(
+                                    type = MessageTypes.FILE_PROGRESS,
+                                    payload = FileProgressPayload(transferId, sent, totalBytes),
+                                    serializer = FileProgressPayload.serializer()
+                                )
+                            }
+                        }
+                    }
+                    out.flush()
+                }
+            }.onFailure {
+                updateStatus(transferId, "failed")
+            }
+        }
+    }
+
+    // MARK: - Helpers
+
+    private fun openLinkOrCopyLocally(urlOrText: String) {
+        if (urlOrText.startsWith("http://") || urlOrText.startsWith("https://")) {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlOrText)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { appContext.startActivity(intent) }
+        } else {
+            val cm = appContext.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("DroidLink Link", urlOrText))
+        }
+    }
+
+    private fun isOnWifi(): Boolean {
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    @Synchronized
+    private fun markPhotoBackedUp(mediaId: String) {
+        if (backedUpMediaIds.add(mediaId)) {
+            prefs.edit().putStringSet(KEY_BACKED_UP_IDS, backedUpMediaIds.toSet()).apply()
+        }
+    }
+
+    private fun computeStreamSha256(openStream: () -> InputStream?): String = runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val buf = ByteArray(131_072)
+        openStream()?.use { stream ->
+            while (true) {
+                val n = stream.read(buf)
+                if (n <= 0) break
+                digest.update(buf, 0, n)
+            }
+        } ?: return ""
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }.getOrDefault("")
+
+    private fun upsertProgress(item: AndroidTransferProgress) {
+        val current = _transfers.value.filterNot { it.transferId == item.transferId }
+        _transfers.value = listOf(item) + current
+    }
+
+    private fun updateProgress(transferId: String, sent: Long, total: Long, speedMBps: Double, eta: Double?) {
+        _transfers.value = _transfers.value.map {
+            if (it.transferId == transferId) {
+                it.copy(bytesTransferred = sent, totalBytes = total, speedMBps = speedMBps, etaSeconds = eta, status = "transferring")
+            } else it
+        }
+    }
+
+    private fun updateStatus(transferId: String, status: String) {
+        _transfers.value = _transfers.value.map {
+            if (it.transferId == transferId) it.copy(status = status) else it
+        }
+    }
+
+    companion object {
+        private const val PREFS_NAME = "droidlink_photo_backup_v2"
+        private const val KEY_BACKED_UP_IDS = "backed_up_media_ids"
+    }
+}
+=== END FILE ===
+
+=== FILE: macos/Sources/DroidLink/System/SystemSyncModule.swift ===
+import Foundation
+import SwiftUI
+import IOKit.ps
+
+/// Tracks live Android battery (%, charging, temp, power save) for the macOS menu bar
+/// AND synchronizes Do Not Disturb (DND) bidirectionally between Mac and Android.
+@MainActor
+public final class SystemSyncModule: ObservableObject, DroidLinkFeatureModule {
+    @Published public private(set) var phoneBatteryByDevice: [String: BatteryStatusPayload] = [:]
+    @Published public private(set) var phoneDndByDevice: [String: DndStatePayload] = [:]
+    @Published public private(set) var macBattery: BatteryStatusPayload?
+    @Published public var macDndEnabled: Bool = false
+
+    public let handledTypes: Set<MessageType> = [
+        .batteryStatus,
+        .dndState,
+        .dndSet
+    ]
+
+    private weak var router: DroidLinkTransportRouter?
+    private var batteryPollTask: Task<Void, Never>?
+
+    public init(router: DroidLinkTransportRouter? = nil) {
+        self.router = router
+        self.macBattery = Self.readMacBatteryStatus()
+    }
+
+    public func attach(router: DroidLinkTransportRouter) {
+        self.router = router
+    }
+
+    public func startMonitoring() {
+        guard batteryPollTask == nil else { return }
+        batteryPollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { break }
+                let status = Self.readMacBatteryStatus()
+                self.macBattery = status
+                if let status {
+                    try? await self.router?.send(type: .batteryStatus, payload: status, toDeviceId: nil)
+                }
+                try? await Task.sleep(nanoseconds: 60_000_000_000)
+            }
+        }
+    }
+
+    public func stopMonitoring() {
+        batteryPollTask?.cancel()
+        batteryPollTask = nil
+    }
+
+    /// Formats menu bar label for the active Android device (e.g. "84% ⚡ 31°C").
+    public func menuBarBatterySummary(for deviceId: String?) -> String {
+        guard let id = deviceId ?? phoneBatteryByDevice.keys.first,
+              let bat = phoneBatteryByDevice[id] else {
+            return "--%"
+        }
+        let bolt = bat.isCharging ? " ⚡" : ""
+        if let temp = bat.temperatureC {
+            return "\(bat.levelPercent)%\(bolt) \(Int(temp.rounded()))°C"
+        }
+        return "\(bat.levelPercent)%\(bolt)"
+    }
+
+    public func menuBarBatterySymbol(for deviceId: String?) -> String {
+        guard let id = deviceId ?? phoneBatteryByDevice.keys.first,
+              let bat = phoneBatteryByDevice[id] else {
+            return "battery.0"
+        }
+        if bat.isCharging { return "battery.100.bolt" }
+        switch bat.levelPercent {
+        case 85...100: return "battery.100"
+        case 60..<85: return "battery.75"
+        case 35..<60: return "battery.50"
+        case 15..<35: return "battery.25"
+        default: return "battery.0"
+        }
+    }
+
+    // MARK: - Bidirectional DND Control
+
+    public func setPhoneDnd(deviceId: String? = nil, enabled: Bool, mode: String = "priority", durationMinutes: Int? = nil) {
+        macDndEnabled = enabled
+        Task {
+            try? await router?.send(
+                type: .dndSet,
+                payload: DndSetPayload(
+                    enabled: enabled,
+                    mode: enabled ? mode : "off",
+                    durationMinutes: durationMinutes
+                ),
+                toDeviceId: deviceId
+            )
+            try? await router?.send(
+                type: .dndState,
+                payload: DndStatePayload(
+                    enabled: enabled,
+                    mode: enabled ? mode : "off",
+                    untilTimestamp: durationMinutes.map { Int64(Date().timeIntervalSince1970 * 1000) + Int64($0 * 60_000) }
+                ),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func handle(envelope: RawWireEnvelope) async {
+        let devId = envelope.deviceId
+        switch envelope.type {
+        case .batteryStatus:
+            guard let bat = try? envelope.decodePayload(BatteryStatusPayload.self) else { return }
+            phoneBatteryByDevice[devId] = bat
+
+        case .dndState:
+            guard let dnd = try? envelope.decodePayload(DndStatePayload.self) else { return }
+            phoneDndByDevice[devId] = dnd
+
+        case .dndSet:
+            guard let req = try? envelope.decodePayload(DndSetPayload.self) else { return }
+            macDndEnabled = req.enabled
+            applyMacFocusShortcutIfConfigured(enabled: req.enabled)
+            try? await router?.send(
+                type: .dndState,
+                payload: DndStatePayload(enabled: macDndEnabled, mode: req.mode, untilTimestamp: nil),
+                toDeviceId: devId
+            )
+
+        default:
+            break
+        }
+    }
+
+    /// Triggers optional macOS Shortcuts ("DroidLink Focus On" / "DroidLink Focus Off") if present.
+    private func applyMacFocusShortcutIfConfigured(enabled: Bool) {
+        let shortcutName = enabled ? "DroidLink Focus On" : "DroidLink Focus Off"
+        Task.detached(priority: .utility) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+            proc.arguments = ["run", shortcutName]
+            proc.standardOutput = Pipe()
+            proc.standardError = Pipe()
+            try? proc.run()
+        }
+    }
+
+    private static func readMacBatteryStatus() -> BatteryStatusPayload? {
+        guard let snapshot = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
+              let list = IOPSCopyPowerSourcesList(snapshot)?.takeRetainedValue() as? [CFTypeRef] else {
+            return nil
+        }
+
+        for ps in list {
+            guard let desc = IOPSGetPowerSourceDescription(snapshot, ps)?.takeUnretainedValue() as? [String: Any],
+                  let current = desc[kIOPSCurrentCapacityKey as String] as? Int,
+                  let maxCap = desc[kIOPSMaxCapacityKey as String] as? Int,
+                  maxCap > 0 else { continue }
+
+            let percent = Int((Double(current) / Double(maxCap) * 100.0).rounded())
+            let isCharging = (desc[kIOPSIsChargingKey as String] as? Bool) ?? false
+            let timeToEmpty = desc[kIOPSTimeToEmptyKey as String] as? Int
+            let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+
+            return BatteryStatusPayload(
+                levelPercent: max(0, min(100, percent)),
+                isCharging: isCharging,
+                isPowerSave: lowPower,
+                temperatureC: nil,
+                estimatedMinutesRemaining: (timeToEmpty != nil && timeToEmpty! > 0) ? timeToEmpty : nil
+            )
+        }
+        return nil
+    }
+}
+
+public struct SystemStatusMenuView: View {
+    @ObservedObject private var module: SystemSyncModule
+    private let deviceId: String
+
+    public init(module: SystemSyncModule, deviceId: String) {
+        self.module = module
+        self.deviceId = deviceId
+    }
+
+    public var body: some View {
+        let phoneBat = module.phoneBatteryByDevice[deviceId]
+        let phoneDnd = module.phoneDndByDevice[deviceId]
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: module.menuBarBatterySymbol(for: deviceId))
+                    .font(.title2)
+                    .foregroundStyle(phoneBat?.isCharging == true ? .green : .primary)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Phone Battery: \(module.menuBarBatterySummary(for: deviceId))")
+                        .font(.subheadline.bold())
+                    if phoneBat?.isPowerSave == true {
+                        Text("Battery Saver Active").font(.caption2).foregroundStyle(.orange)
+                    }
+                }
+                Spacer()
+            }
+
+            Toggle(
+                "Sync Do Not Disturb (Phone: \(phoneDnd?.enabled == true ? "On" : "Off"))",
+                isOn: Binding(
+                    get: { phoneDnd?.enabled ?? module.macDndEnabled },
+                    set: { enabled in module.setPhoneDnd(deviceId: deviceId, enabled: enabled) }
+                )
+            )
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
+    }
+}
+=== END FILE ===
+
+=== FILE: android/app/src/main/java/com/droidlink/app/system/SystemSyncModule.kt ===
+package com.droidlink.app.system
+
+import android.app.NotificationManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.PowerManager
+import androidx.core.content.ContextCompat
+import com.droidlink.app.protocol.BatteryStatusPayload
+import com.droidlink.app.protocol.DndSetPayload
+import com.droidlink.app.protocol.DndStatePayload
+import com.droidlink.app.protocol.DroidLinkFeatureModule
+import com.droidlink.app.protocol.DroidLinkTransportRouter
+import com.droidlink.app.protocol.MessageTypes
+import com.droidlink.app.protocol.ProtocolCodec
+import com.droidlink.app.protocol.RawWireEnvelope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+
+/**
+ * Monitors Android Battery (%, charging, temperature °C, power-save mode) and
+ * synchronizes Do Not Disturb (NotificationManager interruption filter) bidirectionally with Mac.
+ */
+class SystemSyncModule(
+    context: Context,
+    private val router: DroidLinkTransportRouter
+) : DroidLinkFeatureModule {
+
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val notificationManager = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+    private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as PowerManager
+
+    override val handledTypes: Set<String> = setOf(
+        MessageTypes.BATTERY_STATUS,
+        MessageTypes.DND_STATE,
+        MessageTypes.DND_SET
+    )
+
+    private val _macBattery = MutableStateFlow<BatteryStatusPayload?>(null)
+    val macBattery: StateFlow<BatteryStatusPayload?> = _macBattery.asStateFlow()
+
+    private val _phoneDnd = MutableStateFlow(readCurrentDndState())
+    val phoneDnd: StateFlow<DndStatePayload> = _phoneDnd.asStateFlow()
+
+    private var systemReceiver: BroadcastReceiver? = null
+    private var lastBatterySignature: String? = null
+
+    fun startMonitoring() {
+        if (systemReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_BATTERY_CHANGED, PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                        pushBatteryStatus(intent)
+                    }
+                    NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED -> {
+                        pushDndState()
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+        }
+        val sticky = ContextCompat.registerReceiver(appContext, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        systemReceiver = receiver
+        pushBatteryStatus(sticky)
+        pushDndState()
+    }
+
+    fun stopMonitoring() {
+        systemReceiver?.let { runCatching { appContext.unregisterReceiver(it) } }
+        systemReceiver = null
+    }
+
+    fun setMacDnd(enabled: Boolean, mode: String = "priority") {
+        scope.launch {
+            router.send(
+                type = MessageTypes.DND_SET,
+                payload = DndSetPayload(enabled = enabled, mode = if (enabled) mode else "off", durationMinutes = null),
+                serializer = DndSetPayload.serializer()
+            )
+        }
+    }
+
+    override suspend fun handle(envelope: RawWireEnvelope) {
+        when (envelope.type) {
+            MessageTypes.BATTERY_STATUS -> {
+                val bat = ProtocolCodec.decodePayload(envelope, BatteryStatusPayload.serializer())
+                _macBattery.value = bat
+            }
+
+            MessageTypes.DND_SET -> {
+                val req = ProtocolCodec.decodePayload(envelope, DndSetPayload.serializer())
+                applyAndroidDnd(req)
+                pushDndState(targetDeviceId = envelope.deviceId)
+            }
+
+            MessageTypes.DND_STATE -> {
+                val macDnd = ProtocolCodec.decodePayload(envelope, DndStatePayload.serializer())
+                if (notificationManager.isNotificationPolicyAccessGranted) {
+                    applyAndroidDnd(DndSetPayload(enabled = macDnd.enabled, mode = macDnd.mode))
+                }
+            }
+        }
+    }
+
+    private fun pushBatteryStatus(batteryIntent: Intent?) {
+        val intent = batteryIntent ?: appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        if (level < 0 || scale <= 0) return
+
+        val percent = ((level * 100f) / scale).toInt().coerceIn(0, 100)
+        val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+        val tempTenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
+        val tempC = if (tempTenths != Int.MIN_VALUE) tempTenths / 10.0 else null
+        val isPowerSave = powerManager.isPowerSaveMode
+
+        val sig = "$percent|$isCharging|$isPowerSave|${tempC?.toInt()}"
+        if (sig == lastBatterySignature) return
+        lastBatterySignature = sig
+
+        val payload = BatteryStatusPayload(
+            levelPercent = percent,
+            isCharging = isCharging,
+            isPowerSave = isPowerSave,
+            temperatureC = tempC,
+            estimatedMinutesRemaining = null
+        )
+
+        scope.launch {
+            router.send(
+                type = MessageTypes.BATTERY_STATUS,
+                payload = payload,
+                serializer = BatteryStatusPayload.serializer()
+            )
+        }
+    }
+
+    private fun pushDndState(targetDeviceId: String? = null) {
+        val state = readCurrentDndState()
+        _phoneDnd.value = state
+        scope.launch {
+            router.send(
+                type = MessageTypes.DND_STATE,
+                payload = state,
+                serializer = DndStatePayload.serializer(),
+                targetDeviceId = targetDeviceId
+            )
+        }
+    }
+
+    private fun readCurrentDndState(): DndStatePayload {
+        val filter = notificationManager.currentInterruptionFilter
+        val (enabled, mode) = when (filter) {
+            NotificationManager.INTERRUPTION_FILTER_PRIORITY -> true to "priority"
+            NotificationManager.INTERRUPTION_FILTER_ALARMS -> true to "alarms_only"
+            NotificationManager.INTERRUPTION_FILTER_NONE -> true to "total_silence"
+            else -> false to "off"
+        }
+        return DndStatePayload(enabled = enabled, mode = mode, untilTimestamp = null)
+    }
+
+    private fun applyAndroidDnd(req: DndSetPayload) {
+        if (!notificationManager.isNotificationPolicyAccessGranted) return
+        val targetFilter = if (!req.enabled || req.mode == "off") {
+            NotificationManager.INTERRUPTION_FILTER_ALL
+        } else {
+            when (req.mode) {
+                "alarms_only" -> NotificationManager.INTERRUPTION_FILTER_ALARMS
+                "total_silence" -> NotificationManager.INTERRUPTION_FILTER_NONE
+                else -> NotificationManager.INTERRUPTION_FILTER_PRIORITY
+            }
+        }
+        runCatching { notificationManager.setInterruptionFilter(targetFilter) }
+    }
+}
+=== END FILE ===
+
+=== FILE: macos/Sources/DroidLink/System/VirtualAvBridge.swift ===
+import Foundation
+import AppKit
+import SwiftUI
+import Network
+import VideoToolbox
+import CoreMedia
+import CoreVideo
+import CoreImage
+import AVFoundation
+
+/// Low-latency LAN Webcam & Mic receiver for macOS.
+/// - Signals Android via `av_stream_start` / `av_stream_offer` / `av_stream_stop` / `av_stream_config`.
+/// - Receives framed packets `[kind:1][ptsUs:8][length:4][payload]` over TCP port 47924.
+/// - Hardware-decodes H.264 Annex-B NALUs via Apple Silicon `VTDecompressionSession` -> `CVPixelBuffer`
+///   (exposed via `onDecodedVideoFrame` callback for CoreMediaIO Camera Extension virtual webcam + live SwiftUI preview).
+/// - Routes 48kHz 16-bit PCM audio into `AVAudioEngine` (ready for BlackHole 2ch virtual microphone routing).
+@MainActor
+public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
+    @Published public private(set) var isStreaming: Bool = false
+    @Published public private(set) var activeSessionId: String?
+    @Published public private(set) var previewImage: NSImage?
+    @Published public private(set) var receivedFps: Int = 0
+    @Published public var cameraFacing: String = "back"
+    @Published public var torchEnabled: Bool = false
+    @Published public var micMuted: Bool = false
+
+    public let handledTypes: Set<MessageType> = [
+        .avStreamStop,
+        .avStreamAnswer,
+        .avStreamIce
+    ]
+
+    /// Hook for CoreMediaIO DAL / Camera Extension virtual webcam frame publisher.
+    public var onDecodedVideoFrame: ((CVPixelBuffer, CMTime) -> Void)?
+
+    public static let mediaStreamPort: UInt16 = 47924
+
+    private weak var router: DroidLinkTransportRouter?
+    private var mediaListener: NWListener?
+    private var activeMediaConnection: NWConnection?
+    private let mediaQueue = DispatchQueue(label: "com.droidlink.macos.avbridge", qos: .userInteractive)
+    private let decoder = H264HardwareDecoder()
+    private let audioRouter = PcmVirtualAudioPlayer()
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private var frameCounter = 0
+    private var lastFpsTick = Date()
+
+    public init(router: DroidLinkTransportRouter? = nil) {
+        self.router = router
+        decoder.onPixelBuffer = { [weak self] pixelBuffer, ptsUs in
+            guard let self else { return }
+            let cmTime = CMTime(value: ptsUs, timescale: 1_000_000)
+            self.onDecodedVideoFrame?(pixelBuffer, cmTime)
+            self.updatePreview(from: pixelBuffer)
+        }
+    }
+
+    public func attach(router: DroidLinkTransportRouter) {
+        self.router = router
+    }
+
+    public func startStream(
+        deviceId: String,
+        video: Bool = true,
+        audio: Bool = true,
+        width: Int = 1280,
+        height: Int = 720,
+        fps: Int = 30,
+        bitrateKbps: Int = 4000
+    ) {
+        let sessionId = UUID().uuidString
+        activeSessionId = sessionId
+        isStreaming = true
+
+        startMediaListener()
+        if audio {
+            audioRouter.start()
+        }
+
+        let localIp = QRPairingController.discoverLocalIPv4Addresses().first ?? "127.0.0.1"
+        let sdpDescriptor = "v=0\no=droidlink-mac 0 0 IN IP4 \(localIp)\nc=IN IP4 \(localIp)\nm=video \(Self.mediaStreamPort) TCP H264\na=audio:pcm16-48000-1\n"
+
+        Task {
+            try? await router?.send(
+                type: .avStreamStart,
+                payload: AvStreamStartPayload(
+                    sessionId: sessionId,
+                    video: video,
+                    audio: audio,
+                    cameraFacing: cameraFacing,
+                    width: width,
+                    height: height,
+                    fps: fps,
+                    bitrateKbps: bitrateKbps
+                ),
+                toDeviceId: deviceId
+            )
+            try? await router?.send(
+                type: .avStreamOffer,
+                payload: AvStreamSdpPayload(sessionId: sessionId, sdp: sdpDescriptor),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func stopStream(deviceId: String? = nil) {
+        let sid = activeSessionId
+        activeSessionId = nil
+        isStreaming = false
+        activeMediaConnection?.cancel()
+        activeMediaConnection = nil
+        mediaListener?.cancel()
+        mediaListener = nil
+        audioRouter.stop()
+        decoder.reset()
+        previewImage = nil
+        receivedFps = 0
+
+        if let sid {
+            Task {
+                try? await router?.send(
+                    type: .avStreamStop,
+                    payload: AvStreamStopPayload(sessionId: sid, reason: "Stopped by Mac"),
+                    toDeviceId: deviceId
+                )
+            }
+        }
+    }
+
+    public func updateStreamConfig(deviceId: String) {
+        guard let sid = activeSessionId else { return }
+        Task {
+            try? await router?.send(
+                type: .avStreamConfig,
+                payload: AvStreamConfigPayload(
+                    sessionId: sid,
+                    cameraFacing: cameraFacing,
+                    torchEnabled: torchEnabled,
+                    zoomRatio: nil,
+                    micMuted: micMuted
+                ),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func handle(envelope: RawWireEnvelope) async {
+        switch envelope.type {
+        case .avStreamStop:
+            stopStream(deviceId: nil)
+        default:
+            break
+        }
+    }
+
+    // MARK: - Media Stream Socket Receiver
+
+    private func startMediaListener() {
+        mediaListener?.cancel()
+        guard let port = NWEndpoint.Port(rawValue: Self.mediaStreamPort) else { return }
+        do {
+            let listener = try NWListener(using: .tcp, on: port)
+            listener.newConnectionHandler = { [weak self] conn in
+                Task { @MainActor [weak self] in
+                    self?.attachMediaConnection(conn)
+                }
+            }
+            listener.start(queue: mediaQueue)
+            mediaListener = listener
+        } catch {
+            NSLog("[DroidLink][AV] Failed to bind media port \(Self.mediaStreamPort): \(error.localizedDescription)")
+        }
+    }
+
+    private func attachMediaConnection(_ connection: NWConnection) {
+        activeMediaConnection?.cancel()
+        activeMediaConnection = connection
+        connection.start(queue: mediaQueue)
+        readPacketHeader(on: connection)
+    }
+
+    private func readPacketHeader(on connection: NWConnection) {
+        // Packet header = 13 bytes: [kind: UInt8][ptsUs: Int64 BE][length: UInt32 BE]
+        connection.receive(minimumIncompleteLength: 13, maximumLength: 13) { [weak self] data, _, isComplete, error in
+            guard let self, let header = data, header.count == 13, error == nil else {
+                if isComplete || error != nil { connection.cancel() }
+                return
+            }
+
+            let kind = header[0]
+            let ptsUs = header.subdata(in: 1..<9).withUnsafeBytes { $0.load(as: Int64.self).bigEndian }
+            let payloadLen = Int(header.subdata(in: 9..<13).withUnsafeBytes { $0.load(as: UInt32.self).bigEndian })
+
+            guard payloadLen > 0, payloadLen <= 2 * 1024 * 1024 else {
+                connection.cancel()
+                return
+            }
+
+            self.readPacketPayload(on: connection, kind: kind, ptsUs: ptsUs, length: payloadLen)
+        }
+    }
+
+    private func readPacketPayload(on connection: NWConnection, kind: UInt8, ptsUs: Int64, length: Int) {
+        connection.receive(minimumIncompleteLength: length, maximumLength: length) { [weak self] data, _, _, error in
+            guard let self, let payload = data, payload.count == length, error == nil else {
+                connection.cancel()
+                return
+            }
+
+            if kind == 1 {
+                // H.264 Annex-B video access unit
+                self.decoder.decodeAnnexBFrame(payload, ptsUs: ptsUs)
+            } else if kind == 2 {
+                // 48kHz mono 16-bit PCM audio frame
+                self.audioRouter.enqueuePcm16(payload)
+            }
+
+            self.readPacketHeader(on: connection)
+        }
+    }
+
+    private nonisolated func updatePreview(from pixelBuffer: CVPixelBuffer) {
+        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+        guard let cgImg = ciContext.createCGImage(ciImage, from: ciImage.extent) else { return }
+        let nsImg = NSImage(cgImage: cgImg, size: NSSize(width: cgImg.width, height: cgImg.height))
+
+        Task { @MainActor in
+            self.previewImage = nsImg
+            self.frameCounter += 1
+            let now = Date()
+            if now.timeIntervalSince(self.lastFpsTick) >= 1.0 {
+                self.receivedFps = self.frameCounter
+                self.frameCounter = 0
+                self.lastFpsTick = now
+            }
+        }
+    }
+}
+
+// MARK: - Apple Silicon VideoToolbox H.264 Hardware Decoder
+
+private final class H264HardwareDecoder: @unchecked Sendable {
+    var onPixelBuffer: ((CVPixelBuffer, Int64) -> Void)?
+
+    private var sps: Data?
+    private var pps: Data?
+    private var formatDesc: CMVideoFormatDescription?
+    private var session: VTDecompressionSession?
+
+    func reset() {
+        if let session {
+            VTDecompressionSessionInvalidate(session)
+        }
+        session = nil
+        formatDesc = nil
+        sps = nil
+        pps = nil
+    }
+
+    func decodeAnnexBFrame(_ data: Data, ptsUs: Int64) {
+        let nalus = splitAnnexBNalus(data)
+        var videoNalus: [Data] = []
+
+        for nalu in nalus {
+            guard let first = nalu.first else { continue }
+            let naluType = first & 0x1F
+            if naluType == 7 {
+                sps = nalu
+            } else if naluType == 8 {
+                pps = nalu
+            } else if naluType == 1 || naluType == 5 {
+                videoNalus.append(nalu)
+            }
+        }
+
+        if session == nil, let sps, let pps {
+            configureSession(sps: sps, pps: pps)
+        }
+
+        guard let session, let formatDesc, !videoNalus.isEmpty else { return }
+
+        var avccData = Data()
+        for nalu in videoNalus {
+            var len = UInt32(nalu.count).bigEndian
+            avccData.append(Data(bytes: &len, count: 4))
+            avccData.append(nalu)
+        }
+
+        var blockBuffer: CMBlockBuffer?
+        let status = avccData.withUnsafeBytes { rawBuf -> OSStatus in
+            guard let base = rawBuf.baseAddress else { return kCMBlockBufferBadLengthParameterErr }
+            var bb: CMBlockBuffer?
+            let s1 = CMBlockBufferCreateWithMemoryBlock(
+                allocator: kCFAllocatorDefault,
+                memoryBlock: nil,
+                blockLength: avccData.count,
+                blockAllocator: kCFAllocatorDefault,
+                customBlockSource: nil,
+                offsetToData: 0,
+                dataLength: avccData.count,
+                flags: 0,
+                blockBufferOut: &bb
+            )
+            guard s1 == kCMBlockBufferNoErr, let bb else { return s1 }
+            let s2 = CMBlockBufferReplaceDataBytes(with: base, blockBuffer: bb, offsetIntoDestination: 0, dataLength: avccData.count)
+            blockBuffer = bb
+            return s2
+        }
+
+        guard status == kCMBlockBufferNoErr, let blockBuffer else { return }
+
+        var sampleBuffer: CMSampleBuffer?
+        var sampleSize = avccData.count
+        var timing = CMSampleTimingInfo(
+            duration: CMTime.invalid,
+            presentationTimeStamp: CMTime(value: ptsUs, timescale: 1_000_000),
+            decodeTimeStamp: CMTime.invalid
+        )
+
+        let sbStatus = CMSampleBufferCreateReady(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: blockBuffer,
+            formatDescription: formatDesc,
+            sampleCount: 1,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleSizeEntryCount: 1,
+            sampleSizeArray: &sampleSize,
+            sampleBufferOut: &sampleBuffer
+        )
+
+        guard sbStatus == noErr, let sampleBuffer else { return }
+
+        VTDecompressionSessionDecodeFrame(
+            session,
+            sampleBuffer: sampleBuffer,
+            flags: [._EnableAsynchronousDecompression],
+            infoFlagsOut: nil
+        ) { [weak self] status, _, imageBuffer, pts, _ in
+            guard status == noErr, let pixelBuffer = imageBuffer else { return }
+            let outPtsUs = Int64(CMTimeGetSeconds(pts) * 1_000_000.0)
+            self?.onPixelBuffer?(pixelBuffer, outPtsUs)
+        }
+    }
+
+    private func configureSession(sps: Data, pps: Data) {
+        let spsBytes = [UInt8](sps)
+        let ppsBytes = [UInt8](pps)
+        var desc: CMVideoFormatDescription?
+
+        let status: OSStatus = spsBytes.withUnsafeBufferPointer { spsPtr in
+            ppsBytes.withUnsafeBufferPointer { ppsPtr in
+                let ptrs: [UnsafePointer<UInt8>] = [spsPtr.baseAddress!, ppsPtr.baseAddress!]
+                let sizes: [Int] = [spsBytes.count, ppsBytes.count]
+                return CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                    allocator: kCFAllocatorDefault,
+                    parameterSetCount: 2,
+                    parameterSetPointers: ptrs,
+                    parameterSetSizes: sizes,
+                    nalUnitHeaderLength: 4,
+                    formatDescriptionOut: &desc
+                )
+            }
+        }
+
+        guard status == noErr, let desc else { return }
+        formatDesc = desc
+
+        let attrs: [CFString: Any] = [
+            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferMetalCompatibilityKey: true
+        ]
+        var decSession: VTDecompressionSession?
+        let vtStatus = VTDecompressionSessionCreate(
+            allocator: kCFAllocatorDefault,
+            formatDescription: desc,
+            decoderSpecification: nil,
+            imageBufferAttributes: attrs as CFDictionary,
+            outputCallback: nil,
+            decompressionSessionOut: &decSession
+        )
+        if vtStatus == noErr {
+            session = decSession
+        }
+    }
+
+    private func splitAnnexBNalus(_ data: Data) -> [Data] {
+        let bytes = [UInt8](data)
+        var startIndices: [(start: Int, prefixLen: Int)] = []
+        var i = 0
+        while i + 3 < bytes.count {
+            if bytes[i] == 0 && bytes[i + 1] == 0 {
+                if bytes[i + 2] == 1 {
+                    startIndices.append((i, 3))
+                    i += 3
+                    continue
+                } else if i + 3 < bytes.count && bytes[i + 2] == 0 && bytes[i + 3] == 1 {
+                    startIndices.append((i, 4))
+                    i += 4
+                    continue
+                }
+            }
+            i += 1
+        }
+        var nalus: [Data] = []
+        for idx in 0..<startIndices.count {
+            let naluStart = startIndices[idx].start + startIndices[idx].prefixLen
+            let naluEnd = (idx + 1 < startIndices.count) ? startIndices[idx + 1].start : bytes.count
+            if naluEnd > naluStart {
+                nalus.append(Data(bytes[naluStart..<naluEnd]))
+            }
+        }
+        return nalus
+    }
+}
+
+// MARK: - Low-Latency PCM Audio Output (BlackHole Virtual Mic Ready)
+
+private final class PcmVirtualAudioPlayer: @unchecked Sendable {
+    private let engine = AVAudioEngine()
+    private let playerNode = AVAudioPlayerNode()
+    private let pcmFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48_000, channels: 1, interleaved: false)!
+    private var running = false
+
+    func start() {
+        guard !running else { return }
+        engine.attach(playerNode)
+        engine.connect(playerNode, to: engine.mainMixerNode, format: pcmFormat)
+        do {
+            try engine.start()
+            playerNode.play()
+            running = true
+        } catch {
+            NSLog("[DroidLink][AV] AudioEngine start failed: \(error.localizedDescription)")
+        }
+    }
+
+    func stop() {
+        guard running else { return }
+        playerNode.stop()
+        engine.stop()
+        running = false
+    }
+
+    func enqueuePcm16(_ data: Data) {
+        guard running else { return }
+        let sampleCount = data.count / 2
+        guard sampleCount > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: pcmFormat, frameCapacity: AVAudioFrameCount(sampleCount)),
+              let channelData = buffer.floatChannelData?[0] else { return }
+
+        buffer.frameLength = AVAudioFrameCount(sampleCount)
+        data.withUnsafeBytes { raw in
+            let int16Ptr = raw.bindMemory(to: Int16.self)
+            for i in 0..<sampleCount {
+                channelData[i] = Float(int16Ptr[i]) / 32768.0
+            }
+        }
+        playerNode.scheduleBuffer(buffer, completionHandler: nil)
+    }
+}
+
+public struct VirtualAvBridgeView: View {
+    @ObservedObject private var bridge: VirtualAvBridge
+    private let deviceId: String
+
+    public init(bridge: VirtualAvBridge, deviceId: String) {
+        self.bridge = bridge
+        self.deviceId = deviceId
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("Phone Webcam & Mic Bridge", systemImage: "video.fill")
+                    .font(.headline)
+                Spacer()
+                if bridge.isStreaming {
+                    Text("\(bridge.receivedFps) FPS • LIVE")
+                        .font(.caption.bold())
+                        .foregroundStyle(.green)
+                }
+            }
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 12)
+                    .fill(Color.black)
+                    .frame(height: 220)
+                if let img = bridge.previewImage {
+                    Image(nsImage: img)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(height: 220)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                } else {
+                    Text(bridge.isStreaming ? "Waiting for Android H.264 stream…" : "Camera preview inactive")
+                        .foregroundStyle(.white.opacity(0.6))
+                }
+            }
+
+            HStack(spacing: 12) {
+                Picker("Camera", selection: $bridge.cameraFacing) {
+                    Text("Back").tag("back")
+                    Text("Front").tag("front")
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 140)
+                .onChange(of: bridge.cameraFacing) { _, _ in bridge.updateStreamConfig(deviceId: deviceId) }
+
+                Toggle("Torch", isOn: $bridge.torchEnabled)
+                    .onChange(of: bridge.torchEnabled) { _, _ in bridge.updateStreamConfig(deviceId: deviceId) }
+
+                Toggle("Mute Mic", isOn: $bridge.micMuted)
+                    .onChange(of: bridge.micMuted) { _, _ in bridge.updateStreamConfig(deviceId: deviceId) }
+
+                Spacer()
+
+                if bridge.isStreaming {
+                    Button("Stop Stream", role: .destructive) {
+                        bridge.stopStream(deviceId: deviceId)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red)
+                } else {
+                    Button("Start Webcam + Mic") {
+                        bridge.startStream(deviceId: deviceId)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color(nsColor: .controlBackgroundColor)))
+    }
+}
+=== END FILE ===
+
+=== FILE: android/app/src/main/java/com/droidlink/app/system/VirtualAvBridge.kt ===
+package com.droidlink.app.system
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.content.Context
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
+import android.media.MediaRecorder
+import android.os.Handler
+import android.os.HandlerThread
+import android.view.Surface
+import androidx.core.content.ContextCompat
+import com.droidlink.app.protocol.AvStreamConfigPayload
+import com.droidlink.app.protocol.AvStreamSdpPayload
+import com.droidlink.app.protocol.AvStreamStartPayload
+import com.droidlink.app.protocol.AvStreamStopPayload
+import com.droidlink.app.protocol.DroidLinkFeatureModule
+import com.droidlink.app.protocol.DroidLinkTransportRouter
+import com.droidlink.app.protocol.MessageTypes
+import com.droidlink.app.protocol.ProtocolCodec
+import com.droidlink.app.protocol.RawWireEnvelope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.BufferedOutputStream
+import java.io.DataOutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+
+/**
+ * Android low-latency Virtual Webcam (Camera2 -> Hardware H.264 MediaCodec Surface) +
+ * Virtual Microphone (AudioRecord 48kHz 16-bit PCM) LAN streamer to Mac.
+ * Framing: [kind:1 (1=H264, 2=PCM16)][ptsUs:8 BE][length:4 BE][payload]
+ */
+class VirtualAvBridge(
+    context: Context,
+    private val router: DroidLinkTransportRouter,
+    private val macHostProvider: () -> String?
+) : DroidLinkFeatureModule {
+
+    private val appContext = context.applicationContext
+    private val cameraManager = appContext.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override val handledTypes: Set<String> = setOf(
+        MessageTypes.AV_STREAM_START,
+        MessageTypes.AV_STREAM_STOP,
+        MessageTypes.AV_STREAM_OFFER,
+        MessageTypes.AV_STREAM_CONFIG
+    )
+
+    private val _isStreaming = MutableStateFlow(false)
+    val isStreaming: StateFlow<Boolean> = _isStreaming.asStateFlow()
+
+    private var pendingStartConfig: AvStreamStartPayload? = null
+    private var activeSessionId: String? = null
+    private var mediaSocket: Socket? = null
+    private var dataOut: DataOutputStream? = null
+    private val writeLock = Any()
+
+    private var videoCodec: MediaCodec? = null
+    private var cameraDevice: CameraDevice? = null
+    private var captureSession: CameraCaptureSession? = null
+    private var captureRequestBuilder: CaptureRequest.Builder? = null
+    private var cameraThread: HandlerThread? = null
+    private var cameraHandler: Handler? = null
+
+    private var videoDrainJob: Job? = null
+    private var audioCaptureJob: Job? = null
+
+    @Volatile
+    private var micMuted: Boolean = false
+
+    @Volatile
+    private var torchEnabled: Boolean = false
+
+    override suspend fun handle(envelope: RawWireEnvelope) {
+        when (envelope.type) {
+            MessageTypes.AV_STREAM_START -> {
+                pendingStartConfig = ProtocolCodec.decodePayload(envelope, AvStreamStartPayload.serializer())
+            }
+
+            MessageTypes.AV_STREAM_OFFER -> {
+                val offer = ProtocolCodec.decodePayload(envelope, AvStreamSdpPayload.serializer())
+                val cfg = pendingStartConfig ?: AvStreamStartPayload(
+                    sessionId = offer.sessionId,
+                    video = true,
+                    audio = true,
+                    cameraFacing = "back",
+                    width = 1280,
+                    height = 720,
+                    fps = 30,
+                    bitrateKbps = 4000
+                )
+                val (host, port) = parseSdpEndpoint(offer.sdp)
+                startStreaming(
+                    config = cfg,
+                    host = host ?: macHostProvider() ?: "127.0.0.1",
+                    port = port,
+                    requesterDeviceId = envelope.deviceId
+                )
+            }
+
+            MessageTypes.AV_STREAM_CONFIG -> {
+                val cfg = ProtocolCodec.decodePayload(envelope, AvStreamConfigPayload.serializer())
+                applyRuntimeConfig(cfg)
+            }
+
+            MessageTypes.AV_STREAM_STOP -> {
+                stopStreaming(notifyMac = false)
+            }
+        }
+    }
+
+    private fun startStreaming(
+        config: AvStreamStartPayload,
+        host: String,
+        port: Int,
+        requesterDeviceId: String
+    ) {
+        stopStreaming(notifyMac = false)
+        activeSessionId = config.sessionId
+
+        scope.launch {
+            runCatching {
+                val socket = Socket()
+                socket.tcpNoDelay = true
+                socket.connect(InetSocketAddress(host, port), 4_000)
+                mediaSocket = socket
+                dataOut = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 65_536))
+                _isStreaming.value = true
+
+                if (config.video && hasPermission(Manifest.permission.CAMERA)) {
+                    startHardwareH264Camera(config)
+                }
+                if (config.audio && hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                    startPcmAudioCapture()
+                }
+
+                router.send(
+                    type = MessageTypes.AV_STREAM_ANSWER,
+                    payload = AvStreamSdpPayload(sessionId = config.sessionId, sdp = "a=ready"),
+                    serializer = AvStreamSdpPayload.serializer(),
+                    targetDeviceId = requesterDeviceId
+                )
+            }.onFailure {
+                stopStreaming(notifyMac = true)
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startHardwareH264Camera(config: AvStreamStartPayload) {
+        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, config.width, config.height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, config.bitrateKbps * 1000)
+            setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            setInteger(MediaFormat.KEY_LATENCY, 0)
+        }
+
+        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        val inputSurface: Surface = codec.createInputSurface()
+        codec.start()
+        videoCodec = codec
+
+        val thread = HandlerThread("DroidLinkAvCamera").apply { start() }
+        cameraThread = thread
+        cameraHandler = Handler(thread.looper)
+
+        val camId = selectCameraId(config.cameraFacing) ?: return
+        cameraManager.openCamera(camId, object : CameraDevice.StateCallback() {
+            override fun onOpened(camera: CameraDevice) {
+                cameraDevice = camera
+                val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                    addTarget(inputSurface)
+                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                    if (torchEnabled) {
+                        set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
+                    }
+                }
+                captureRequestBuilder = builder
+
+                @Suppress("DEPRECATION")
+                camera.createCaptureSession(
+                    listOf(inputSurface),
+                    object : CameraCaptureSession.StateCallback() {
+                        override fun onConfigured(session: CameraCaptureSession) {
+                            captureSession = session
+                            runCatching { session.setRepeatingRequest(builder.build(), null, cameraHandler) }
+                        }
+
+                        override fun onConfigureFailed(session: CameraCaptureSession) {
+                            stopStreaming(notifyMac = true)
+                        }
+                    },
+                    cameraHandler
+                )
+            }
+
+            override fun onDisconnected(camera: CameraDevice) {
+                stopStreaming(notifyMac = true)
+            }
+
+            override fun onError(camera: CameraDevice, error: Int) {
+                stopStreaming(notifyMac = true)
+            }
+        }, cameraHandler)
+
+        videoDrainJob = scope.launch {
+            val info = MediaCodec.BufferInfo()
+            while (isActive && _isStreaming.value) {
+                val idx = runCatching { codec.dequeueOutputBuffer(info, 10_000) }.getOrDefault(-1)
+                if (idx >= 0) {
+                    val outBuf = codec.getOutputBuffer(idx)
+                    if (outBuf != null && info.size > 0) {
+                        val bytes = ByteArray(info.size)
+                        outBuf.position(info.offset)
+                        outBuf.limit(info.offset + info.size)
+                        outBuf.get(bytes)
+                        sendPacket(kind = 1, ptsUs = info.presentationTimeUs, payload = bytes)
+                    }
+                    codec.releaseOutputBuffer(idx, false)
+                }
+            }
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startPcmAudioCapture() {
+        val sampleRate = 48_000
+        val minBuf = AudioRecord.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(3840)
+
+        val recorder = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            sampleRate,
+            AudioFormat.CHANNEL_IN_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+            minBuf * 2
+        )
+
+        audioCaptureJob = scope.launch {
+            val pcmBuf = ByteArray(1920) // 20ms @ 48kHz 16-bit mono
+            runCatching {
+                recorder.startRecording()
+                while (isActive && _isStreaming.value) {
+                    val n = recorder.read(pcmBuf, 0, pcmBuf.size)
+                    if (n > 0) {
+                        val outBytes = if (micMuted) ByteArray(n) else pcmBuf.copyOf(n)
+                        sendPacket(kind = 2, ptsUs = System.nanoTime() / 1000L, payload = outBytes)
+                    }
+                }
+            }
+            runCatching {
+                recorder.stop()
+                recorder.release()
+            }
+        }
+    }
+
+    private fun applyRuntimeConfig(cfg: AvStreamConfigPayload) {
+        cfg.micMuted?.let { micMuted = it }
+        cfg.torchEnabled?.let { enabled ->
+            torchEnabled = enabled
+            captureRequestBuilder?.let { builder ->
+                builder.set(
+                    CaptureRequest.FLASH_MODE,
+                    if (enabled) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF
+                )
+                runCatching { captureSession?.setRepeatingRequest(builder.build(), null, cameraHandler) }
+            }
+        }
+        if (cfg.cameraFacing != null && pendingStartConfig != null && cfg.cameraFacing != pendingStartConfig!!.cameraFacing) {
+            val updated = pendingStartConfig!!.copy(cameraFacing = cfg.cameraFacing)
+            pendingStartConfig = updated
+            // Re-open camera with requested facing on live stream
+            releaseCameraOnly()
+            if (_isStreaming.value && hasPermission(Manifest.permission.CAMERA)) {
+                startHardwareH264Camera(updated)
+            }
+        }
+    }
+
+    fun stopStreaming(notifyMac: Boolean = true) {
+        val sid = activeSessionId
+        _isStreaming.value = false
+        activeSessionId = null
+
+        videoDrainJob?.cancel()
+        videoDrainJob = null
+        audioCaptureJob?.cancel()
+        audioCaptureJob = null
+
+        releaseCameraOnly()
+
+        synchronized(writeLock) {
+            runCatching { dataOut?.close() }
+            runCatching { mediaSocket?.close() }
+            dataOut = null
+            mediaSocket = null
+        }
+
+        if (notifyMac && sid != null) {
+            scope.launch {
+                router.send(
+                    type = MessageTypes.AV_STREAM_STOP,
+                    payload = AvStreamStopPayload(sessionId = sid, reason = "Stopped on Android"),
+                    serializer = AvStreamStopPayload.serializer()
+                )
+            }
+        }
+    }
+
+    private fun releaseCameraOnly() {
+        runCatching { captureSession?.close() }
+        captureSession = null
+        runCatching { cameraDevice?.close() }
+        cameraDevice = null
+        runCatching {
+            videoCodec?.stop()
+            videoCodec?.release()
+        }
+        videoCodec = null
+        cameraThread?.quitSafely()
+        cameraThread = null
+        cameraHandler = null
+    }
+
+    private fun sendPacket(kind: Byte, ptsUs: Long, payload: ByteArray) {
+        synchronized(writeLock) {
+            val out = dataOut ?: return
+            runCatching {
+                out.writeByte(kind.toInt())
+                out.writeLong(ptsUs)
+                out.writeInt(payload.size)
+                out.write(payload)
+                out.flush()
+            }.onFailure {
+                stopStreaming(notifyMac = false)
+            }
+        }
+    }
+
+    private fun selectCameraId(facing: String): String? {
+        val desired = if (facing == "front") {
+            CameraCharacteristics.LENS_FACING_FRONT
+        } else {
+            CameraCharacteristics.LENS_FACING_BACK
+        }
+        return runCatching {
+            cameraManager.cameraIdList.firstOrNull { id ->
+                cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == desired
+            } ?: cameraManager.cameraIdList.firstOrNull()
+        }.getOrNull()
+    }
+
+    private fun parseSdpEndpoint(sdp: String): Pair<String?, Int> {
+        var host: String? = null
+        var port = 47924
+        for (line in sdp.lines()) {
+            if (line.startsWith("c=IN IP4 ")) {
+                host = line.removePrefix("c=IN IP4 ").trim()
+            } else if (line.startsWith("m=video ")) {
+                val parts = line.split(" ")
+                if (parts.size >= 2) {
+                    port = parts[1].toIntOrNull() ?: 47924
+                }
+            }
+        }
+        return host to port
+    }
+
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
+}
+=== END FILE ===

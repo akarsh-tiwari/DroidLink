@@ -1,0 +1,2726 @@
+=== FILE: web-companion/index.html ===
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <title>DroidLink • iPhone Web Companion</title>
+  <style>
+    :root {
+      --bg: #f8fafc;
+      --surface: rgba(255, 255, 255, 0.88);
+      --surface-solid: #ffffff;
+      --border: rgba(15, 23, 42, 0.10);
+      --text: #0f172a;
+      --muted: #64748b;
+      --accent: #2563eb;
+      --emerald: #059669;
+      --danger: #dc2626;
+      --radius: 16px;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b0f17;
+        --surface: rgba(17, 24, 39, 0.86);
+        --surface-solid: #111827;
+        --border: rgba(148, 163, 184, 0.16);
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #3b82f6;
+        --emerald: #10b981;
+        --danger: #ef4444;
+      }
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      padding: env(safe-area-inset-top) 16px calc(24px + env(safe-area-inset-bottom)) 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .container { max-width: 560px; margin: 16px auto 0; display: flex; flex-direction: column; gap: 16px; }
+    .header {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 14px 16px;
+      background: var(--surface);
+      backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+      border: 0.5px solid var(--border);
+      border-radius: var(--radius);
+    }
+    .brand { display: flex; flex-direction: column; }
+    .brand h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.02em; }
+    .brand span { font-size: 12px; color: var(--muted); }
+    .pill {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 12px; font-weight: 600;
+      padding: 5px 10px; border-radius: 999px;
+      background: rgba(16, 185, 129, 0.14); color: var(--emerald);
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--emerald); }
+    .card {
+      background: var(--surface);
+      backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+      border: 0.5px solid var(--border);
+      border-radius: var(--radius);
+      padding: 16px;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .card-title { font-size: 15px; font-weight: 600; margin: 0; display: flex; justify-content: space-between; align-items: center; }
+    .drop-zone {
+      border: 1.5px dashed var(--border);
+      border-radius: 14px;
+      padding: 22px 16px;
+      text-align: center;
+      cursor: pointer;
+      transition: border-color 0.2s, background 0.2s;
+    }
+    .drop-zone.active { border-color: var(--accent); background: rgba(59, 130, 246, 0.08); }
+    .drop-zone strong { display: block; font-size: 15px; margin-bottom: 4px; }
+    .drop-zone span { font-size: 12px; color: var(--muted); }
+    .row { display: flex; gap: 8px; align-items: center; }
+    .row.space { justify-content: space-between; }
+    textarea, input[type="text"], select {
+      width: 100%;
+      font-family: inherit; font-size: 14px;
+      color: var(--text);
+      background: var(--surface-solid);
+      border: 0.5px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      outline: none;
+    }
+    textarea { min-height: 76px; resize: vertical; }
+    button {
+      font-family: inherit; font-size: 14px; font-weight: 600;
+      border: none; border-radius: 12px;
+      padding: 10px 14px; cursor: pointer;
+      transition: opacity 0.15s, transform 0.1s;
+    }
+    button:active { transform: scale(0.98); }
+    .btn-primary { background: var(--accent); color: #fff; flex: 1; }
+    .btn-secondary { background: rgba(100, 116, 139, 0.15); color: var(--text); }
+    .btn-emerald { background: var(--emerald); color: #fff; flex: 1; }
+    .progress-wrap { display: none; flex-direction: column; gap: 6px; }
+    .progress-bar { width: 100%; height: 6px; border-radius: 99px; background: rgba(148, 163, 184, 0.22); overflow: hidden; }
+    .progress-fill { height: 100%; width: 0%; background: var(--accent); transition: width 0.12s linear; }
+    .list { display: flex; flex-direction: column; gap: 8px; }
+    .list-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 10px 12px; border-radius: 12px;
+      background: var(--surface-solid);
+      border: 0.5px solid var(--border);
+    }
+    .list-item .meta { min-width: 0; flex: 1; }
+    .list-item .title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .list-item .sub { font-size: 11px; color: var(--muted); }
+    .toggle-label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+    .toast {
+      position: fixed; bottom: calc(18px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
+      background: #0f172a; color: #fff; padding: 10px 16px; border-radius: 999px;
+      font-size: 13px; font-weight: 500; opacity: 0; pointer-events: none; transition: opacity 0.2s;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.28); z-index: 99;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div class="brand">
+        <h1 id="macName">DroidLink Mac</h1>
+        <span id="subInfo">Local Wi-Fi Companion • Zero Install</span>
+      </div>
+      <div class="pill"><span class="dot"></span><span id="connLabel">Connected</span></div>
+    </div>
+
+    <!-- Photo & File Transfer Card -->
+    <div class="card">
+      <div class="card-title">
+        <span>Send Photos &amp; Files</span>
+        <span style="font-size:12px;color:var(--muted)" id="androidBadge">Mac Ready</span>
+      </div>
+
+      <label class="drop-zone" id="dropZone" for="fileInput">
+        <strong>Tap to Pick Photos, Videos or Files</strong>
+        <span>Full resolution over local Wi-Fi (no cloud, no compression)</span>
+        <input id="fileInput" type="file" multiple style="display:none" />
+      </label>
+
+      <label class="toggle-label">
+        <input type="checkbox" id="forwardAndroid" />
+        <span>Also forward uploaded files to connected Android phone</span>
+      </label>
+
+      <div class="progress-wrap" id="progressWrap">
+        <div class="row space" style="font-size:12px;color:var(--muted)">
+          <span id="progressFile">Uploading…</span>
+          <span id="progressPct">0%</span>
+        </div>
+        <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+      </div>
+    </div>
+
+    <!-- Clipboard & Instant Link Card -->
+    <div class="card">
+      <div class="card-title"><span>Clipboard &amp; Open Link</span></div>
+      <textarea id="clipInput" placeholder="Paste text, notes, or a URL to send to your Mac or Android…"></textarea>
+      <div class="row">
+        <button class="btn-primary" id="btnSendClip">Send to Clipboard</button>
+        <button class="btn-emerald" id="btnOpenLink">Open Link</button>
+      </div>
+      <div class="list" id="clipHistoryList"></div>
+    </div>
+
+    <!-- Files Shared from Mac -->
+    <div class="card">
+      <div class="card-title">
+        <span>Download from Mac</span>
+        <button class="btn-secondary" id="btnRefresh" style="padding:5px 10px;font-size:12px">Refresh</button>
+      </div>
+      <div class="list" id="macFilesList">
+        <div class="sub" style="font-size:13px;color:var(--muted)">No shared files yet. Drop files in Mac's iPhone Web Share tab.</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    const macNameEl = document.getElementById('macName');
+    const subInfoEl = document.getElementById('subInfo');
+    const androidBadgeEl = document.getElementById('androidBadge');
+    const fileInput = document.getElementById('fileInput');
+    const dropZone = document.getElementById('dropZone');
+    const forwardAndroid = document.getElementById('forwardAndroid');
+    const progressWrap = document.getElementById('progressWrap');
+    const progressFile = document.getElementById('progressFile');
+    const progressPct = document.getElementById('progressPct');
+    const progressFill = document.getElementById('progressFill');
+    const clipInput = document.getElementById('clipInput');
+    const clipHistoryList = document.getElementById('clipHistoryList');
+    const macFilesList = document.getElementById('macFilesList');
+    const toastEl = document.getElementById('toast');
+
+    let toastTimer = null;
+    function showToast(msg) {
+      toastEl.textContent = msg;
+      toastEl.classList.add('show');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => toastEl.classList.remove('show'), 2600);
+    }
+
+    function formatBytes(bytes) {
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
+    }
+
+    async function refreshState() {
+      try {
+        const res = await fetch('/api/info');
+        if (!res.ok) return;
+        const data = await res.json();
+        macNameEl.textContent = data.macName || 'DroidLink Mac';
+        const androidCount = (data.androidDevices || []).length;
+        androidBadgeEl.textContent = androidCount > 0 ? `${androidCount} Android linked` : 'Mac Only';
+        subInfoEl.textContent = `Local Wi-Fi • Port ${location.port || 47980}`;
+
+        // Render Mac clipboard history
+        clipHistoryList.innerHTML = '';
+        (data.clipboard || []).slice(0, 6).forEach(entry => {
+          if (!entry.text) return;
+          const div = document.createElement('div');
+          div.className = 'list-item';
+          const meta = document.createElement('div');
+          meta.className = 'meta';
+          const title = document.createElement('div');
+          title.className = 'title';
+          title.textContent = entry.text;
+          const sub = document.createElement('div');
+          sub.className = 'sub';
+          sub.textContent = entry.sourceApp || 'Mac Clipboard';
+          meta.appendChild(title);
+          meta.appendChild(sub);
+
+          const btn = document.createElement('button');
+          btn.className = 'btn-secondary';
+          btn.style.padding = '6px 10px';
+          btn.style.fontSize = '12px';
+          btn.textContent = 'Copy';
+          btn.onclick = async () => {
+            try {
+              await navigator.clipboard.writeText(entry.text);
+              showToast('Copied to iPhone clipboard');
+            } catch {
+              clipInput.value = entry.text;
+              clipInput.select();
+              document.execCommand('copy');
+              showToast('Copied to iPhone clipboard');
+            }
+          };
+          div.appendChild(meta);
+          div.appendChild(btn);
+          clipHistoryList.appendChild(div);
+        });
+
+        // Render shared Mac files
+        macFilesList.innerHTML = '';
+        const files = data.sharedFiles || [];
+        if (files.length === 0) {
+          macFilesList.innerHTML = '<div style="font-size:13px;color:var(--muted)">No shared files yet. Add files in Mac\'s iPhone Web Share tab.</div>';
+        } else {
+          files.forEach(f => {
+            const div = document.createElement('div');
+            div.className = 'list-item';
+            const meta = document.createElement('div');
+            meta.className = 'meta';
+            const t = document.createElement('div');
+            t.className = 'title';
+            t.textContent = f.name;
+            const s = document.createElement('div');
+            s.className = 'sub';
+            s.textContent = formatBytes(f.sizeBytes);
+            meta.appendChild(t);
+            meta.appendChild(s);
+
+            const a = document.createElement('a');
+            a.href = '/api/download/' + encodeURIComponent(f.name);
+            a.download = f.name;
+            a.style.textDecoration = 'none';
+            const btn = document.createElement('button');
+            btn.className = 'btn-primary';
+            btn.style.padding = '6px 12px';
+            btn.style.fontSize = '12px';
+            btn.textContent = 'Save';
+            a.appendChild(btn);
+
+            div.appendChild(meta);
+            div.appendChild(a);
+            macFilesList.appendChild(div);
+          });
+        }
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    function uploadSingleFile(file) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        const start = performance.now();
+        xhr.open('POST', '/api/upload');
+        xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
+        xhr.setRequestHeader('X-Forward-Android', forwardAndroid.checked ? '1' : '0');
+        xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+
+        xhr.upload.onprogress = (e) => {
+          if (!e.lengthComputable) return;
+          const pct = Math.round((e.loaded / e.total) * 100);
+          const elapsed = Math.max(0.05, (performance.now() - start) / 1000);
+          const mbps = ((e.loaded / (1024 * 1024)) / elapsed).toFixed(1);
+          progressWrap.style.display = 'flex';
+          progressFile.textContent = `${file.name} (${mbps} MB/s)`;
+          progressPct.textContent = pct + '%';
+          progressFill.style.width = pct + '%';
+        };
+
+        xhr.onload = () => (xhr.status >= 200 && xhr.status < 300) ? resolve() : reject(new Error(xhr.responseText));
+        xhr.onerror = () => reject(new Error('Network error'));
+        xhr.send(file);
+      });
+    }
+
+    async function handleFileList(files) {
+      if (!files || files.length === 0) return;
+      try {
+        for (const f of files) {
+          await uploadSingleFile(f);
+        }
+        showToast(`Sent ${files.length} file${files.length > 1 ? 's' : ''} to Mac!`);
+        setTimeout(() => { progressWrap.style.display = 'none'; progressFill.style.width = '0%'; }, 1200);
+        refreshState();
+      } catch (e) {
+        showToast('Upload failed: ' + e.message);
+      }
+    }
+
+    fileInput.addEventListener('change', (e) => {
+      handleFileList(Array.from(e.target.files || []));
+      fileInput.value = '';
+    });
+
+    ['dragenter', 'dragover'].forEach(ev => dropZone.addEventListener(ev, (e) => {
+      e.preventDefault();
+      dropZone.classList.add('active');
+    }));
+    ['dragleave', 'drop'].forEach(ev => dropZone.addEventListener(ev, (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('active');
+    }));
+    dropZone.addEventListener('drop', (e) => handleFileList(Array.from(e.dataTransfer.files || [])));
+
+    document.getElementById('btnSendClip').onclick = async () => {
+      const text = clipInput.value.trim();
+      if (!text) return;
+      const res = await fetch('/api/clipboard', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, forwardAndroid: forwardAndroid.checked })
+      });
+      if (res.ok) {
+        showToast('Sent to Mac clipboard');
+        clipInput.value = '';
+        refreshState();
+      }
+    };
+
+    document.getElementById('btnOpenLink').onclick = async () => {
+      const url = clipInput.value.trim();
+      if (!url) return;
+      const res = await fetch('/api/link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url, forwardAndroid: forwardAndroid.checked })
+      });
+      if (res.ok) {
+        showToast('Opened on Mac');
+        clipInput.value = '';
+      }
+    };
+
+    document.getElementById('btnRefresh').onclick = refreshState;
+    refreshState();
+    setInterval(refreshState, 5000);
+  </script>
+</body>
+</html>
+=== END FILE ===
+
+=== FILE: macos/Sources/DroidLink/LocalWebCompanionServer.swift ===
+import Foundation
+import AppKit
+import SwiftUI
+import Network
+import CoreImage.CIFilterBuiltins
+
+public struct SharedWebFileItem: Codable, Identifiable, Equatable, Sendable {
+    public var id: String { name }
+    public let name: String
+    public let sizeBytes: Int64
+    public let path: String
+}
+
+/// Zero-dependency local HTTP/1.1 server on port 47980 enabling any iPhone (or browser on LAN)
+/// to transfer photos/files/clipboard/links with Mac & connected Android devices over Safari with zero app install.
+@MainActor
+public final class LocalWebCompanionServer: ObservableObject {
+    @Published public private(set) var isRunning: Bool = false
+    @Published public private(set) var companionURLString: String = ""
+    @Published public private(set) var qrImage: NSImage?
+    @Published public private(set) var sharedFiles: [SharedWebFileItem] = []
+    @Published public private(set) var receivedFromIPhoneCount: Int = 0
+
+    public static let webPort: UInt16 = 47980
+
+    private let macName: String
+    private let downloadsDir: URL
+    private let sharedDir: URL
+    private weak var clipboardModule: ClipboardHistoryModule?
+    private weak var fileSyncModule: FileAndFolderSyncModule?
+    private var androidDevicesProvider: (() -> [String])?
+    private var listener: NWListener?
+    private let serverQueue = DispatchQueue(label: "com.droidlink.macos.webcompanion", qos: .userInitiated)
+    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private var cachedHtml: Data = Data()
+
+    public init(
+        macName: String = Host.current().localizedName ?? "Mac",
+        clipboardModule: ClipboardHistoryModule? = nil,
+        fileSyncModule: FileAndFolderSyncModule? = nil,
+        androidDevicesProvider: (() -> [String])? = nil
+    ) {
+        self.macName = macName
+        self.clipboardModule = clipboardModule
+        self.fileSyncModule = fileSyncModule
+        self.androidDevicesProvider = androidDevicesProvider
+
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        self.downloadsDir = home.appendingPathComponent("Downloads/DroidLink/iPhone", isDirectory: true)
+        self.sharedDir = home.appendingPathComponent("Downloads/DroidLink/SharedForIPhone", isDirectory: true)
+        try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: sharedDir, withIntermediateDirectories: true)
+
+        self.cachedHtml = Self.loadCompanionHtml()
+        refreshSharedFilesList()
+    }
+
+    public func start() {
+        guard listener == nil else { return }
+        guard let port = NWEndpoint.Port(rawValue: Self.webPort) else { return }
+
+        do {
+            let listener = try NWListener(using: .tcp, on: port)
+            listener.newConnectionHandler = { [weak self] conn in
+                self?.handleClientConnection(conn)
+            }
+            listener.start(queue: serverQueue)
+            self.listener = listener
+            isRunning = true
+            refreshEndpointAndQR()
+        } catch {
+            NSLog("[DroidLink][WebCompanion] Failed to start on port \(Self.webPort): \(error.localizedDescription)")
+        }
+    }
+
+    public func stop() {
+        listener?.cancel()
+        listener = nil
+        isRunning = false
+    }
+
+    public func refreshEndpointAndQR() {
+        let ip = QRPairingController.discoverLocalIPv4Addresses().first ?? "127.0.0.1"
+        let url = "http://\(ip):\(Self.webPort)"
+        companionURLString = url
+        qrImage = generateQR(for: url)
+    }
+
+    public func addFilesToShareWithIPhone(_ urls: [URL]) {
+        for url in urls {
+            let dest = sharedDir.appendingPathComponent(url.lastPathComponent)
+            try? FileManager.default.removeItem(at: dest)
+            try? FileManager.default.copyItem(at: url, to: dest)
+        }
+        refreshSharedFilesList()
+    }
+
+    public func removeSharedFile(_ item: SharedWebFileItem) {
+        try? FileManager.default.removeItem(atPath: item.path)
+        refreshSharedFilesList()
+    }
+
+    public func refreshSharedFilesList() {
+        let items = (try? FileManager.default.contentsOfDirectory(
+            at: sharedDir,
+            includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        )) ?? []
+
+        sharedFiles = items.compactMap { url in
+            guard let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
+                  vals.isRegularFile == true else { return nil }
+            return SharedWebFileItem(
+                name: url.lastPathComponent,
+                sizeBytes: Int64(vals.fileSize ?? 0),
+                path: url.path
+            )
+        }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    // MARK: - HTTP/1.1 Connection Handling
+
+    private nonisolated func handleClientConnection(_ connection: NWConnection) {
+        connection.start(queue: serverQueue)
+        readHttpRequest(on: connection, buffer: Data(), expectedBodyLen: nil, headerEndIndex: nil)
+    }
+
+    private nonisolated func readHttpRequest(
+        on connection: NWConnection,
+        buffer: Data,
+        expectedBodyLen: Int?,
+        headerEndIndex: Int?
+    ) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { [weak self] chunk, _, isComplete, error in
+            guard let self else {
+                connection.cancel()
+                return
+            }
+            var acc = buffer
+            if let chunk { acc.append(chunk) }
+
+            var bodyLen = expectedBodyLen
+            var hdrEnd = headerEndIndex
+
+            if hdrEnd == nil, let range = acc.range(of: Data("\r\n\r\n".utf8)) {
+                hdrEnd = range.upperBound
+                let headerText = String(data: acc[..<range.lowerBound], encoding: .utf8) ?? ""
+                bodyLen = Self.parseContentLength(from: headerText)
+            }
+
+            if let endIdx = hdrEnd {
+                let neededTotal = endIdx + (bodyLen ?? 0)
+                if acc.count >= neededTotal || isComplete {
+                    let headerData = Data(acc[..<endIdx])
+                    let bodyData = acc.count > endIdx ? Data(acc[endIdx..<min(acc.count, neededTotal)]) : Data()
+                    Task { @MainActor in
+                        await self.routeHttpRequest(headerData: headerData, bodyData: bodyData, connection: connection)
+                    }
+                    return
+                }
+            }
+
+            if isComplete || error != nil {
+                connection.cancel()
+                return
+            }
+
+            self.readHttpRequest(on: connection, buffer: acc, expectedBodyLen: bodyLen, headerEndIndex: hdrEnd)
+        }
+    }
+
+    private func routeHttpRequest(headerData: Data, bodyData: Data, connection: NWConnection) async {
+        let headerStr = String(data: headerData, encoding: .utf8) ?? ""
+        let lines = headerStr.components(separatedBy: "\r\n")
+        guard let requestLine = lines.first else {
+            sendHttp(connection: connection, status: "400 Bad Request", contentType: "text/plain", body: Data("Bad Request".utf8))
+            return
+        }
+
+        let parts = requestLine.split(separator: " ")
+        guard parts.count >= 2 else {
+            sendHttp(connection: connection, status: "400 Bad Request", contentType: "text/plain", body: Data("Bad Request".utf8))
+            return
+        }
+
+        let method = String(parts[0]).uppercased()
+        let rawPath = String(parts[1]).components(separatedBy: "?").first ?? "/"
+
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            if let colon = line.firstIndex(of: ":") {
+                let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+                let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+                headers[key] = val
+            }
+        }
+
+        if method == "GET" && (rawPath == "/" || rawPath == "/index.html") {
+            sendHttp(connection: connection, status: "200 OK", contentType: "text/html; charset=utf-8", body: cachedHtml)
+            return
+        }
+
+        if method == "GET" && rawPath == "/api/info" {
+            struct InfoResponse: Codable {
+                let macName: String
+                let androidDevices: [String]
+                let clipboard: [ClipboardPushPayload]
+                let sharedFiles: [SharedWebFileItem]
+            }
+            refreshSharedFilesList()
+            let info = InfoResponse(
+                macName: macName,
+                androidDevices: androidDevicesProvider?() ?? [],
+                clipboard: Array((clipboardModule?.history ?? []).prefix(10)),
+                sharedFiles: sharedFiles
+            )
+            let data = (try? ProtocolCodec.encoder.encode(info)) ?? Data("{}".utf8)
+            sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: data)
+            return
+        }
+
+        if method == "POST" && rawPath == "/api/upload" {
+            let encodedName = headers["x-file-name"] ?? "iPhone_Upload_\(Int(Date().timeIntervalSince1970)).bin"
+            let decodedName = encodedName.removingPercentEncoding ?? encodedName
+            let safeName = URL(fileURLWithPath: decodedName).lastPathComponent
+            let destURL = uniqueDestinationURL(in: downloadsDir, fileName: safeName)
+
+            do {
+                try bodyData.write(to: destURL, options: [.atomic])
+                receivedFromIPhoneCount += 1
+
+                if headers["x-forward-android"] == "1",
+                   let firstAndroid = androidDevicesProvider?().first {
+                    fileSyncModule?.sendFiles([destURL], toDeviceId: firstAndroid)
+                }
+
+                let okJson = Data("{\"ok\":true,\"fileName\":\"\(safeName)\"}".utf8)
+                sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: okJson)
+            } catch {
+                sendHttp(connection: connection, status: "500 Internal Server Error", contentType: "text/plain", body: Data(error.localizedDescription.utf8))
+            }
+            return
+        }
+
+        if method == "POST" && rawPath == "/api/clipboard" {
+            struct ClipReq: Codable { let text: String; let forwardAndroid: Bool? }
+            if let req = try? JSONDecoder().decode(ClipReq.self, from: bodyData) {
+                let entry = ClipboardPushPayload(
+                    entryId: UUID().uuidString,
+                    mimeType: req.text.hasPrefix("http") ? "text/uri-list" : "text/plain",
+                    text: req.text,
+                    imageBase64: nil,
+                    timestamp: Int64(Date().timeIntervalSince1970 * 1000),
+                    sourceApp: "iPhone Safari"
+                )
+                clipboardModule?.copyItemToMacClipboard(entry, alsoPushToPhone: req.forwardAndroid ?? true)
+                sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: Data("{\"ok\":true}".utf8))
+            } else {
+                sendHttp(connection: connection, status: "400 Bad Request", contentType: "text/plain", body: Data("Invalid JSON".utf8))
+            }
+            return
+        }
+
+        if method == "POST" && rawPath == "/api/link" {
+            struct LinkReq: Codable { let url: String; let forwardAndroid: Bool? }
+            if let req = try? JSONDecoder().decode(LinkReq.self, from: bodyData) {
+                if let url = URL(string: req.url), url.scheme == "http" || url.scheme == "https" {
+                    NSWorkspace.shared.open(url)
+                }
+                if req.forwardAndroid == true {
+                    fileSyncModule?.openLinkOnPhone(deviceId: nil, url: req.url)
+                }
+                sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: Data("{\"ok\":true}".utf8))
+            } else {
+                sendHttp(connection: connection, status: "400 Bad Request", contentType: "text/plain", body: Data("Invalid JSON".utf8))
+            }
+            return
+        }
+
+        if method == "GET" && rawPath.hasPrefix("/api/download/") {
+            let encoded = String(rawPath.dropFirst("/api/download/".count))
+            let decoded = encoded.removingPercentEncoding ?? encoded
+            let safeName = URL(fileURLWithPath: decoded).lastPathComponent
+            let fileURL = sharedDir.appendingPathComponent(safeName)
+            if let fileData = try? Data(contentsOf: fileURL) {
+                sendHttp(
+                    connection: connection,
+                    status: "200 OK",
+                    contentType: "application/octet-stream",
+                    extraHeaders: ["Content-Disposition": "attachment; filename=\"\(safeName)\""],
+                    body: fileData
+                )
+            } else {
+                sendHttp(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("File not found".utf8))
+            }
+            return
+        }
+
+        sendHttp(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
+    }
+
+    private func sendHttp(
+        connection: NWConnection,
+        status: String,
+        contentType: String,
+        extraHeaders: [String: String] = [:],
+        body: Data
+    ) {
+        var header = "HTTP/1.1 \(status)\r\n"
+        header += "Content-Type: \(contentType)\r\n"
+        header += "Content-Length: \(body.count)\r\n"
+        header += "Connection: close\r\n"
+        header += "Cache-Control: no-store\r\n"
+        for (k, v) in extraHeaders {
+            header += "\(k): \(v)\r\n"
+        }
+        header += "\r\n"
+
+        var responseData = Data(header.utf8)
+        responseData.append(body)
+
+        connection.send(content: responseData, completion: .contentProcessed { _ in
+            connection.cancel()
+        })
+    }
+
+    private nonisolated static func parseContentLength(from header: String) -> Int {
+        for line in header.components(separatedBy: "\r\n") {
+            let lower = line.lowercased()
+            if lower.hasPrefix("content-length:") {
+                let val = lower.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)
+                return Int(val) ?? 0
+            }
+        }
+        return 0
+    }
+
+    private func uniqueDestinationURL(in dir: URL, fileName: String) -> URL {
+        let base = dir.appendingPathComponent(fileName)
+        if !FileManager.default.fileExists(atPath: base.path) { return base }
+        let stem = base.deletingPathExtension().lastPathComponent
+        let ext = base.pathExtension
+        let suffix = Int(Date().timeIntervalSince1970)
+        return dir.appendingPathComponent(ext.isEmpty ? "\(stem)_\(suffix)" : "\(stem)_\(suffix).\(ext)")
+    }
+
+    private func generateQR(for text: String) -> NSImage? {
+        guard let data = text.data(using: .utf8) else { return nil }
+        let filter = CIFilter.qrCodeGenerator()
+        filter.message = data
+        filter.correctionLevel = "M"
+        guard let out = filter.outputImage else { return nil }
+        let scale = max(1.0, floor(420.0 / max(1.0, out.extent.width)))
+        let scaled = out.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let cg = ciContext.createCGImage(scaled, from: scaled.extent) else { return nil }
+        let img = NSImage(size: NSSize(width: scaled.extent.width, height: scaled.extent.height))
+        img.lockFocus()
+        NSGraphicsContext.current?.imageInterpolation = .none
+        NSImage(cgImage: cg, size: img.size).draw(in: NSRect(origin: .zero, size: img.size))
+        img.unlockFocus()
+        return img
+    }
+
+    private static func loadCompanionHtml() -> Data {
+        let candidates: [URL?] = [
+            Bundle.main.url(forResource: "index", withExtension: "html", subdirectory: "web-companion"),
+            Bundle.main.url(forResource: "index", withExtension: "html"),
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("web-companion/index.html"),
+            URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("../web-companion/index.html")
+        ]
+        for url in candidates.compactMap({ $0 }) {
+            if let data = try? Data(contentsOf: url), !data.isEmpty {
+                return data
+            }
+        }
+        let fallback = """
+        <!doctype html><html><body style="font-family:-apple-system;padding:24px">
+        <h2>DroidLink Web Companion</h2>
+        <p>Place <code>web-companion/index.html</code> in your app bundle or working directory.</p>
+        </body></html>
+        """
+        return Data(fallback.utf8)
+    }
+}
+
+// MARK: - SwiftUI iPhone Web Companion Share View
+
+public struct WebCompanionShareView: View {
+    @ObservedObject private var server: LocalWebCompanionServer
+
+    public init(server: LocalWebCompanionServer) {
+        self.server = server
+    }
+
+    public var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                HStack(alignment: .top, spacing: 24) {
+                    // Pure white 24pt quiet-zone QR card for iPhone Safari
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                            .fill(Color.white)
+                            .shadow(color: .black.opacity(0.12), radius: 8, x: 0, y: 3)
+                        if let img = server.qrImage {
+                            Image(nsImage: img)
+                                .interpolation(.none)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 184, height: 184)
+                                .padding(24)
+                        } else {
+                            ProgressView().frame(width: 184, height: 184).padding(24)
+                        }
+                    }
+                    .fixedSize()
+                    .environment(\.colorScheme, .light)
+
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(server.isRunning ? Color(red: 0.06, green: 0.73, blue: 0.51) : Color.secondary)
+                                .frame(width: 8, height: 8)
+                            Text(server.isRunning ? "iPhone Web Server Active" : "Server Stopped")
+                                .font(.headline)
+                        }
+
+                        Text("Scan with iPhone Camera to open in Safari. Transfer full-resolution photos, files, clipboard items, and links over local Wi-Fi with zero app install.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+
+                        Text(server.companionURLString)
+                            .font(.system(.callout, design: .monospaced))
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.12)))
+                            .textSelection(.enabled)
+
+                        HStack(spacing: 10) {
+                            Button(server.isRunning ? "Refresh IP" : "Start Server") {
+                                if server.isRunning { server.refreshEndpointAndQR() } else { server.start() }
+                            }
+                            .buttonStyle(.borderedProminent)
+
+                            Button("Add Files for iPhone…") {
+                                pickFilesForIPhone()
+                            }
+                            .buttonStyle(.bordered)
+                        }
+
+                        if server.receivedFromIPhoneCount > 0 {
+                            Text("Received \(server.receivedFromIPhoneCount) file(s) in ~/Downloads/DroidLink/iPhone")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    Spacer()
+                }
+                .padding(20)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Files Available to Download on iPhone")
+                        .font(.headline)
+
+                    if server.sharedFiles.isEmpty {
+                        Text("Click \"Add Files for iPhone…\" to share documents or media directly to iPhone Safari.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 12)
+                    } else {
+                        ForEach(server.sharedFiles) { item in
+                            HStack {
+                                Image(systemName: "doc.fill").foregroundStyle(Color(red: 0.15, green: 0.39, blue: 0.92))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.name).font(.subheadline.weight(.medium))
+                                    Text(ByteCountFormatter.string(fromByteCount: item.sizeBytes, countStyle: .file))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                Button(role: .destructive) {
+                                    server.removeSharedFile(item)
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(10)
+                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+                        }
+                    }
+                }
+            }
+            .padding(20)
+        }
+        .onAppear {
+            if !server.isRunning { server.start() }
+        }
+    }
+
+    private func pickFilesForIPhone() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        if panel.runModal() == .OK {
+            server.addFilesToShareWithIPhone(panel.urls)
+        }
+    }
+}
+=== END FILE ===
+
+=== FILE: macos/Sources/DroidLink/MenuBarPopoverView.swift ===
+import Foundation
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Central macOS coordinator wiring all Batch 1, 2, and 3 modules together for both Menu Bar & Dashboard Window.
+@MainActor
+public final class DroidLinkAppState: ObservableObject {
+    @Published public var selectedDeviceId: String?
+
+    public let localDeviceId: String
+    public let trustStore: DeviceTrustStore
+    public let pairingController: QRPairingController
+    public let reconnectEngine: AutoReconnectEngine
+    public let notifications: NotificationSyncModule
+    public let smsAndCall: SmsAndCallModule
+    public let mediaAndRemote: MediaAndRemoteModule
+    public let findMyPhone: FindMyPhoneModule
+    public let scrcpy: ScrcpyController
+    public let clipboard: ClipboardHistoryModule
+    public let fileSync: FileAndFolderSyncModule
+    public let systemSync: SystemSyncModule
+    public let avBridge: VirtualAvBridge
+    public let webCompanion: LocalWebCompanionServer
+
+    public init(
+        localDeviceId: String = UserDefaults.standard.string(forKey: "droidlink.localDeviceId") ?? UUID().uuidString,
+        localCertFingerprint: String = "",
+        localCertPem: String = ""
+    ) {
+        self.localDeviceId = localDeviceId
+        UserDefaults.standard.set(localDeviceId, forKey: "droidlink.localDeviceId")
+
+        let trustStore = DeviceTrustStore()
+        self.trustStore = trustStore
+
+        let pairing = QRPairingController(
+            localDeviceId: localDeviceId,
+            localCertFingerprint: localCertFingerprint,
+            localCertPem: localCertPem,
+            trustStore: trustStore
+        )
+        self.pairingController = pairing
+
+        let engine = AutoReconnectEngine(
+            localDeviceId: localDeviceId,
+            localCertFingerprint: localCertFingerprint,
+            trustStore: trustStore,
+            pairingController: pairing
+        )
+        self.reconnectEngine = engine
+
+        self.notifications = NotificationSyncModule(router: engine)
+        self.smsAndCall = SmsAndCallModule(router: engine)
+        self.mediaAndRemote = MediaAndRemoteModule(router: engine)
+        self.findMyPhone = FindMyPhoneModule(router: engine)
+        self.scrcpy = ScrcpyController()
+        self.clipboard = ClipboardHistoryModule(router: engine)
+        self.fileSync = FileAndFolderSyncModule(router: engine)
+        self.systemSync = SystemSyncModule(router: engine)
+        self.avBridge = VirtualAvBridge(router: engine)
+
+        self.webCompanion = LocalWebCompanionServer(
+            clipboardModule: clipboard,
+            fileSyncModule: fileSync,
+            androidDevicesProvider: {
+                trustStore.pairedDevices.map(\.deviceId)
+            }
+        )
+
+        [
+            notifications as DroidLinkFeatureModule,
+            smsAndCall,
+            mediaAndRemote,
+            findMyPhone,
+            clipboard,
+            fileSync,
+            systemSync,
+            avBridge
+        ].forEach { engine.register(module: $0) }
+
+        self.selectedDeviceId = trustStore.pairedDevices.first?.deviceId
+    }
+
+    public func startServices() {
+        reconnectEngine.start()
+        fileSync.startFileServer()
+        clipboard.startMonitoring()
+        systemSync.startMonitoring()
+        webCompanion.start()
+    }
+
+    public var effectiveDeviceId: String? {
+        selectedDeviceId ?? reconnectEngine.activeDeviceId ?? trustStore.pairedDevices.first?.deviceId
+    }
+
+    public var effectiveDevice: PairedDeviceRecord? {
+        guard let id = effectiveDeviceId else { return nil }
+        return trustStore.device(for: id)
+    }
+
+    public func transportPillText(for deviceId: String?) -> (label: String, isConnected: Bool, isUsb: Bool) {
+        guard let id = deviceId, let state = reconnectEngine.connectionStates[id] else {
+            return ("Offline", false, false)
+        }
+        switch state {
+        case .connected(_, let transport):
+            return (transport == "usb" ? "USB" : "Wi-Fi", true, transport == "usb")
+        case .probing, .handshaking:
+            return ("Reconnecting…", false, false)
+        case .repairRequired:
+            return ("Re-Pair Needed", false, false)
+        case .disconnected:
+            return ("Searching…", false, false)
+        }
+    }
+}
+
+/// Classic Apple Continuity Menu Bar Popover:
+/// Multi-device switcher, live battery ring, USB/Wi-Fi pill, AirDrop quick-drop zone, and 1-click tiles.
+public struct MenuBarPopoverView: View {
+    @ObservedObject private var appState: DroidLinkAppState
+    @ObservedObject private var trustStore: DeviceTrustStore
+    @ObservedObject private var reconnectEngine: AutoReconnectEngine
+    @ObservedObject private var systemSync: SystemSyncModule
+    @ObservedObject private var findMyPhone: FindMyPhoneModule
+    @ObservedObject private var scrcpy: ScrcpyController
+
+    private let onOpenDashboard: (DashboardSection?) -> Void
+
+    @State private var isDropTargeted: Bool = false
+
+    private let emerald = Color(red: 0.06, green: 0.73, blue: 0.51)
+    private let cobalt = Color(red: 0.15, green: 0.39, blue: 0.92)
+
+    public init(
+        appState: DroidLinkAppState,
+        onOpenDashboard: @escaping (DashboardSection?) -> Void = { _ in }
+    ) {
+        self.appState = appState
+        self.trustStore = appState.trustStore
+        self.reconnectEngine = appState.reconnectEngine
+        self.systemSync = appState.systemSync
+        self.findMyPhone = appState.findMyPhone
+        self.scrcpy = appState.scrcpy
+        self.onOpenDashboard = onOpenDashboard
+    }
+
+    public var body: some View {
+        let deviceId = appState.effectiveDeviceId
+        let device = appState.effectiveDevice
+        let pill = appState.transportPillText(for: deviceId)
+        let battery = deviceId.flatMap { systemSync.phoneBatteryByDevice[$0] }
+        let isRinging = deviceId.flatMap { findMyPhone.statusByDevice[$0]?.ringing } ?? false
+
+        VStack(spacing: 14) {
+            // Header: Multi-Device Switcher & Live Battery Ring
+            HStack(spacing: 12) {
+                batteryRingView(battery: battery)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    if trustStore.pairedDevices.count > 1 {
+                        Menu {
+                            ForEach(trustStore.pairedDevices) { dev in
+                                Button {
+                                    appState.selectedDeviceId = dev.deviceId
+                                } label: {
+                                    Text(dev.deviceName)
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(device?.deviceName ?? "No Device Paired")
+                                    .font(.system(size: 14, weight: .semibold))
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Text(device?.deviceName ?? "No Device Paired")
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+
+                    HStack(spacing: 6) {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(pill.isConnected ? emerald : Color.orange)
+                                .frame(width: 6, height: 6)
+                            Text(pill.label)
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule().fill((pill.isConnected ? emerald : Color.orange).opacity(0.14))
+                        )
+                        .foregroundStyle(pill.isConnected ? emerald : Color.orange)
+
+                        if let temp = battery?.temperatureC {
+                            Text("\(Int(temp.rounded()))°C")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                Spacer()
+
+                Button {
+                    onOpenDashboard(.overview)
+                } label: {
+                    Image(systemName: "macwindow")
+                        .font(.system(size: 13, weight: .medium))
+                        .padding(7)
+                        .background(Circle().fill(Color.primary.opacity(0.06)))
+                }
+                .buttonStyle(.plain)
+                .help("Open DroidLink Dashboard")
+            }
+
+            Divider().opacity(0.5)
+
+            // AirDrop Quick-Drop Zone
+            VStack(spacing: 4) {
+                Image(systemName: isDropTargeted ? "arrow.down.circle.fill" : "airplayaudio")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(isDropTargeted ? cobalt : .secondary)
+                Text(isDropTargeted ? "Release to Send to \(device?.deviceName ?? "Phone")" : "Drop Files or Folders to AirDrop")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(isDropTargeted ? cobalt : .primary)
+                Text("Instant local LAN / USB transfer with SHA-256 check")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(isDropTargeted ? cobalt.opacity(0.12) : Color.primary.opacity(0.035))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        isDropTargeted ? cobalt : Color.primary.opacity(0.12),
+                        style: StrokeStyle(lineWidth: isDropTargeted ? 1.2 : 0.6, dash: [4, 3])
+                    )
+            )
+            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                handleFileDrop(providers: providers, deviceId: deviceId)
+            }
+
+            // 1-Click Continuity Action Tiles (2-Column Grid)
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                quickActionTile(
+                    title: scrcpy.isRunning ? "Stop Mirror" : "Mirror Screen",
+                    subtitle: scrcpy.isRunning ? "Active 60fps" : "60fps + Audio",
+                    icon: "iphone.and.arrow.forward",
+                    tint: scrcpy.isRunning ? emerald : cobalt
+                ) {
+                    if scrcpy.isRunning {
+                        scrcpy.stopMirroring()
+                    } else {
+                        if let ip = device?.lastKnownIp { scrcpy.options.wifiIpAddress = ip }
+                        scrcpy.startMirroring(deviceDisplayName: device?.deviceName ?? "DroidLink")
+                    }
+                }
+
+                quickActionTile(
+                    title: "Send Files",
+                    subtitle: "AirDrop Picker",
+                    icon: "paperplane.fill",
+                    tint: cobalt
+                ) {
+                    openSendFilesPanel(deviceId: deviceId)
+                }
+
+                quickActionTile(
+                    title: "Sync Clipboard",
+                    subtitle: "\(appState.clipboard.history.count) saved",
+                    icon: "doc.on.clipboard",
+                    tint: .primary
+                ) {
+                    if let latest = appState.clipboard.history.first {
+                        appState.clipboard.copyItemToMacClipboard(latest, alsoPushToPhone: true)
+                    } else {
+                        onOpenDashboard(.clipboard)
+                    }
+                }
+
+                quickActionTile(
+                    title: isRinging ? "Stop Alarm" : "Find Phone",
+                    subtitle: isRinging ? "Ringing now" : "Max Vol + Flash",
+                    icon: "bell.and.waves.left.and.right.fill",
+                    tint: isRinging ? .red : .orange
+                ) {
+                    if isRinging {
+                        findMyPhone.stopRinging(deviceId: deviceId)
+                    } else {
+                        findMyPhone.ringPhone(deviceId: deviceId)
+                    }
+                }
+            }
+
+            // Presentation Remote & Dashboard Bar
+            HStack(spacing: 8) {
+                Button {
+                    onOpenDashboard(.mediaAndRemote)
+                } label: {
+                    Label("Presentation Remote", systemImage: "play.rectangle.on.rectangle")
+                        .font(.system(size: 12, weight: .medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                }
+                .buttonStyle(.plain)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+
+                Button {
+                    onOpenDashboard(.iphoneWebShare)
+                } label: {
+                    Image(systemName: "qrcode")
+                        .font(.system(size: 13, weight: .medium))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                }
+                .buttonStyle(.plain)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+                .help("iPhone Web Share QR")
+            }
+
+            Divider().opacity(0.5)
+
+            HStack {
+                Button("Open Dashboard…") {
+                    onOpenDashboard(.overview)
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(cobalt)
+
+                Spacer()
+
+                Button("Reconnect") {
+                    reconnectEngine.triggerImmediateReconnectAll()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+            }
+        }
+        .padding(14)
+        .frame(width: 332)
+        .background(.ultraThinMaterial)
+    }
+
+    @ViewBuilder
+    private func batteryRingView(battery: BatteryStatusPayload?) -> some View {
+        let pct = Double(battery?.levelPercent ?? 0) / 100.0
+        let ringColor: Color = {
+            guard let b = battery else { return .secondary }
+            if b.isCharging { return emerald }
+            return b.levelPercent <= 20 ? .red : cobalt
+        }()
+
+        ZStack {
+            Circle()
+                .stroke(Color.primary.opacity(0.10), lineWidth: 3.5)
+            Circle()
+                .trim(from: 0, to: CGFloat(max(0.02, pct)))
+                .stroke(ringColor, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+
+            VStack(spacing: 0) {
+                if battery?.isCharging == true {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 8))
+                        .foregroundStyle(emerald)
+                }
+                Text(battery != nil ? "\(battery!.levelPercent)" : "--")
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+            }
+        }
+        .frame(width: 40, height: 40)
+    }
+
+    @ViewBuilder
+    private func quickActionTile(
+        title: String,
+        subtitle: String,
+        icon: String,
+        tint: Color,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 9) {
+                Image(systemName: icon)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(tint.opacity(0.12)))
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.primary.opacity(0.045)))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func openSendFilesPanel(deviceId: String?) {
+        guard let deviceId else { return }
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        if panel.runModal() == .OK {
+            appState.fileSync.sendFiles(panel.urls, toDeviceId: deviceId)
+        }
+    }
+
+    private func handleFileDrop(providers: [NSItemProvider], deviceId: String?) -> Bool {
+        guard let deviceId else { return false }
+        var handled = false
+        for provider in providers {
+            if provider.canLoadObject(ofClass: URL.self) {
+                handled = true
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    Task { @MainActor in
+                        appState.fileSync.sendFiles([url], toDeviceId: deviceId)
+                    }
+                }
+            }
+        }
+        return handled
+    }
+}
+=== END FILE ===
+
+=== FILE: macos/Sources/DroidLink/DashboardWindow.swift ===
+import Foundation
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+public enum DashboardSection: String, CaseIterable, Identifiable, Hashable {
+    case overview = "Overview & Radar"
+    case messages = "Messages (SMS)"
+    case notifications = "Notifications & Calls"
+    case clipboard = "Clipboard History"
+    case files = "Files & Auto-Backup"
+    case mediaAndRemote = "Media & Remote"
+    case iphoneWebShare = "iPhone Web Share"
+    case settings = "Settings"
+
+    public var id: String { rawValue }
+
+    public var sfSymbol: String {
+        switch self {
+        case .overview: return "dot.radiowaves.left.and.right"
+        case .messages: return "message.fill"
+        case .notifications: return "bell.badge.fill"
+        case .clipboard: return "doc.on.clipboard.fill"
+        case .files: return "folder.fill"
+        case .mediaAndRemote: return "play.tv.fill"
+        case .iphoneWebShare: return "qrcode"
+        case .settings: return "gearshape.fill"
+        }
+    }
+}
+
+/// Classic Apple Continuity Main Dashboard Window for macOS 14+.
+/// Uses native `.ultraThinMaterial`, subtle `0.5pt` hairline borders, refined SF Pro typography,
+/// and neutral-slate + emerald/cobalt accents.
+public struct DashboardWindowView: View {
+    @ObservedObject private var appState: DroidLinkAppState
+    @ObservedObject private var trustStore: DeviceTrustStore
+    @ObservedObject private var reconnectEngine: AutoReconnectEngine
+
+    @State private var selectedSection: DashboardSection = .overview
+    @State private var showPairingSheet: Bool = false
+    @State private var isRadarDropTargeted: Bool = false
+
+    private let emerald = Color(red: 0.06, green: 0.73, blue: 0.51)
+    private let cobalt = Color(red: 0.15, green: 0.39, blue: 0.92)
+
+    public init(appState: DroidLinkAppState, initialSection: DashboardSection = .overview) {
+        self.appState = appState
+        self.trustStore = appState.trustStore
+        self.reconnectEngine = appState.reconnectEngine
+        self._selectedSection = State(initialValue: initialSection)
+    }
+
+    public var body: some View {
+        NavigationSplitView {
+            List(DashboardSection.allCases, selection: $selectedSection) { section in
+                Label(section.rawValue, systemImage: section.sfSymbol)
+                    .font(.system(size: 13, weight: .medium))
+                    .padding(.vertical, 3)
+                    .tag(section)
+            }
+            .listStyle(.sidebar)
+            .navigationSplitViewColumnWidth(min: 205, ideal: 220, max: 250)
+            .safeAreaInset(edge: .bottom) {
+                sidebarFooter
+            }
+        } detail: {
+            detailContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .windowBackgroundColor))
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .navigation) {
+                if !trustStore.pairedDevices.isEmpty {
+                    Picker("Active Phone", selection: Binding(
+                        get: { appState.effectiveDeviceId ?? "" },
+                        set: { appState.selectedDeviceId = $0 }
+                    )) {
+                        ForEach(trustStore.pairedDevices) { dev in
+                            Text(dev.deviceName).tag(dev.deviceId)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: 200)
+                }
+            }
+
+            ToolbarItemGroup(placement: .primaryAction) {
+                let pill = appState.transportPillText(for: appState.effectiveDeviceId)
+                HStack(spacing: 5) {
+                    Circle().fill(pill.isConnected ? emerald : Color.orange).frame(width: 7, height: 7)
+                    Text(pill.label).font(.caption.weight(.medium))
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(Capsule().fill((pill.isConnected ? emerald : Color.orange).opacity(0.12)))
+
+                Button {
+                    showPairingSheet = true
+                } label: {
+                    Label("Pair Phone", systemImage: "qrcode.viewfinder")
+                }
+            }
+        }
+        .sheet(isPresented: $showPairingSheet) {
+            VStack(spacing: 0) {
+                QRPairingCardView(controller: appState.pairingController)
+                Divider()
+                HStack {
+                    Spacer()
+                    Button("Done") { showPairingSheet = false }
+                        .keyboardShortcut(.cancelAction)
+                        .padding(12)
+                }
+            }
+            .frame(width: 420)
+        }
+        .frame(minWidth: 920, minHeight: 620)
+    }
+
+    // MARK: - Detail Router
+
+    @ViewBuilder
+    private var detailContent: some View {
+        let deviceId = appState.effectiveDeviceId ?? ""
+
+        switch selectedSection {
+        case .overview:
+            overviewAndRadarView(deviceId: deviceId)
+
+        case .messages:
+            if deviceId.isEmpty {
+                emptyPairPrompt
+            } else {
+                SmsAndCallView(module: appState.smsAndCall, deviceId: deviceId)
+            }
+
+        case .notifications:
+            VStack(spacing: 12) {
+                if !deviceId.isEmpty {
+                    IncomingCallBannerView(module: appState.smsAndCall, deviceId: deviceId)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 12)
+                }
+                NotificationFeedView(module: appState.notifications)
+            }
+
+        case .clipboard:
+            ClipboardHistoryView(module: appState.clipboard)
+
+        case .files:
+            if deviceId.isEmpty {
+                emptyPairPrompt
+            } else {
+                FileTransferAndBackupView(module: appState.fileSync, deviceId: deviceId)
+            }
+
+        case .mediaAndRemote:
+            ScrollView {
+                VStack(spacing: 14) {
+                    if !deviceId.isEmpty {
+                        MediaControlCardView(module: appState.mediaAndRemote, deviceId: deviceId)
+                        ScrcpyControlView(
+                            controller: appState.scrcpy,
+                            defaultWifiIp: appState.effectiveDevice?.lastKnownIp ?? ""
+                        )
+                        FindMyPhoneControlView(module: appState.findMyPhone, deviceId: deviceId)
+                        VirtualAvBridgeView(bridge: appState.avBridge, deviceId: deviceId)
+                    } else {
+                        emptyPairPrompt
+                    }
+                }
+                .padding(18)
+            }
+
+        case .iphoneWebShare:
+            WebCompanionShareView(server: appState.webCompanion)
+
+        case .settings:
+            settingsView
+        }
+    }
+
+    // MARK: - Overview & AirDrop Radar
+
+    @ViewBuilder
+    private func overviewAndRadarView(deviceId: String) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if !deviceId.isEmpty {
+                    IncomingCallBannerView(module: appState.smsAndCall, deviceId: deviceId)
+                }
+
+                // AirDrop Radar Card
+                ZStack {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .stroke(isRadarDropTargeted ? cobalt : Color.primary.opacity(0.08), lineWidth: isRadarDropTargeted ? 1.5 : 0.5)
+                        )
+
+                    VStack(spacing: 16) {
+                        ZStack {
+                            ForEach([190.0, 130.0, 74.0], id: \.self) { diameter in
+                                Circle()
+                                    .stroke(Color.primary.opacity(0.07), lineWidth: 0.75)
+                                    .frame(width: diameter, height: diameter)
+                            }
+
+                            // Center Mac Node
+                            VStack(spacing: 4) {
+                                Image(systemName: "laptopcomputer")
+                                    .font(.system(size: 24, weight: .light))
+                                    .foregroundStyle(cobalt)
+                                Text(Host.current().localizedName ?? "This Mac")
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            // Paired Android Device Nodes around radar
+                            ForEach(Array(trustStore.pairedDevices.enumerated()), id: \.element.id) { idx, dev in
+                                let angle = Double(idx) * (2.0 * .pi / Double(max(1, trustStore.pairedDevices.count))) - .pi / 4
+                                let radius: CGFloat = 86
+                                let pill = appState.transportPillText(for: dev.deviceId)
+
+                                VStack(spacing: 4) {
+                                    ZStack {
+                                        Circle()
+                                            .fill(pill.isConnected ? emerald.opacity(0.16) : Color.secondary.opacity(0.12))
+                                            .frame(width: 44, height: 44)
+                                            .overlay(Circle().stroke(pill.isConnected ? emerald : Color.secondary.opacity(0.3), lineWidth: 1))
+                                        Image(systemName: "iphone")
+                                            .font(.system(size: 18, weight: .medium))
+                                            .foregroundStyle(pill.isConnected ? emerald : .secondary)
+                                    }
+                                    Text(dev.deviceName)
+                                        .font(.caption2.weight(.semibold))
+                                        .lineLimit(1)
+                                }
+                                .offset(x: cos(angle) * radius, y: sin(angle) * radius)
+                                .onTapGesture {
+                                    appState.selectedDeviceId = dev.deviceId
+                                }
+                            }
+                        }
+                        .frame(height: 220)
+
+                        Text(isRadarDropTargeted
+                             ? "Drop files here to send immediately via AirDrop"
+                             : "Drag & drop files or folders anywhere onto the radar to transfer to your active Android phone.")
+                            .font(.subheadline)
+                            .foregroundStyle(isRadarDropTargeted ? cobalt : .secondary)
+                            .multilineTextAlignment(.center)
+                    }
+                    .padding(20)
+                }
+                .onDrop(of: [.fileURL], isTargeted: $isRadarDropTargeted) { providers in
+                    guard !deviceId.isEmpty else { return false }
+                    for provider in providers where provider.canLoadObject(ofClass: URL.self) {
+                        _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                            guard let url else { return }
+                            Task { @MainActor in
+                                appState.fileSync.sendFiles([url], toDeviceId: deviceId)
+                            }
+                        }
+                    }
+                    return true
+                }
+
+                // Continuity Status Row (Battery + DND + Quick Actions)
+                if !deviceId.isEmpty {
+                    HStack(alignment: .top, spacing: 14) {
+                        SystemStatusMenuView(module: appState.systemSync, deviceId: deviceId)
+                            .frame(maxWidth: .infinity)
+
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("Quick Continuity")
+                                .font(.headline)
+                            HStack(spacing: 8) {
+                                Button("Sync Notifications") {
+                                    appState.notifications.requestSync(fromDeviceId: deviceId)
+                                }
+                                .buttonStyle(.bordered)
+                                Button("Backup Photos") {
+                                    appState.fileSync.triggerPhotoBackupNow(deviceId: deviceId)
+                                }
+                                .buttonStyle(.bordered)
+                                Button("iPhone Web QR") {
+                                    selectedSection = .iphoneWebShare
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(cobalt)
+                            }
+                        }
+                        .padding(14)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
+                    }
+                } else {
+                    emptyPairPrompt
+                }
+            }
+            .padding(20)
+        }
+    }
+
+    // MARK: - Settings & "Reset & Re-Pair"
+
+    private var settingsView: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Paired Devices & Trust Store")
+                    .font(.title3.bold())
+
+                if trustStore.pairedDevices.isEmpty {
+                    Text("No Android devices paired yet.")
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(trustStore.pairedDevices) { dev in
+                        HStack(spacing: 12) {
+                            Image(systemName: "iphone")
+                                .font(.title2)
+                                .foregroundStyle(cobalt)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(dev.deviceName).font(.headline)
+                                Text("\(dev.deviceModel) • IP: \(dev.lastKnownIp ?? "mDNS/USB") • Pin: \(dev.certFingerprint.prefix(12))…")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Reset & Re-Pair") {
+                                trustStore.unpair(deviceId: dev.deviceId)
+                                showPairingSheet = true
+                            }
+                            .buttonStyle(.bordered)
+
+                            Button("Remove", role: .destructive) {
+                                trustStore.unpair(deviceId: dev.deviceId)
+                            }
+                            .buttonStyle(.bordered)
+                        }
+                        .padding(12)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+                        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+                    }
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Transfer & Continuity Preferences")
+                        .font(.headline)
+                    Toggle("Auto-Accept Files from Trusted Paired Devices", isOn: $appState.fileSync.autoAcceptTrustedDevices)
+                    Toggle("Auto-Sync Clipboard Bidirectionally", isOn: $appState.clipboard.autoSyncEnabled)
+                    Text("Photo Backup Folder: ~/Pictures/DroidLink Backup")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text("DroidLink v2.0.0 • Protocol v\(DroidLinkPorts.protocolVersion) • Mutual TLS 1.3")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(22)
+        }
+    }
+
+    private var emptyPairPrompt: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "qrcode")
+                .font(.system(size: 40, weight: .light))
+                .foregroundStyle(cobalt)
+            Text("Pair Your Android Phone")
+                .font(.title3.weight(.semibold))
+            Text("Scan the compact QR code from DroidLink on Android for sub-second mutual-TLS pairing.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 340)
+            Button("Show Pairing QR") {
+                showPairingSheet = true
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(cobalt)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(32)
+    }
+
+    private var sidebarFooter: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("DroidLink 2.0")
+                    .font(.caption.weight(.semibold))
+                Text("\(trustStore.pairedDevices.count) paired device(s)")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button {
+                showPairingSheet = true
+            } label: {
+                Image(systemName: "plus.circle.fill")
+                    .foregroundStyle(cobalt)
+            }
+            .buttonStyle(.plain)
+            .help("Pair another Android device")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial)
+        .overlay(Divider(), alignment: .top)
+    }
+}
+=== END FILE ===
+
+=== FILE: android/app/src/main/java/com/droidlink/app/ui/Theme.kt ===
+package com.droidlink.app.ui
+
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+
+object DroidLinkColors {
+    // Dark palette (#0B0F17 canvas, refined neutral-slate + cobalt/emerald)
+    val DarkBackground = Color(0xFF0B0F17)
+    val DarkSurface = Color(0xFF111827)
+    val DarkSurfaceVariant = Color(0xFF1E293B)
+    val DarkOutline = Color(0xFF334155)
+    val DarkOnSurface = Color(0xFFF1F5F9)
+    val DarkOnSurfaceVariant = Color(0xFF94A3B8)
+
+    // Light palette (#F8FAFC canvas, crisp hairline surfaces)
+    val LightBackground = Color(0xFFF8FAFC)
+    val LightSurface = Color(0xFFFFFFFF)
+    val LightSurfaceVariant = Color(0xFFF1F5F9)
+    val LightOutline = Color(0xFFE2E8F0)
+    val LightOnSurface = Color(0xFF0F172A)
+    val LightOnSurfaceVariant = Color(0xFF64748B)
+
+    // Continuity Accents
+    val CobaltDark = Color(0xFF3B82F6)
+    val CobaltLight = Color(0xFF2563EB)
+    val EmeraldDark = Color(0xFF10B981)
+    val EmeraldLight = Color(0xFF059669)
+    val Amber = Color(0xFFF59E0B)
+    val Danger = Color(0xFFEF4444)
+}
+
+private val DarkColors = darkColorScheme(
+    primary = DroidLinkColors.CobaltDark,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFF1E3A5F),
+    onPrimaryContainer = Color(0xFFDBEAFE),
+    secondary = DroidLinkColors.EmeraldDark,
+    onSecondary = Color(0xFF022C22),
+    secondaryContainer = Color(0xFF064E3B),
+    onSecondaryContainer = Color(0xFFD1FAE5),
+    background = DroidLinkColors.DarkBackground,
+    onBackground = DroidLinkColors.DarkOnSurface,
+    surface = DroidLinkColors.DarkSurface,
+    onSurface = DroidLinkColors.DarkOnSurface,
+    surfaceVariant = DroidLinkColors.DarkSurfaceVariant,
+    onSurfaceVariant = DroidLinkColors.DarkOnSurfaceVariant,
+    outline = DroidLinkColors.DarkOutline,
+    error = DroidLinkColors.Danger
+)
+
+private val LightColors = lightColorScheme(
+    primary = DroidLinkColors.CobaltLight,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFDBEAFE),
+    onPrimaryContainer = Color(0xFF1E3A8A),
+    secondary = DroidLinkColors.EmeraldLight,
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFD1FAE5),
+    onSecondaryContainer = Color(0xFF064E3B),
+    background = DroidLinkColors.LightBackground,
+    onBackground = DroidLinkColors.LightOnSurface,
+    surface = DroidLinkColors.LightSurface,
+    onSurface = DroidLinkColors.LightOnSurface,
+    surfaceVariant = DroidLinkColors.LightSurfaceVariant,
+    onSurfaceVariant = DroidLinkColors.LightOnSurfaceVariant,
+    outline = DroidLinkColors.LightOutline,
+    error = DroidLinkColors.Danger
+)
+
+private val DroidLinkTypography = Typography(
+    headlineSmall = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp),
+    titleLarge = TextStyle(fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.2).sp),
+    titleMedium = TextStyle(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
+    titleSmall = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
+    bodyMedium = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Normal),
+    bodySmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Normal),
+    labelMedium = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium)
+)
+
+@Composable
+fun DroidLinkTheme(
+    darkTheme: Boolean = isSystemInDarkTheme(),
+    content: @Composable () -> Unit
+) {
+    MaterialTheme(
+        colorScheme = if (darkTheme) DarkColors else LightColors,
+        typography = DroidLinkTypography,
+        content = content
+    )
+}
+=== END FILE ===
+
+=== FILE: android/app/src/main/java/com/droidlink/app/ui/DashboardScreen.kt ===
+package com.droidlink.app.ui
+
+import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.OpenableColumns
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.droidlink.app.connection.AndroidConnectionState
+import com.droidlink.app.connection.AutoReconnectEngine
+import com.droidlink.app.control.MediaAndRemoteModule
+import com.droidlink.app.control.PresentationRemoteScreen
+import com.droidlink.app.pairing.DeviceTrustStore
+import com.droidlink.app.system.SystemSyncModule
+import com.droidlink.app.transfer.ClipboardHistoryModule
+import com.droidlink.app.transfer.FileAndFolderSyncModule
+
+private enum class AndroidDashboardTab(val label: String) {
+    HOME("Home"),
+    CLIPBOARD("Clipboard"),
+    REMOTE("Remote"),
+    PERMISSIONS("Permissions")
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun DashboardScreen(
+    trustStore: DeviceTrustStore,
+    reconnectEngine: AutoReconnectEngine,
+    clipboardModule: ClipboardHistoryModule,
+    fileSyncModule: FileAndFolderSyncModule,
+    mediaAndRemoteModule: MediaAndRemoteModule,
+    systemSyncModule: SystemSyncModule,
+    onOpenQrScanner: () -> Unit
+) {
+    val context = LocalContext.current
+    val connectionState by reconnectEngine.state.collectAsState()
+    val pairedMacs by trustStore.pairedDevices.collectAsState()
+    val macBattery by systemSyncModule.macBattery.collectAsState()
+    val transfers by fileSyncModule.transfers.collectAsState()
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var quickLinkText by remember { mutableStateOf("") }
+    var autoBackupEnabled by remember { mutableStateOf(fileSyncModule.autoPhotoBackupEnabled) }
+
+    val multiFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        uris.forEach { uri ->
+            val (name, size) = queryFileMeta(context, uri)
+            val mime = context.contentResolver.getType(uri) ?: "application/octet-stream"
+            fileSyncModule.sendUriToMac(uri = uri, fileName = name, mimeType = mime, sizeBytes = size)
+        }
+    }
+
+    DroidLinkTheme {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("DroidLink", style = MaterialTheme.typography.titleLarge)
+                            Text(
+                                text = connectionHeadline(connectionState),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = connectionAccentColor(connectionState)
+                            )
+                        }
+                    },
+                    actions = {
+                        FilledTonalButton(
+                            onClick = onOpenQrScanner,
+                            modifier = Modifier.padding(end = 12.dp)
+                        ) {
+                            Text(if (pairedMacs.isEmpty()) "Pair Mac" else "Re-Pair")
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    )
+                )
+            },
+            bottomBar = {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    AndroidDashboardTab.entries.forEachIndexed { index, tab ->
+                        NavigationBarItem(
+                            selected = selectedTab == index,
+                            onClick = { selectedTab = index },
+                            icon = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (selectedTab == index) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
+                                        )
+                                )
+                            },
+                            label = { Text(tab.label) }
+                        )
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                when (AndroidDashboardTab.entries[selectedTab]) {
+                    AndroidDashboardTab.HOME -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            item {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                MacHeroConnectionCard(
+                                    state = connectionState,
+                                    pairedMacName = pairedMacs.firstOrNull()?.deviceName,
+                                    macBatteryPercent = macBattery?.levelPercent,
+                                    macCharging = macBattery?.isCharging == true,
+                                    onReconnect = { reconnectEngine.startReconnectLoop(resetBackoff = true) },
+                                    onPair = onOpenQrScanner
+                                )
+                            }
+
+                            // AirDrop Radar + Send Files
+                            item {
+                                AirDropRadarCard(
+                                    isConnected = connectionState is AndroidConnectionState.Connected,
+                                    targetName = pairedMacs.firstOrNull()?.deviceName ?: "No Mac Paired",
+                                    onSendFiles = { multiFilePicker.launch(arrayOf("*/*")) }
+                                )
+                            }
+
+                            // Quick Open Link on Mac
+                            item {
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+                                ) {
+                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        Text("Open Link or Text on Mac", style = MaterialTheme.typography.titleMedium)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            OutlinedTextField(
+                                                value = quickLinkText,
+                                                onValueChange = { quickLinkText = it },
+                                                modifier = Modifier.weight(1f),
+                                                singleLine = true,
+                                                placeholder = { Text("https://…") }
+                                            )
+                                            Button(
+                                                enabled = quickLinkText.isNotBlank(),
+                                                onClick = {
+                                                    fileSyncModule.openLinkOnMac(quickLinkText.trim())
+                                                    quickLinkText = ""
+                                                }
+                                            ) { Text("Open") }
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Auto Photo Backup Toggle Card
+                            item {
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("Auto Photo Backup (Wi-Fi)", style = MaterialTheme.typography.titleMedium)
+                                            Text(
+                                                text = "Silently backs up new photos to Mac ~/Pictures/DroidLink Backup",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Switch(
+                                            checked = autoBackupEnabled,
+                                            onCheckedChange = { enabled ->
+                                                autoBackupEnabled = enabled
+                                                fileSyncModule.autoPhotoBackupEnabled = enabled
+                                                if (enabled) fileSyncModule.startAutoPhotoBackupObserver()
+                                                else fileSyncModule.stopAutoPhotoBackupObserver()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Active Transfers
+                            if (transfers.isNotEmpty()) {
+                                item { Text("Recent Transfers", style = MaterialTheme.typography.titleMedium) }
+                                items(transfers.take(6), key = { it.transferId }) { tx ->
+                                    Card(
+                                        shape = RoundedCornerShape(14.dp),
+                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                Text(tx.fileName, style = MaterialTheme.typography.titleSmall)
+                                                Text(tx.status, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            }
+                                            LinearProgressIndicator(
+                                                progress = { (tx.bytesTransferred.toFloat() / tx.totalBytes.coerceAtLeast(1L)).coerceIn(0f, 1f) },
+                                                modifier = Modifier.fillMaxWidth()
+                                            )
+                                            Text(
+                                                text = String.format("%.1f MB/s", tx.speedMBps),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            item { Spacer(modifier = Modifier.height(12.dp)) }
+                        }
+                    }
+
+                    AndroidDashboardTab.CLIPBOARD -> {
+                        AndroidClipboardHistoryTab(clipboardModule)
+                    }
+
+                    AndroidDashboardTab.REMOTE -> {
+                        PresentationRemoteScreen(module = mediaAndRemoteModule)
+                    }
+
+                    AndroidDashboardTab.PERMISSIONS -> {
+                        PermissionManagerTab()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MacHeroConnectionCard(
+    state: AndroidConnectionState,
+    pairedMacName: String?,
+    macBatteryPercent: Int?,
+    macCharging: Boolean,
+    onReconnect: () -> Unit,
+    onPair: () -> Unit
+) {
+    val accent = connectionAccentColor(state)
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = pairedMacName ?: "No Mac Paired",
+                        style = MaterialTheme.typography.headlineSmall
+                    )
+                    Text(
+                        text = when (state) {
+                            is AndroidConnectionState.Connected -> "${state.transport.uppercase()} • ${state.endpoint}"
+                            is AndroidConnectionState.Probing -> "Reconnecting… (attempt ${state.attempt}, retry ${state.nextRetrySeconds}s)"
+                            is AndroidConnectionState.Pairing -> "Pairing with ${state.targetName}…"
+                            is AndroidConnectionState.RepairRequired -> state.reason
+                            AndroidConnectionState.Disconnected -> "Searching for Mac over Wi-Fi & USB…"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = accent.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = connectionHeadline(state),
+                        color = accent,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
+            if (macBatteryPercent != null) {
+                Text(
+                    text = "Mac Battery: $macBatteryPercent%" + if (macCharging) " ⚡ Charging" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (state !is AndroidConnectionState.Connected && pairedMacName != null) {
+                    Button(modifier = Modifier.weight(1f), onClick = onReconnect) {
+                        Text("Reconnect Now")
+                    }
+                }
+                OutlinedButton(modifier = Modifier.weight(1f), onClick = onPair) {
+                    Text(if (pairedMacName == null) "Scan Mac QR" else "Switch / Re-Pair")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AirDropRadarCard(
+    isConnected: Boolean,
+    targetName: String,
+    onSendFiles: () -> Unit
+) {
+    val ringColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+    val nodeColor = if (isConnected) DroidLinkColors.EmeraldDark else DroidLinkColors.CobaltDark
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(modifier = Modifier.size(150.dp), contentAlignment = Alignment.Center) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val center = Offset(size.width / 2f, size.height / 2f)
+                    listOf(0.48f, 0.34f, 0.20f).forEach { factor ->
+                        drawCircle(
+                            color = ringColor,
+                            radius = size.minDimension * factor,
+                            center = center,
+                            style = Stroke(width = 1.5f)
+                        )
+                    }
+                    drawCircle(color = nodeColor.copy(alpha = 0.18f), radius = 26.dp.toPx(), center = center)
+                    drawCircle(color = nodeColor, radius = 9.dp.toPx(), center = center)
+                }
+            }
+            Text(
+                text = if (isConnected) "AirDrop Ready -> $targetName" else "Waiting for Mac on LAN/USB",
+                style = MaterialTheme.typography.titleSmall
+            )
+            Button(
+                modifier = Modifier.fillMaxWidth(),
+                enabled = isConnected,
+                onClick = onSendFiles
+            ) {
+                Text("Send Photos, Videos & Files")
+            }
+        }
+    }
+}
+
+@Composable
+private fun AndroidClipboardHistoryTab(module: ClipboardHistoryModule) {
+    val history by module.history.collectAsState()
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(history, query) { module.searchHistory(query) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Clipboard History (20)", style = MaterialTheme.typography.titleLarge)
+            FilledTonalButton(onClick = { module.pushCurrentClipboardToMac() }) {
+                Text("Push Now")
+            }
+        }
+
+        OutlinedTextField(
+            value = query,
+            onValueChange = { query = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = { Text("Search clipboard…") }
+        )
+
+        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(filtered, key = { it.entryId }) { item ->
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = item.text ?: "[Image • ${item.mimeType}]",
+                                maxLines = 2,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            Text(
+                                text = item.sourceApp ?: "Synced",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(onClick = { module.copyFromHistory(item, alsoPushToMac = true) }) {
+                            Text("Copy")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PermissionManagerTab() {
+    val context = LocalContext.current
+    var refreshTick by remember { mutableIntStateOf(0) }
+
+    val runtimeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        refreshTick++
+    }
+
+    val runtimePermissions = remember {
+        buildList {
+            add(Manifest.permission.CAMERA)
+            add(Manifest.permission.RECORD_AUDIO)
+            add(Manifest.permission.READ_SMS)
+            add(Manifest.permission.SEND_SMS)
+            add(Manifest.permission.RECEIVE_SMS)
+            add(Manifest.permission.READ_CONTACTS)
+            add(Manifest.permission.READ_PHONE_STATE)
+            add(Manifest.permission.CALL_PHONE)
+            add(Manifest.permission.ANSWER_PHONE_CALLS)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                add(Manifest.permission.POST_NOTIFICATIONS)
+                add(Manifest.permission.READ_MEDIA_IMAGES)
+                add(Manifest.permission.READ_MEDIA_VIDEO)
+            }
+        }
+    }
+
+    val notifListenerGranted = remember(refreshTick) {
+        val enabled = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners").orEmpty()
+        enabled.contains(context.packageName)
+    }
+
+    val dndGranted = remember(refreshTick) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.isNotificationPolicyAccessGranted
+    }
+
+    val grantedRuntimeCount = remember(refreshTick) {
+        runtimePermissions.count {
+            ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text("Permission Manager", style = MaterialTheme.typography.titleLarge)
+            Text(
+                text = "Grant access so DroidLink can mirror notifications, SMS, calls, photos, and DND.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        item {
+            PermissionRowCard(
+                title = "Core Runtime Permissions",
+                subtitle = "$grantedRuntimeCount / ${runtimePermissions.size} granted (SMS, Calls, Camera, Mic, Photos)",
+                granted = grantedRuntimeCount == runtimePermissions.size,
+                onAction = { runtimeLauncher.launch(runtimePermissions.toTypedArray()) }
+            )
+        }
+
+        item {
+            PermissionRowCard(
+                title = "Notification Mirroring & Inline Reply",
+                subtitle = "Required for NotificationSyncModule and Media Controls",
+                granted = notifListenerGranted,
+                onAction = {
+                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }
+            )
+        }
+
+        item {
+            PermissionRowCard(
+                title = "Do Not Disturb (DND) Sync",
+                subtitle = "Allows two-way Focus / DND synchronization with Mac",
+                granted = dndGranted,
+                onAction = {
+                    context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PermissionRowCard(
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    onAction: () -> Unit
+) {
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleMedium)
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            if (granted) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = DroidLinkColors.EmeraldDark.copy(alpha = 0.15f)
+                ) {
+                    Text(
+                        text = "Granted",
+                        color = DroidLinkColors.EmeraldDark,
+                        style = MaterialTheme.typography.labelMedium,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            } else {
+                Button(onClick = onAction) { Text("Grant") }
+            }
+        }
+    }
+}
+
+private fun connectionHeadline(state: AndroidConnectionState): String = when (state) {
+    is AndroidConnectionState.Connected -> "Connected"
+    is AndroidConnectionState.Probing -> "Reconnecting…"
+    is AndroidConnectionState.Pairing -> "Pairing…"
+    is AndroidConnectionState.RepairRequired -> "Re-Pair Required"
+    AndroidConnectionState.Disconnected -> "Searching…"
+}
+
+private fun connectionAccentColor(state: AndroidConnectionState): Color = when (state) {
+    is AndroidConnectionState.Connected -> DroidLinkColors.EmeraldDark
+    is AndroidConnectionState.RepairRequired -> DroidLinkColors.Danger
+    else -> DroidLinkColors.Amber
+}
+
+private fun queryFileMeta(context: Context, uri: Uri): Pair<String, Long> {
+    var name = "shared_file"
+    var size = 0L
+    context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+        if (c.moveToFirst()) {
+            val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
+            if (nameIdx >= 0) name = c.getString(nameIdx) ?: name
+            if (sizeIdx >= 0) size = c.getLong(sizeIdx)
+        }
+    }
+    return name to size
+}
+=== END FILE ===
+
+=== FILE: android/app/src/main/AndroidManifest.xml ===
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    package="com.droidlink.app">
+
+    <!-- Network & Discovery -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+
+    <!-- Foreground Services & Reliability -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+
+    <!-- QR Scanner, Virtual Webcam, Virtual Mic & Flashlight Strobe -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- Communication Suite (SMS / MMS / Contacts / Calls) -->
+    <uses-permission android:name="android.permission.READ_SMS" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.RECEIVE_SMS" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.ANSWER_PHONE_CALLS" />
+    <uses-permission android:name="android.permission.READ_CALL_LOG" />
+
+    <!-- Auto Photo Backup & Media -->
+    <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
+    <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+
+    <!-- Do Not Disturb Sync -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.flash" android:required="false" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+
+    <application
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="DroidLink"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Material3.DayNight.NoActionBar"
+        tools:targetApi="34">
+
+        <!-- Main Continuity Dashboard Activity -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Find My Phone Full-Screen Lockscreen Alert Activity -->
+        <activity
+            android:name=".control.FindMyPhoneAlertActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:showOnLockScreen="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
+
+        <!-- Notification Mirroring, Inline Reply & Media Session Listener -->
+        <service
+            android:name=".communication.DroidLinkNotificationListenerService"
+            android:exported="true"
+            android:label="DroidLink Notifications"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <!-- Quick Settings Tile: Send Clipboard to Mac -->
+        <service
+            android:name=".transfer.DroidLinkClipboardTileService"
+            android:exported="true"
+            android:icon="@android:drawable/ic_menu_share"
+            android:label="Sync Clipboard"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <!-- FileProvider for Safe File Sharing -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+    </application>
+</manifest>
+=== END FILE ===
+
+=== FILE: macos/Info.plist ===
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>DroidLink</string>
+    <key>CFBundleExecutable</key>
+    <string>DroidLink</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.droidlink.macos</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>DroidLink</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>2.0.0</string>
+    <key>CFBundleVersion</key>
+    <string>200</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>LSUIElement</key>
+    <false/>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_droidlink._tcp</string>
+    </array>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>DroidLink discovers and connects to your paired Android phones and serves the local iPhone Web Companion over your Wi-Fi network.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>DroidLink uses Apple Events to integrate Presentation Remote controls and macOS Focus shortcuts.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>DroidLink bridges your Android camera feed as a local webcam preview and virtual camera stream.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>DroidLink routes audio between your Android device and macOS virtual audio devices such as BlackHole.</string>
+    <key>NSUserNotificationAlertStyle</key>
+    <string>banner</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
+</dict>
+</plist>
+=== END FILE ===
