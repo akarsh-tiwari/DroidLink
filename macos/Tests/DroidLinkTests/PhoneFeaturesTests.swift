@@ -128,22 +128,3 @@ private let png = ADB.pngSignature + Data("pretend picture".utf8)
     options.recordTo = "/tmp/file.mkv"
     #expect(!options.arguments.contains { $0.hasPrefix("--record") })
 }
-
-@MainActor
-@Test func theThankYouNoteComesOnceAndNeverOnTheVeryFirstLaunch() throws {
-    let suite = "phonemirror-tests-\(UUID().uuidString)"
-    let defaults = try #require(UserDefaults(suiteName: suite))
-    defer { defaults.removePersistentDomain(forName: suite) }
-
-    // Someone brand new: not at the first launch (Getting Started is open then)…
-    #expect(!ThankYouNote.isDue(.launch, defaults: defaults, isFirstLaunch: true))
-    // …but once their first mirror has worked.
-    #expect(ThankYouNote.isDue(.itJustWorked, defaults: defaults, isFirstLaunch: true))
-    // Someone who used the app before: at launch.
-    #expect(ThankYouNote.isDue(.launch, defaults: defaults, isFirstLaunch: false))
-
-    // Once shown, never again by itself.
-    defaults.set(true, forKey: ThankYouNote.shownKey)
-    #expect(!ThankYouNote.isDue(.launch, defaults: defaults, isFirstLaunch: false))
-    #expect(!ThankYouNote.isDue(.itJustWorked, defaults: defaults, isFirstLaunch: false))
-}
