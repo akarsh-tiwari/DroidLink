@@ -2,16 +2,21 @@ package com.macconnect.app.transfer
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Environment
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
+import android.util.Base64
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
 import com.macconnect.app.protocol.*
 import com.macconnect.app.security.IdentityStore
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
@@ -45,6 +50,9 @@ data class TransferJob(
     val isOutbound: Boolean,
     val peerName: String,
     val fileNames: List<String>,
+    val mimeTypes: List<String> = emptyList(),
+    val previewBase64List: List<String> = emptyList(),
+    val containsFolders: Boolean = false,
     val totalBytes: Long,
     val transferredBytes: Long,
     val bytesPerSecond: Long = 0L,
@@ -54,19 +62,27 @@ data class TransferJob(
     val savedPaths: List<String> = emptyList(),
     val retrySources: List<OutboundStreamSource> = emptyList()
 ) {
-    enum class State { WAITING, TRANSFERRING, COMPLETED, CANCELLED, FAILED }
+    enum class State { AWAITING_ACCEPTANCE, WAITING, TRANSFERRING, COMPLETED, CANCELLED, FAILED }
 
     val progressFraction: Float
         get() = if (totalBytes > 0L) (transferredBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f) else 0f
 
     val canRetry: Boolean
         get() = isOutbound && retrySources.isNotEmpty() && (state == State.FAILED || state == State.CANCELLED)
+
+    val summaryTitle: String
+        get() = when {
+            fileNames.size == 1 -> fileNames.first()
+            containsFolders -> "${fileNames.size} items (folder)"
+            else -> "${fileNames.size} items"
+        }
 }
 
 /**
- * Multi-threaded TLS 1.3 chunked file transfer engine supporting parallel stream lanes,
- * deterministic `.part` byte-offset resume (`BinaryStatus.RESUME_OFFSET`), subfolder structure
- * preservation inside `Downloads/Mac-connect`, SHA-256 verification, and automatic retry on transient drops.
+ * Multi-threaded TLS 1.3 chunked file & folder transfer engine supporting 4 parallel stream lanes,
+ * AirDrop Accept/Decline approval, photo thumbnail previews, SAF folder tree traversal,
+ * deterministic `.part` byte-offset resume (`BinaryStatus.RESUME_OFFSET`), subfolder preservation
+ * inside `Downloads/DroidLink`, SHA-256 verification, and automatic retry on transient drops.
  */
 class TransferCoordinator(
     private val identityStore: IdentityStore,
@@ -128,6 +144,7 @@ class TransferCoordinator(
     private class InboundSession(
         val offer: TransferOfferPayload,
         val saveDir: File,
+        @Volatile var accepted: Boolean,
         @Volatile var job: TransferJob
     ) {
         val bytesReceived = AtomicLong(0L)
@@ -207,7 +224,7 @@ class TransferCoordinator(
                 byteSize = resolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: -1L
             }
             if (byteSize < 0L) return@mapNotNull null
-            val mime = resolver.getType(uri) ?: "application/octet-stream"
+            val mime = resolver.getType(uri) ?: guessMime(displayName)
             OutboundStreamSource(
                 name = InputGuard.sanitizeFileName(displayName),
                 size = byteSize,
@@ -218,6 +235,78 @@ class TransferCoordinator(
         }
         if (sources.isNotEmpty()) {
             startOutboundSources(sources, peerName, peerHost, senderLabel)
+        }
+    }
+
+    /**
+     * Streams an entire Android SAF directory tree (`ActivityResultContracts.OpenDocumentTree`) recursively to Mac,
+     * preserving subfolder hierarchy inside `~/Downloads/` via `relativePath`.
+     */
+    fun sendAndroidFolderTree(context: Context, treeUri: Uri, peerName: String, peerHost: String, senderLabel: String) {
+        val appCtx = context.applicationContext
+        acceptorPool.execute {
+            val resolver = appCtx.contentResolver
+            val rootDocId = try { DocumentsContract.getTreeDocumentId(treeUri) } catch (_: Exception) { null } ?: return@execute
+            val rootDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootDocId)
+            var rootName = "SharedFolder"
+            try {
+                resolver.query(rootDocUri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) rootName = InputGuard.sanitizeFileName(c.getString(0))
+                }
+            } catch (_: Exception) {
+            }
+
+            val sources = mutableListOf<OutboundStreamSource>()
+
+            fun walk(docId: String, currentRelPath: String, depth: Int) {
+                if (depth > 7 || sources.size >= WireProtocol.MAX_FILES_PER_OFFER) return
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId)
+                val projection = arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE
+                )
+                val childDirs = mutableListOf<Pair<String, String>>()
+                try {
+                    resolver.query(childrenUri, projection, null, null, null)?.use { cursor ->
+                        while (cursor.moveToNext() && sources.size < WireProtocol.MAX_FILES_PER_OFFER) {
+                            val childId = cursor.getString(0) ?: continue
+                            val rawName = cursor.getString(1) ?: "file"
+                            val cleanName = InputGuard.sanitizeFileName(rawName)
+                            val mime = cursor.getString(2) ?: "application/octet-stream"
+                            val size = if (!cursor.isNull(3)) cursor.getLong(3) else -1L
+
+                            if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                                childDirs.add(childId to "$currentRelPath/$cleanName")
+                            } else {
+                                val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId)
+                                val resolvedSize = if (size >= 0L) size else (resolver.openAssetFileDescriptor(docUri, "r")?.use { it.length } ?: -1L)
+                                if (resolvedSize >= 0L) {
+                                    sources.add(
+                                        OutboundStreamSource(
+                                            name = cleanName,
+                                            size = resolvedSize,
+                                            mimeType = mime,
+                                            relativePath = InputGuard.sanitizeRelativeFolder(currentRelPath),
+                                            openStream = { resolver.openInputStream(docUri) }
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+                for ((subId, subRel) in childDirs) {
+                    walk(subId, subRel, depth + 1)
+                }
+            }
+
+            walk(rootDocId, rootName, 0)
+            if (sources.isNotEmpty()) {
+                startOutboundSources(sources, peerName, peerHost, senderLabel)
+            }
         }
     }
 
@@ -260,11 +349,22 @@ class TransferCoordinator(
         acceptorPool.execute {
             val descriptors = mutableListOf<TransferFileDescriptor>()
             val sourceMap = mutableMapOf<String, OutboundStreamSource>()
+            val previews = mutableListOf<String>()
+            var hasFolders = false
             var totalBytes = 0L
 
             for (src in sources) {
                 val hash = computeSha256(src.openStream) ?: continue
                 val fileId = UUID.randomUUID().toString()
+                val rel = InputGuard.sanitizeRelativeFolder(src.relativePath)
+                if (rel != null) hasFolders = true
+
+                var thumbB64: String? = null
+                if (previews.size < 3 && src.mimeType.startsWith("image/") && src.size in 1..(20L * 1024L * 1024L)) {
+                    thumbB64 = makeThumbnailBase64(src.openStream)
+                    if (thumbB64 != null) previews.add(thumbB64)
+                }
+
                 descriptors.add(
                     TransferFileDescriptor(
                         fileId = fileId,
@@ -272,7 +372,8 @@ class TransferCoordinator(
                         size = src.size,
                         mimeType = src.mimeType,
                         sha256 = hash,
-                        relativePath = InputGuard.sanitizeRelativeFolder(src.relativePath)
+                        relativePath = rel,
+                        previewBase64 = thumbB64
                     )
                 )
                 sourceMap[fileId] = src
@@ -295,6 +396,9 @@ class TransferCoordinator(
                 isOutbound = true,
                 peerName = peerName,
                 fileNames = descriptors.map { it.name },
+                mimeTypes = descriptors.map { it.mimeType },
+                previewBase64List = previews,
+                containsFolders = hasFolders,
                 totalBytes = totalBytes,
                 transferredBytes = 0L,
                 state = TransferJob.State.WAITING,
@@ -477,7 +581,7 @@ class TransferCoordinator(
         onJobUpdated?.invoke(s.job)
     }
 
-    fun handleInboundOffer(offer: TransferOfferPayload) {
+    fun handleInboundOffer(offer: TransferOfferPayload, autoAcceptTrusted: Boolean = true) {
         if (offer.files.isEmpty() || offer.files.size > WireProtocol.MAX_FILES_PER_OFFER) {
             sendDecision?.invoke(TransferDecisionPayload(offer.sessionId, false, "Invalid file count", boundPort))
             return
@@ -487,18 +591,42 @@ class TransferCoordinator(
             sendDecision?.invoke(TransferDecisionPayload(offer.sessionId, false, "Insufficient free space on Android", boundPort))
             return
         }
+        val previews = offer.files.mapNotNull { it.previewBase64 }.filter { it.length <= 48_000 }.take(4)
+        val hasFolders = offer.files.any { !it.relativePath.isNullOrBlank() }
+
         val job = TransferJob(
             sessionId = offer.sessionId,
             isOutbound = false,
             peerName = InputGuard.sanitizeLabel(offer.senderName, "Mac"),
             fileNames = offer.files.map { InputGuard.sanitizeFileName(it.name) },
+            mimeTypes = offer.files.map { it.mimeType },
+            previewBase64List = previews,
+            containsFolders = hasFolders,
             totalBytes = offer.totalBytes,
             transferredBytes = 0L,
-            state = TransferJob.State.TRANSFERRING
+            state = if (autoAcceptTrusted) TransferJob.State.TRANSFERRING else TransferJob.State.AWAITING_ACCEPTANCE
         )
-        inboundSessions[offer.sessionId] = InboundSession(offer, saveDir, job)
+        inboundSessions[offer.sessionId] = InboundSession(offer, saveDir, autoAcceptTrusted, job)
         onJobUpdated?.invoke(job)
-        sendDecision?.invoke(TransferDecisionPayload(offer.sessionId, true, null, boundPort))
+        if (autoAcceptTrusted) {
+            sendDecision?.invoke(TransferDecisionPayload(offer.sessionId, true, null, boundPort))
+        }
+    }
+
+    fun acceptInboundSession(sessionId: String) {
+        val s = inboundSessions[sessionId] ?: return
+        if (s.accepted) return
+        s.accepted = true
+        s.job = s.job.copy(state = TransferJob.State.TRANSFERRING)
+        onJobUpdated?.invoke(s.job)
+        sendDecision?.invoke(TransferDecisionPayload(sessionId, true, null, boundPort))
+    }
+
+    fun declineInboundSession(sessionId: String) {
+        val s = inboundSessions.remove(sessionId) ?: return
+        s.job = s.job.copy(state = TransferJob.State.CANCELLED, bytesPerSecond = 0L, etaSeconds = null)
+        onJobUpdated?.invoke(s.job)
+        sendDecision?.invoke(TransferDecisionPayload(sessionId, false, "Declined on Android", boundPort))
     }
 
     fun cancelSession(sessionId: String) {
@@ -509,9 +637,14 @@ class TransferCoordinator(
             sendCancel?.invoke(TransferCancelPayload(sessionId, "Cancelled on Android"))
         }
         inboundSessions.remove(sessionId)?.let { s ->
+            val wasWaiting = !s.accepted
             s.job = s.job.copy(state = TransferJob.State.CANCELLED, bytesPerSecond = 0L, etaSeconds = null)
             onJobUpdated?.invoke(s.job)
-            sendCancel?.invoke(TransferCancelPayload(sessionId, "Cancelled on Android"))
+            if (wasWaiting) {
+                sendDecision?.invoke(TransferDecisionPayload(sessionId, false, "Declined on Android", boundPort))
+            } else {
+                sendCancel?.invoke(TransferCancelPayload(sessionId, "Cancelled on Android"))
+            }
         }
     }
 
@@ -554,7 +687,7 @@ class TransferCoordinator(
 
             val session = inboundSessions[header.sessionId]
             val expected = session?.offer?.files?.firstOrNull { it.fileId == header.fileId }
-            if (session == null || expected == null ||
+            if (session == null || !session.accepted || expected == null ||
                 session.offer.sessionSecret != header.sessionSecret ||
                 expected.size != header.size ||
                 !expected.sha256.equals(header.sha256, ignoreCase = true)
@@ -572,13 +705,11 @@ class TransferCoordinator(
                 return
             }
 
-            // Deterministic .part filename enables exact byte-offset resume across dropped connections
             val part = File(destFolder, ".macconnect-${expected.sha256.take(32).lowercase()}.part")
             val existingLen = if (part.exists() && part.isFile && part.length() in 1 until expected.size) part.length() else 0L
 
             val digest = MessageDigest.getInstance("SHA-256")
             if (existingLen > 0L) {
-                // Hash already-persisted prefix before resuming at exact byte offset
                 FileInputStream(part).use { prev ->
                     val buf = ByteArray(WireProtocol.FILE_CHUNK_SIZE)
                     var left = existingLen
@@ -686,7 +817,14 @@ class TransferCoordinator(
             } catch (_: Exception) {
             }
             if (!autoOpen) return
-            try {
+            openSavedFile(appCtx, file.absolutePath)
+        }
+
+        fun openSavedFile(context: Context, filePath: String): Boolean {
+            val appCtx = context.applicationContext
+            val file = File(filePath)
+            if (!file.exists()) return false
+            return try {
                 val uri = FileProvider.getUriForFile(appCtx, "${appCtx.packageName}.fileprovider", file)
                 val mime = guessMime(file.name)
                 val viewIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -694,7 +832,32 @@ class TransferCoordinator(
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
                 appCtx.startActivity(viewIntent)
+                true
             } catch (_: Exception) {
+                false
+            }
+        }
+
+        private fun makeThumbnailBase64(openStream: () -> InputStream?): String? {
+            return try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                openStream()?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+                var sample = 1
+                while (bounds.outWidth / sample > 120 || bounds.outHeight / sample > 120) {
+                    sample *= 2
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                val decoded = openStream()?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+                val scaled = Bitmap.createScaledBitmap(decoded, 56, 56, true)
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, 65, out)
+                if (scaled !== decoded) decoded.recycle()
+                scaled.recycle()
+                val bytes = out.toByteArray()
+                if (bytes.size <= 24_000) Base64.encodeToString(bytes, Base64.NO_WRAP) else null
+            } catch (_: Throwable) {
+                null
             }
         }
 

@@ -54,7 +54,20 @@ class MacConnectIntegrationTest {
         )
         assertEquals(lanUri, PairingUri.parse(lanUri.toUriString()))
 
-        // Wi-Fi Direct (192.168.49.1), Link-Local P2P (169.254.22.10), and canonical droidlink://pair must succeed
+        // v1.2.1 Ultra-compact 16-char fingerprint prefix QR URI (< 100 chars for <300ms camera lock)
+        val compactUri = PairingUri(
+            deviceId = "a1b2c3d4",
+            deviceName = "MacBook",
+            ip = "192.168.1.42",
+            controlPort = 47921,
+            transferPort = 47922,
+            certFingerprint = "9C9C9C9C9C9C9C9C",
+            token = "TokenAbcDef23456"
+        )
+        assertTrue("Compact QR URI should be < 105 chars, got ${compactUri.toUriString().length}", compactUri.toUriString().length < 105)
+        assertEquals(compactUri, PairingUri.parse(compactUri.toUriString()))
+
+        // Wi-Fi Direct (192.168.49.1), Link-Local P2P (169.254.22.10), and canonical legacy v1 droidlink://pair must succeed
         assertNotNull(PairingUri.parse("droidlink://pair?v=1&id=mac1&name=Mac&ip=192.168.49.1&port=47921&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
         assertNotNull(PairingUri.parse("droidlink://pair?v=1&id=mac1&name=Mac&ip=169.254.22.10&port=47921&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
         assertNotNull(PairingUri.parse("macconnect://pair?v=2&id=mac1&name=Mac&ip=192.168.1.42&port=47921&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
@@ -63,10 +76,11 @@ class MacConnectIntegrationTest {
         assertTrue(InputGuard.isAllowedPeerAddress("fe80::1c2b:3eff:fe4d:5a6b%wlan0"))
         assertFalse(InputGuard.isAllowedPeerAddress("2001:4860:4860::8888"))
 
-        // Public IP, privileged port, unknown scheme, or short fingerprint must fail
+        // Public IP, privileged port, unknown scheme, or <16-char fingerprint must fail
         assertNull(PairingUri.parse("droidlink://pair?v=1&id=mac1&name=Mac&ip=8.8.8.8&port=47921&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
         assertNull(PairingUri.parse("https://pair?v=1&id=mac1&name=Mac&ip=192.168.1.42&port=47921&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
         assertNull(PairingUri.parse("droidlink://pair?v=1&id=mac1&name=Mac&ip=192.168.1.42&port=80&xfer=47922&fp=$fp&token=TokenAbcDef234567"))
+        assertNull(PairingUri.parse("droidlink://pair?d=mac1&n=Mac&i=192.168.1.42&f=ABCD1234&t=TokenAbcDef234567"))
     }
 
     @Test
@@ -208,6 +222,106 @@ class MacConnectIntegrationTest {
 
             clientSession.revokeAndDisconnect(serverIdentity.localDeviceId)
             assertTrue(clientIdentity.loadTrustedDevices().isEmpty())
+        } finally {
+            clientSession.stop()
+            serverSession.stop()
+        }
+    }
+
+    @Test
+    fun `Clean re-pairing overwrites stale certificate and recovers via HELLO_UNTRUSTED after peer trust reset`() {
+        val serverIdentity = IdentityStore.createEphemeralForTest("MacBook-RePair")
+        val clientIdentity = IdentityStore.createEphemeralForTest("Moto-G82-5G")
+
+        // Verify IdentityStore overwrites old pinned cert when same deviceId re-pairs with a new keypair
+        val staleFp = "11".repeat(32)
+        clientIdentity.saveTrustedDevice(
+            TrustedMacDevice(serverIdentity.localDeviceId, "MacBook", "Mac16,1", staleFp, "127.0.0.1", 47921, 47922, 1L, 1L)
+        )
+        assertNotNull(clientIdentity.isTrusted(staleFp))
+
+        val serverSession = PeerSessionManager(
+            identityStore = serverIdentity,
+            deviceDisplayName = "MacBook",
+            deviceModelName = "Mac16,1",
+            osVersionName = "15.2",
+            preferredControlPort = 0
+        )
+        val clientSession = PeerSessionManager(
+            identityStore = clientIdentity,
+            deviceDisplayName = "Motorola G82 5G",
+            deviceModelName = "moto g82 5G",
+            osVersionName = "14",
+            preferredControlPort = 0
+        )
+
+        try {
+            val pair1Done = CountDownLatch(2)
+            serverSession.events = object : PeerSessionManager.Events {
+                override fun onPairingApprovalNeeded(prompt: PendingMacPairingPrompt) {
+                    serverSession.respondToPairingPrompt(prompt.promptId, accept = true)
+                }
+                override fun onMacConnected(mac: TrustedMacDevice, isUsb: Boolean, peerHost: String) {
+                    pair1Done.countDown()
+                }
+            }
+            clientSession.events = object : PeerSessionManager.Events {
+                override fun onMacConnected(mac: TrustedMacDevice, isUsb: Boolean, peerHost: String) {
+                    pair1Done.countDown()
+                }
+            }
+
+            serverSession.start()
+            clientSession.start()
+
+            // Re-pair using compact 16-char fingerprint prefix -> must overwrite staleFp!
+            val compactPrefix = serverIdentity.certificateFingerprint.take(16)
+            clientSession.pairViaQrUri(
+                PairingUri(
+                    deviceId = serverIdentity.localDeviceId.take(8),
+                    deviceName = "MacBook",
+                    ip = "127.0.0.1",
+                    controlPort = serverSession.listeningPort,
+                    transferPort = 47922,
+                    certFingerprint = compactPrefix,
+                    token = "FreshQrToken1234"
+                )
+            )
+            assertTrue("Compact prefix re-pairing failed", pair1Done.await(8, TimeUnit.SECONDS))
+            assertNull("Stale certificate should have been overwritten", clientIdentity.isTrusted(staleFp))
+            assertNotNull("New certificate should be pinned", clientIdentity.isTrusted(serverIdentity.certificateFingerprint))
+            assertEquals(1, clientIdentity.loadTrustedDevices().size)
+
+            // Now simulate Mac clicking "Reset & Re-Pair" (wiping Mac's trust store while Phone still trusts Mac!)
+            clientSession.disconnectActive()
+            serverSession.resetAllTrustAndRestart()
+            assertTrue(serverIdentity.loadTrustedDevices().isEmpty())
+
+            // Phone user taps Reconnect (userInitiated = true) -> Mac replies HELLO_UNTRUSTED -> Phone auto-escalates to PAIR_REQUEST!
+            val recoverLatch = CountDownLatch(2)
+            serverSession.events = object : PeerSessionManager.Events {
+                override fun onPairingApprovalNeeded(prompt: PendingMacPairingPrompt) {
+                    serverSession.respondToPairingPrompt(prompt.promptId, accept = true)
+                }
+                override fun onMacConnected(mac: TrustedMacDevice, isUsb: Boolean, peerHost: String) {
+                    recoverLatch.countDown()
+                }
+            }
+            clientSession.events = object : PeerSessionManager.Events {
+                override fun onMacConnected(mac: TrustedMacDevice, isUsb: Boolean, peerHost: String) {
+                    recoverLatch.countDown()
+                }
+            }
+
+            clientSession.dialMac(
+                host = "127.0.0.1",
+                port = serverSession.listeningPort,
+                expectedFingerprint = null,
+                qrToken = null,
+                initiatePairing = false,
+                userInitiated = true
+            )
+            assertTrue("HELLO_UNTRUSTED automatic re-pair escalation failed", recoverLatch.await(8, TimeUnit.SECONDS))
         } finally {
             clientSession.stop()
             serverSession.stop()

@@ -22,7 +22,7 @@ class TransferNotificationController(context: Context) {
     init {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Mac-connect Active Transfers",
+            "DroidLink Active Transfers",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
             description = "Live speed and ETA indicator shown only during active file transfers"
@@ -34,7 +34,7 @@ class TransferNotificationController(context: Context) {
     fun updateForJob(job: TransferJob) {
         val nm = manager ?: return
         when (job.state) {
-            TransferJob.State.WAITING, TransferJob.State.TRANSFERRING -> {
+            TransferJob.State.AWAITING_ACCEPTANCE, TransferJob.State.WAITING, TransferJob.State.TRANSFERRING -> {
                 val pct = (job.progressFraction * 100f).toInt().coerceIn(0, 100)
                 val speedStr = if (job.bytesPerSecond > 0L) {
                     "${Formatter.formatFileSize(appContext, job.bytesPerSecond)}/s"

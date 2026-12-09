@@ -39,15 +39,10 @@ class MacConnectService : Service() {
             repo.connectionState.collectLatest { state ->
                 val summary = when {
                     state.isConnected && state.activeMac != null -> {
-                        val link = when {
-                            state.isUsbTransport -> "USB Tunnel"
-                            state.isP2pFallback -> "Wi-Fi Direct P2P"
-                            else -> "TLS 1.3 Wi-Fi"
-                        }
-                        "Connected to ${state.activeMac.name} ($link)"
+                        "Connected to ${state.activeMac.name} (${state.transportLabel})"
                     }
-                    state.sleepingIdle -> "Sleeping (awaiting Wi-Fi or Share event)"
-                    else -> "Passive standby (_macconnect._tcp)"
+                    state.sleepingIdle -> "Standby · awaiting Wi-Fi or Share event"
+                    else -> "Searching nearby (_droidlink._tcp)"
                 }
                 val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                 nm?.notify(STATUS_NOTIFICATION_ID, buildStatusNotification(summary))

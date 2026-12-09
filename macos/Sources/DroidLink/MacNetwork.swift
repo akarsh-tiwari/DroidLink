@@ -93,6 +93,64 @@ enum MacNetwork {
         return preferred + others
     }
 
+    /// Returns active IPv4 directed subnet broadcast addresses (plus 255.255.255.255) for Zero-QR UDP discovery beacons.
+    static func localSubnetBroadcastAddresses() -> [String] {
+        var broadcasts: [String] = ["255.255.255.255"]
+        var list: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&list) == 0, let first = list else { return broadcasts }
+        defer { freeifaddrs(list) }
+
+        for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
+            let flags = Int32(entry.pointee.ifa_flags)
+            guard (flags & IFF_UP) != 0,
+                  (flags & IFF_LOOPBACK) == 0,
+                  (flags & IFF_BROADCAST) != 0,
+                  let addr = entry.pointee.ifa_addr,
+                  addr.pointee.sa_family == sa_family_t(AF_INET) else { continue }
+
+            let name = String(cString: entry.pointee.ifa_name)
+            if name.hasPrefix("utun") { continue }
+
+            if let dst = entry.pointee.ifa_dstaddr, dst.pointee.sa_family == sa_family_t(AF_INET) {
+                var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                let ok = dst.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sinPtr in
+                    var inAddr = sinPtr.pointee.sin_addr
+                    return inet_ntop(AF_INET, &inAddr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil
+                }
+                if ok {
+                    let bcast = String(cString: buf)
+                    if !bcast.isEmpty, !broadcasts.contains(bcast) {
+                        broadcasts.insert(bcast, at: 0)
+                    }
+                }
+            } else if let mask = entry.pointee.ifa_netmask, mask.pointee.sa_family == sa_family_t(AF_INET) {
+                let ipU32 = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+                let maskU32 = mask.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr.s_addr }
+                var bcastAddr = in_addr(s_addr: ipU32 | ~maskU32)
+                var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                if inet_ntop(AF_INET, &bcastAddr, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                    let bcast = String(cString: buf)
+                    if !bcast.isEmpty, !broadcasts.contains(bcast) {
+                        broadcasts.insert(bcast, at: 0)
+                    }
+                }
+            }
+        }
+        return broadcasts
+    }
+
+    static func currentTransportBadge(isUSB: Bool, isHotspot: Bool) -> String {
+        if isUSB { return "USB" }
+        if isHotspot { return "Hotspot" }
+        if let band = wifiLink()?.band {
+            switch band {
+            case .ghz5, .ghz6: return "Wi-Fi 5GHz"
+            case .ghz2_4:      return "Wi-Fi 2.4GHz"
+            }
+        }
+        return "Wi-Fi"
+    }
+
     static func computerModel() -> String {
         var size: Int = 0
         sysctlbyname("hw.model", nil, &size, nil, 0)

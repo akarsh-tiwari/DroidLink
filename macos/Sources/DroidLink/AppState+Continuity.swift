@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 
 extension AppState {
 
@@ -27,14 +28,14 @@ extension AppState {
         }
         processQueuedShareExtensionJobs()
 
-        // Periodic USB detection + automatic reconnection loop (runs every 6s with backoff).
+        // Dual-Engine Automatic Reconnect State Machine (2s -> 4s -> 8s adaptive probe + Bonjour + UDP beacon).
         reconnectTimer?.invalidate()
-        let timer = Timer(timeInterval: 6.0, repeats: true) { _ in
+        let timer = Timer(timeInterval: 2.0, repeats: true) { _ in
             Task { @MainActor in
                 await AppState.shared.autoReconnectTick()
             }
         }
-        timer.tolerance = 1.5
+        timer.tolerance = 0.4
         RunLoop.main.add(timer, forMode: .common)
         reconnectTimer = timer
     }
@@ -42,8 +43,10 @@ extension AppState {
     private func wireContinuityCallbacks() {
         transferEngine.onListening = { port in
             MainActor.assumeIsolated {
-                AppState.shared.sessionManager.setTransferPort(Int(port))
-                AppState.shared.refreshPairingQR()
+                let s = AppState.shared
+                s.sessionManager.setTransferPort(Int(port))
+                s.syncDiscoveryPresence()
+                s.refreshPairingQR()
             }
         }
         transferEngine.sendControlOffer = { offer in
@@ -72,13 +75,18 @@ extension AppState {
         transferEngine.onJobUpdated = { job in
             MainActor.assumeIsolated {
                 AppState.shared.upsertTransferJob(job)
+                if job.direction == .inbound {
+                    AirDropBannerManager.shared.presentOrUpdate(job)
+                }
             }
         }
 
         discovery.onPeersChanged = { peers in
             MainActor.assumeIsolated {
-                AppState.shared.discoveredPeers = peers
-                AppState.shared.tryAutoConnectDiscoveredTrustedPeer()
+                let s = AppState.shared
+                s.discoveredPeers = peers
+                s.nextReconnectProbeAt = .distantPast
+                s.tryAutoConnectDiscoveredTrustedPeer()
             }
         }
 
@@ -113,19 +121,33 @@ extension AppState {
         var cb = DroidLinkSessionManager.Callbacks()
         cb.onListening = { port in
             MainActor.assumeIsolated {
-                AppState.shared.continuityPort = Int(port)
-                AppState.shared.refreshPairingQR()
+                let s = AppState.shared
+                s.continuityPort = Int(port)
+                s.syncDiscoveryPresence()
+                s.refreshPairingQR()
+            }
+        }
+        cb.onPhaseChanged = { phase in
+            MainActor.assumeIsolated {
+                let s = AppState.shared
+                if s.continuityConnected {
+                    s.continuityPhase = .connected
+                } else {
+                    s.continuityPhase = phase
+                }
             }
         }
         cb.onConnected = { device, transport, peerHost in
             MainActor.assumeIsolated {
                 let s = AppState.shared
                 s.continuityConnected = true
+                s.continuityPhase = .connected
                 s.activeContinuityDevice = device
-                s.continuityTransport = transport
+                s.continuityTransport = (transport == .wifi && peerHost == s.macRouterIP) ? .hotspot : transport
                 s.continuityPeerHost = peerHost
                 s.continuityStatusError = nil
                 s.reconnectBackoffSteps = 0
+                s.nextReconnectProbeAt = .distantPast
                 s.trustedDevices = s.keychain.loadTrustedDevices()
                 s.updateShareExtensionSnapshot()
                 s.processQueuedShareExtensionJobs()
@@ -135,10 +157,14 @@ extension AppState {
             MainActor.assumeIsolated {
                 let s = AppState.shared
                 s.continuityConnected = false
+                s.continuityPhase = s.trustedDevices.isEmpty ? .disconnected : .probing
                 s.activeContinuityDevice = nil
                 s.continuityTransport = nil
                 s.continuityPeerHost = ""
                 s.continuityLatencyMs = nil
+                s.reconnectBackoffSteps = 0
+                s.nextReconnectProbeAt = Date().addingTimeInterval(1.5)
+                s.discovery.broadcastPresenceNow()
                 s.updateShareExtensionSnapshot()
             }
         }
@@ -230,7 +256,8 @@ extension AppState {
         }
         cb.onTransferOffer = { offer, _ in
             MainActor.assumeIsolated {
-                AppState.shared.transferEngine.handleInboundOffer(offer, autoAcceptTrusted: true)
+                let s = AppState.shared
+                s.transferEngine.handleInboundOffer(offer, autoAcceptTrusted: s.autoAcceptTrustedTransfers)
             }
         }
         cb.onTransferDecision = { decision in
@@ -246,9 +273,14 @@ extension AppState {
         }
         cb.onUrlShare = { shared in
             MainActor.assumeIsolated {
+                let s = AppState.shared
                 guard let url = Validation.safeWebURL(shared.url) else { return }
-                AppState.shared.currentLocalActivity = ShareExtensionIPC.publishLocalWebActivity(url: url, title: shared.title)
-                NSWorkspace.shared.open(url)
+                s.currentLocalActivity = ShareExtensionIPC.publishLocalWebActivity(url: url, title: shared.title)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(url.absoluteString, forType: .string)
+                if s.autoOpenReceivedLinks {
+                    NSWorkspace.shared.open(url)
+                }
             }
         }
         cb.onTextShare = { shared in
@@ -261,7 +293,12 @@ extension AppState {
         sessionManager.callbacks = cb
     }
 
-    // MARK: QR Pairing & Device Management
+    private func syncDiscoveryPresence() {
+        let shortFp = String(((try? keychain.ensureIdentity().fingerprint) ?? "").prefix(16))
+        discovery.updateLocalPresence(controlPort: continuityPort, transferPort: transferEngine.port, shortFingerprint: shortFp)
+    }
+
+    // MARK: Compact QR Pairing, Zero-QR Nearby Pairing & Clean Re-Pairing
 
     func refreshPairingQR() {
         let ip = MacNetwork.localLANIPv4Addresses().first ?? "192.168.1.2"
@@ -270,17 +307,22 @@ extension AppState {
             let identity = try keychain.ensureIdentity()
             let token = sessionManager.rotateQRToken()
             droidLinkPairingPIN = sessionManager.currentPairingPIN
+            // Keep QR payload ultra-compact (~85 chars) for large modules & instant sub-second camera focus!
+            let shortId = String(keychain.localDeviceId.prefix(8))
+            let compactName = String(QuickShareReceiver.macName().prefix(18))
+            let shortFp = String(identity.fingerprint.prefix(16))
             let uri = DroidLinkPairingURI(
-                deviceId: keychain.localDeviceId,
-                deviceName: QuickShareReceiver.macName(),
+                deviceId: shortId,
+                deviceName: compactName,
                 ip: ip,
                 controlPort: continuityPort,
                 transferPort: transferEngine.port,
-                certFingerprint: identity.fingerprint,
+                certFingerprint: shortFp,
                 token: token
             )
             droidLinkPairingURI = uri.uriString
             continuityStatusError = nil
+            syncDiscoveryPresence()
         } catch {
             continuityStatusError = "Mac TLS Identity Error: \(error.localizedDescription)"
         }
@@ -296,7 +338,31 @@ extension AppState {
 
     func pairWithDiscoveredPeer(_ peer: DiscoveredDroidLinkPeer) {
         continuityStatusError = nil
-        sessionManager.connectToBonjourEndpoint(peer, initiatePairing: true)
+        let existing = keychain.trustedDevice(byId: peer.deviceId)
+        let certMatches = existing != nil && (peer.shortFingerprint.isEmpty ||
+            existing!.certFingerprint.uppercased().hasPrefix(peer.shortFingerprint.uppercased()))
+        sessionManager.connectToBonjourEndpoint(peer, initiatePairing: !certMatches, userInitiated: true)
+    }
+
+    func connectOrTogglePrimaryDevice() {
+        if continuityConnected {
+            disconnectContinuity()
+            return
+        }
+        reconnectBackoffSteps = 0
+        nextReconnectProbeAt = .distantPast
+        discovery.broadcastPresenceNow()
+        if tryAutoConnectDiscoveredTrustedPeer(userInitiated: true) { return }
+        if let firstTrusted = trustedDevices.first, let ip = firstTrusted.lastKnownIP, Validation.isPrivateLANIPv4(ip) {
+            continuityPhase = .handshaking
+            sessionManager.connectToPeer(host: ip, port: firstTrusted.controlPort, initiatePairing: false, userInitiated: true)
+            return
+        }
+        if let firstNearby = discoveredPeers.first {
+            pairWithDiscoveredPeer(firstNearby)
+            return
+        }
+        showPairing()
     }
 
     func disconnectContinuity() {
@@ -308,7 +374,22 @@ extension AppState {
         trustedDevices = keychain.loadTrustedDevices()
     }
 
-    // MARK: USB Automatic Preference & Reconnection
+    /// Cleanly wipes all pinned trust state, closes stale sockets, rotates tokens, and restarts listeners.
+    func resetAndRePairAll() {
+        if let active = activeContinuityDevice {
+            sessionManager.revokeAndDisconnect(deviceId: active.deviceId)
+        }
+        sessionManager.resetAllTrustAndRestart()
+        trustedDevices = []
+        continuityStatusError = nil
+        reconnectBackoffSteps = 0
+        nextReconnectProbeAt = .distantPast
+        refreshPairingQR()
+        discovery.broadcastPresenceNow()
+        flashHandoffFeedback("Trust reset — ready to pair")
+    }
+
+    // MARK: Dual-Engine USB + Cached-IP + Bonjour/UDP Automatic Reconnect (2s -> 4s -> 8s)
 
     func syncUSBContinuityTunnelIfNeeded() async {
         guard let adb else { return }
@@ -344,43 +425,80 @@ extension AppState {
             devices = await adb.devices()
             await syncUSBContinuityTunnelIfNeeded()
         }
+        macRouterIP = MacNetwork.wifiRouterIP()
         guard autoReconnectEnabled, !continuityConnected else { return }
-        trustedDevices = keychain.loadTrustedDevices()
-        guard !trustedDevices.isEmpty else { return }
 
-        // 1. Prefer USB if plugged in
+        trustedDevices = keychain.loadTrustedDevices()
+        guard !trustedDevices.isEmpty else {
+            if continuityPhase != .handshaking { continuityPhase = .disconnected }
+            return
+        }
+
+        if continuityPhase == .disconnected {
+            continuityPhase = .probing
+        }
+
+        // 1. Always prefer USB tunnel immediately if cable is attached
         if forwardedUSBSerial != nil {
             sessionManager.connectToUSB()
             return
         }
 
-        // 2. Try Bonjour discovered trusted peer
-        if tryAutoConnectDiscoveredTrustedPeer() { return }
+        // 2. Check Bonjour / UDP beacon discovered trusted peers immediately
+        if tryAutoConnectDiscoveredTrustedPeer(userInitiated: false) { return }
 
-        // 3. Exponential-backoff direct reconnect to lastKnownIP
-        reconnectBackoffSteps = min(reconnectBackoffSteps + 1, 6)
-        if reconnectBackoffSteps <= 2 || reconnectBackoffSteps % 2 == 0 {
-            for trusted in trustedDevices {
-                if let ip = trusted.lastKnownIP, Validation.isPrivateLANIPv4(ip) {
-                    sessionManager.connectToPeer(host: ip, port: trusted.controlPort, initiatePairing: false)
-                    break
-                }
+        // 3. Cached IP + Hotspot probe on 2s -> 4s -> 8s exponential schedule
+        let now = Date()
+        guard now >= nextReconnectProbeAt else { return }
+
+        let intervals: [TimeInterval] = [2.0, 4.0, 8.0]
+        let delay = intervals[min(reconnectBackoffSteps, intervals.count - 1)]
+        reconnectBackoffSteps = min(reconnectBackoffSteps + 1, intervals.count - 1)
+        nextReconnectProbeAt = now.addingTimeInterval(delay)
+
+        discovery.broadcastPresenceNow()
+
+        var probedHosts = Set<String>()
+        for trusted in trustedDevices {
+            if let ip = trusted.lastKnownIP, Validation.isPrivateLANIPv4(ip), !probedHosts.contains(ip) {
+                probedHosts.insert(ip)
+                sessionManager.connectToPeer(host: ip, port: trusted.controlPort, initiatePairing: false, userInitiated: false)
             }
+        }
+        if let router = macRouterIP, lastWasHotspot, Validation.isPrivateLANIPv4(router), !probedHosts.contains(router) {
+            sessionManager.connectToPeer(host: router, port: Int(DroidLinkProtocol.defaultControlPort), initiatePairing: false, userInitiated: false)
         }
     }
 
     @discardableResult
-    private func tryAutoConnectDiscoveredTrustedPeer() -> Bool {
-        guard autoReconnectEnabled, !continuityConnected else { return false }
-        let trustedIds = Set(trustedDevices.map(\.deviceId))
-        if let match = discoveredPeers.first(where: { trustedIds.contains($0.deviceId) }) {
-            sessionManager.connectToBonjourEndpoint(match, initiatePairing: false)
-            return true
+    func tryAutoConnectDiscoveredTrustedPeer(userInitiated: Bool = false) -> Bool {
+        guard (autoReconnectEnabled || userInitiated), !continuityConnected else { return false }
+        for peer in discoveredPeers {
+            if let trusted = trustedDevices.first(where: { $0.deviceId == peer.deviceId }) {
+                let certMatches = peer.shortFingerprint.isEmpty ||
+                    trusted.certFingerprint.uppercased().hasPrefix(peer.shortFingerprint.uppercased())
+                if certMatches || userInitiated {
+                    sessionManager.connectToBonjourEndpoint(peer, initiatePairing: !certMatches, userInitiated: userInitiated)
+                    return true
+                }
+            }
         }
         return false
     }
 
-    // MARK: Actions: Files, URLs, Text, Notifications, Calls, SMS
+    // MARK: AirDrop Actions: Files, Folders, Clipboard, Latest Screenshot, URLs, Text
+
+    func chooseAndSendFilesOrFolders() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = "AirDrop to Android"
+        panel.message = "Choose files or entire folders to stream over encrypted TLS."
+        if panel.runModal() == .OK {
+            sendFilesViaContinuity(panel.urls)
+        }
+    }
 
     func sendFilesViaContinuity(_ urls: [URL]) {
         let valid = urls.filter(\.isFileURL)
@@ -390,16 +508,123 @@ extension AppState {
             let host = continuityTransport == .usb ? "127.0.0.1" : continuityPeerHost
             let port = continuityTransport == .usb ? DroidLinkProtocol.usbForwardedTransferPort : peer.transferPort
             transferEngine.startOutbound(urls: valid, peerName: peer.name, peerHost: host, peerTransferPort: port)
+            flashHandoffFeedback("Sending \(valid.count == 1 ? valid[0].lastPathComponent : "\(valid.count) items")…")
             return
         }
 
         // Fallback to ADB push into /sdcard/Download if USB/Wireless ADB is ready!
         if let adb, let phone = pickDevice(from: devices) {
             FileBrowser.shared.transfers.send(valid, into: .downloads, using: adb, serial: phone.serial)
+            flashHandoffFeedback("Sending via ADB to Downloads…")
             return
         }
 
         show(.phoneNotFound())
+    }
+
+    /// 1-Tap Instant Clipboard Handoff (handles copied Finder files, web URLs, text, and PNG/TIFF images).
+    func sendClipboardOneTap() {
+        let pb = NSPasteboard.general
+        if let fileURLs = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !fileURLs.isEmpty {
+            sendFilesViaContinuity(fileURLs)
+            return
+        }
+        guard continuityConnected else {
+            flashHandoffFeedback("Connect to Android first")
+            return
+        }
+        if let str = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty {
+            if Validation.safeWebURL(str) != nil {
+                sendURLToAndroid(str)
+                flashHandoffFeedback("Link sent to Android")
+            } else {
+                clipboardManager.pushCurrentClipboardNow()
+                flashHandoffFeedback("Clipboard synced to Android")
+            }
+            return
+        }
+        clipboardManager.pushCurrentClipboardNow()
+        flashHandoffFeedback("Clipboard image synced")
+    }
+
+    /// 1-Tap "Send Latest Screenshot / Photo" from macOS screenshot directory, Desktop, or Downloads.
+    func sendLatestScreenshotOneTap() {
+        if let latest = Self.locateLatestMacScreenshotOrImage() {
+            sendFilesViaContinuity([latest])
+        } else {
+            flashHandoffFeedback("No recent screenshot found — choose a file")
+            chooseAndSendFilesOrFolders()
+        }
+    }
+
+    static func locateLatestMacScreenshotOrImage() -> URL? {
+        let fm = FileManager.default
+        var candidateDirs: [URL] = []
+
+        if let customPath = UserDefaults(suiteName: "com.apple.screencapture")?.string(forKey: "location") {
+            let expanded = (customPath as NSString).expandingTildeInPath
+            let url = URL(fileURLWithPath: expanded, isDirectory: true)
+            if fm.fileExists(atPath: url.path) { candidateDirs.append(url) }
+        }
+        if let desktop = fm.urls(for: .desktopDirectory, in: .userDomainMask).first {
+            candidateDirs.append(desktop)
+        }
+        if let pictures = fm.urls(for: .picturesDirectory, in: .userDomainMask).first {
+            candidateDirs.append(pictures)
+        }
+        if let downloads = fm.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+            candidateDirs.append(downloads)
+        }
+
+        let imageExts: Set<String> = ["png", "jpg", "jpeg", "heic", "webp"]
+        var newestScreenshot: (url: URL, date: Date)?
+        var newestImage: (url: URL, date: Date)?
+
+        for dir in candidateDirs {
+            guard let items = try? fm.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+
+            for item in items {
+                let ext = item.pathExtension.lowercased()
+                guard imageExts.contains(ext),
+                      let vals = try? item.resourceValues(forKeys: [.isRegularFileKey, .contentModificationDateKey]),
+                      vals.isRegularFile == true,
+                      let modDate = vals.contentModificationDate else { continue }
+
+                let lowerName = item.lastPathComponent.lowercased()
+                if lowerName.contains("screen") || lowerName.contains("droidlink") || lowerName.contains("clean") {
+                    if newestScreenshot == nil || modDate > newestScreenshot!.date {
+                        newestScreenshot = (item, modDate)
+                    }
+                }
+                if newestImage == nil || modDate > newestImage!.date {
+                    newestImage = (item, modDate)
+                }
+            }
+        }
+        return newestScreenshot?.url ?? newestImage?.url
+    }
+
+    func flashHandoffFeedback(_ text: String) {
+        handoffFeedbackMessage = text
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            if self.handoffFeedbackMessage == text {
+                self.handoffFeedbackMessage = nil
+            }
+        }
+    }
+
+    func acceptInboundTransfer(_ job: ContinuityTransferJob) {
+        transferEngine.acceptInboundSession(job.id)
+    }
+
+    func declineInboundTransfer(_ job: ContinuityTransferJob) {
+        transferEngine.declineInboundSession(job.id)
     }
 
     func retryTransferJob(_ job: ContinuityTransferJob) {
@@ -463,7 +688,7 @@ extension AppState {
     func updateShareExtensionSnapshot() {
         var list: [ShareExtensionIPC.ConnectedDeviceSnapshot] = []
         if continuityConnected, let dev = activeContinuityDevice {
-            list.append(.init(id: dev.deviceId, name: dev.name, transport: continuityTransport?.rawValue ?? "Wi-Fi TLS"))
+            list.append(.init(id: dev.deviceId, name: dev.name, transport: transportBadgeText))
         } else if let adbDev = pickDevice(from: devices) {
             list.append(.init(id: adbDev.serial, name: adbDev.displayName, transport: adbDev.connection.rawValue))
         }
@@ -485,5 +710,235 @@ extension AppState {
                 sendTextToAndroid(txt)
             }
         }
+    }
+}
+
+// MARK: - Native Floating macOS AirDrop Incoming Banner (`NSPanel` under Menu Bar)
+
+@MainActor
+final class AirDropBannerModel: ObservableObject {
+    @Published var job: ContinuityTransferJob
+    init(job: ContinuityTransferJob) { self.job = job }
+}
+
+@MainActor
+final class AirDropBannerManager {
+    static let shared = AirDropBannerManager()
+
+    private var activeBanners: [String: (model: AirDropBannerModel, panel: NSPanel)] = [:]
+
+    func presentOrUpdate(_ job: ContinuityTransferJob) {
+        if case .cancelled = job.status {
+            dismiss(job.id)
+            return
+        }
+        if let existing = activeBanners[job.id] {
+            existing.model.job = job
+            resizeAndArrange(job.id)
+            if case .completed = job.status {
+                NSSound(named: "Glass")?.play()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 18) { [weak self] in
+                    self?.dismiss(job.id)
+                }
+            }
+            return
+        }
+
+        let model = AirDropBannerModel(job: job)
+        let panel = NSPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 380, height: 150),
+            styleMask: [.nonactivatingPanel, .fullSizeContentView, .borderless],
+            backing: .buffered,
+            defer: false
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.level = .floating
+        panel.isFloatingPanel = true
+        panel.hidesOnDeactivate = false
+        panel.becomesKeyOnlyIfNeeded = true
+        panel.isReleasedWhenClosed = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+
+        let root = AirDropFloatingCardView(
+            model: model,
+            onDismiss: { [weak self] in self?.dismiss(job.id) }
+        )
+        .environmentObject(AppState.shared)
+
+        let host = NSHostingView(rootView: root)
+        panel.contentView = host
+        panel.setContentSize(host.fittingSize)
+        activeBanners[job.id] = (model, panel)
+        arrangePanels()
+        panel.orderFrontRegardless()
+    }
+
+    func dismiss(_ sessionId: String) {
+        guard let (_, panel) = activeBanners.removeValue(forKey: sessionId) else { return }
+        panel.close()
+        arrangePanels()
+    }
+
+    private func resizeAndArrange(_ sessionId: String) {
+        guard let panel = activeBanners[sessionId]?.panel, let host = panel.contentView else { return }
+        host.layoutSubtreeIfNeeded()
+        panel.setContentSize(host.fittingSize)
+        arrangePanels()
+    }
+
+    private func arrangePanels() {
+        guard let screen = NSScreen.main?.visibleFrame else { return }
+        var top = screen.maxY - 14
+        for (_, entry) in activeBanners {
+            let size = entry.panel.frame.size
+            entry.panel.setFrameOrigin(NSPoint(x: screen.maxX - size.width - 14, y: top - size.height))
+            top -= size.height + 10
+        }
+    }
+}
+
+struct AirDropFloatingCardView: View {
+    @ObservedObject var model: AirDropBannerModel
+    @EnvironmentObject private var state: AppState
+    let onDismiss: () -> Void
+
+    var body: some View {
+        let job = model.job
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                AirDropThumbnailBadge(job: job, size: 44)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("AirDrop · \(job.peerName)")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button(action: onDismiss) {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    Text(job.summaryTitle)
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text("\(job.fileNames.count) \(job.fileNames.count == 1 ? "item" : "items") · \(ByteCountFormatter.string(fromByteCount: job.totalBytes, countStyle: .file))")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            switch job.status {
+            case .waitingApproval:
+                Toggle("Auto-accept from trusted devices", isOn: $state.autoAcceptTrustedTransfers)
+                    .font(.system(size: 11))
+                    .toggleStyle(.checkbox)
+                HStack(spacing: 8) {
+                    Spacer()
+                    Button("Decline") {
+                        state.declineInboundTransfer(job)
+                        onDismiss()
+                    }
+                    .controlSize(.small)
+                    Button("Accept") {
+                        state.acceptInboundTransfer(job)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+
+            case .transferring:
+                ProgressView(value: job.fraction)
+                    .progressViewStyle(.linear)
+                HStack {
+                    Text(job.formattedSpeedAndETA.isEmpty ? "Receiving over TLS…" : job.formattedSpeedAndETA)
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Cancel") {
+                        state.cancelTransferJob(job)
+                    }
+                    .controlSize(.mini)
+                }
+
+            case .completed(let urls):
+                HStack {
+                    Label("Saved to Downloads", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(Color(red: 0.06, green: 0.72, blue: 0.50))
+                    Spacer()
+                    if !urls.isEmpty {
+                        Button("Show in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting(urls)
+                            onDismiss()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                }
+
+            case .failed(let reason):
+                Label(reason, systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.orange)
+
+            case .cancelled:
+                EmptyView()
+            }
+        }
+        .padding(14)
+        .frame(width: 356)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+        )
+    }
+}
+
+struct AirDropThumbnailBadge: View {
+    let job: ContinuityTransferJob
+    var size: CGFloat = 42
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.primary.opacity(0.06))
+                .frame(width: size, height: size)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                )
+
+            if let b64 = job.previewBase64List.first,
+               let data = Data(base64Encoded: b64),
+               let img = NSImage(data: data) {
+                Image(nsImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: size, height: size)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } else {
+                Image(systemName: Self.symbolForJob(job))
+                    .font(.system(size: size * 0.46, weight: .medium))
+                    .foregroundStyle(Color(red: 0.18, green: 0.45, blue: 0.92))
+            }
+        }
+    }
+
+    static func symbolForJob(_ job: ContinuityTransferJob) -> String {
+        if job.containsFolders { return "folder.fill" }
+        let mime = job.mimeTypes.first?.lowercased() ?? ""
+        if mime.hasPrefix("image/") { return "photo.on.rectangle.angled" }
+        if mime.hasPrefix("video/") { return "film" }
+        if mime.hasPrefix("audio/") { return "waveform" }
+        if mime.contains("pdf") { return "doc.richtext" }
+        if mime.contains("zip") || mime.contains("tar") || mime.contains("gzip") { return "doc.zipper" }
+        return "doc.on.doc"
     }
 }

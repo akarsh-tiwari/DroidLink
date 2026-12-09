@@ -9,6 +9,7 @@ import com.google.gson.reflect.TypeToken
 import com.macconnect.app.protocol.InputGuard
 import com.macconnect.app.protocol.WireProtocol
 import java.io.ByteArrayInputStream
+import java.io.File
 import java.math.BigInteger
 import java.net.Socket
 import java.nio.charset.StandardCharsets
@@ -51,27 +52,42 @@ data class TrustedMacDevice(
     @SerializedName("transferPort") val transferPort: Int,
     @SerializedName("pairedAtMs") val pairedAtMs: Long,
     @SerializedName("lastSeenAtMs") val lastSeenAtMs: Long
-)
+) {
+    val deviceName: String get() = name
+    val wsPort: Int get() = controlPort
+    val filePort: Int get() = transferPort
+    val pinnedCertSha256: String get() = certFingerprint
+    val lastConnectedAt: Long get() = lastSeenAtMs
+}
 
 interface TrustStoreBackend {
     fun getDeviceId(): String
     fun loadTrustedMacs(): List<TrustedMacDevice>
     fun saveTrustedMacs(list: List<TrustedMacDevice>)
+    fun clearTrustedMacs()
 }
 
 class EncryptedPrefsTrustStore(context: Context) : TrustStoreBackend {
-    private val prefs = context.applicationContext.getSharedPreferences("macconnect_trust_vault", Context.MODE_PRIVATE)
+    private val appCtx = context.applicationContext
+    private val prefs = appCtx.getSharedPreferences("macconnect_trust_vault", Context.MODE_PRIVATE)
+    private val datastoreDir = File(appCtx.filesDir, "datastore").apply { mkdirs() }
+    private val datastoreFile = File(datastoreDir, "trusted_macs_v121.enc")
 
     override fun getDeviceId(): String {
         val existing = prefs.getString("device_uuid", null)
         if (existing != null && InputGuard.isSafeIdentifier(existing)) return existing
         val fresh = UUID.randomUUID().toString()
-        prefs.edit().putString("device_uuid", fresh).apply()
+        prefs.edit().putString("device_uuid", fresh).commit()
         return fresh
     }
 
     override fun loadTrustedMacs(): List<TrustedMacDevice> {
-        val sealedBlob = prefs.getString("trusted_peers_gcm", null) ?: return emptyList()
+        val sealedFromFile = try {
+            if (datastoreFile.exists()) datastoreFile.readText(StandardCharsets.UTF_8).trim().takeIf { it.isNotEmpty() } else null
+        } catch (_: Exception) {
+            null
+        }
+        val sealedBlob = sealedFromFile ?: prefs.getString("trusted_peers_gcm", null) ?: return emptyList()
         val json = unsealFromKeystore(sealedBlob) ?: return emptyList()
         return try {
             val listType = object : TypeToken<List<TrustedMacDevice>>() {}.type
@@ -85,7 +101,21 @@ class EncryptedPrefsTrustStore(context: Context) : TrustStoreBackend {
     override fun saveTrustedMacs(list: List<TrustedMacDevice>) {
         val json = WireProtocol.gson.toJson(list)
         val sealedBlob = sealWithKeystore(json) ?: return
-        prefs.edit().putString("trusted_peers_gcm", sealedBlob).apply()
+        prefs.edit().putString("trusted_peers_gcm", sealedBlob).commit()
+        try {
+            val tmp = File(datastoreDir, "trusted_macs_v121.tmp")
+            tmp.writeText(sealedBlob, StandardCharsets.UTF_8)
+            if (!tmp.renameTo(datastoreFile)) {
+                datastoreFile.writeText(sealedBlob, StandardCharsets.UTF_8)
+                tmp.delete()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    override fun clearTrustedMacs() {
+        prefs.edit().remove("trusted_peers_gcm").commit()
+        try { datastoreFile.delete() } catch (_: Exception) {}
     }
 
     private fun getOrCreateStoreKey(): SecretKey? {
@@ -154,6 +184,7 @@ class InMemoryTrustStore(
     override fun getDeviceId(): String = id
     @Synchronized override fun loadTrustedMacs(): List<TrustedMacDevice> = macs
     @Synchronized override fun saveTrustedMacs(list: List<TrustedMacDevice>) { macs = list }
+    @Synchronized override fun clearTrustedMacs() { macs = emptyList() }
 }
 
 class IdentityStore private constructor(
@@ -174,12 +205,20 @@ class IdentityStore private constructor(
     }
 
     @Synchronized
+    fun findTrustedById(deviceId: String): TrustedMacDevice? {
+        return store.loadTrustedMacs().firstOrNull { it.deviceId == deviceId }
+    }
+
+    @Synchronized
     fun saveTrustedDevice(device: TrustedMacDevice) {
         val mutable = store.loadTrustedMacs().toMutableList()
-        mutable.removeAll {
-            it.deviceId == device.deviceId || it.certFingerprint.equals(device.certFingerprint, ignoreCase = true)
+        mutable.removeAll { existing ->
+            existing.deviceId == device.deviceId ||
+            existing.certFingerprint.equals(device.certFingerprint, ignoreCase = true) ||
+            (device.lastKnownIp != null && existing.lastKnownIp == device.lastKnownIp &&
+                    existing.name.equals(device.name, ignoreCase = true))
         }
-        mutable.add(0, device)
+        mutable.add(0, device.copy(certFingerprint = device.certFingerprint.uppercase()))
         store.saveTrustedMacs(mutable)
     }
 
@@ -187,6 +226,11 @@ class IdentityStore private constructor(
     fun revokeTrustedDevice(deviceId: String) {
         val filtered = store.loadTrustedMacs().filterNot { it.deviceId == deviceId }
         store.saveTrustedMacs(filtered)
+    }
+
+    @Synchronized
+    fun clearAllTrustedDevices() {
+        store.clearTrustedMacs()
     }
 
     fun createSslContext(

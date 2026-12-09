@@ -15,7 +15,8 @@ import javax.crypto.spec.SecretKeySpec
 
 object WireProtocol {
     const val APP_NAME = "DroidLink"
-    const val VERSION = 1
+    const val APP_VERSION = "1.2.1"
+    const val VERSION = 2
     const val MAX_SUPPORTED_VERSION = 2
     const val MIN_COMPATIBLE_VERSION = 1
     const val URI_SCHEME = "droidlink"
@@ -24,6 +25,7 @@ object WireProtocol {
 
     const val DEFAULT_CONTROL_PORT = 47921
     const val DEFAULT_TRANSFER_PORT = 47922
+    const val UDP_BEACON_PORT = 47923
     const val USB_FORWARDED_CONTROL_PORT = 47931
     const val USB_FORWARDED_TRANSFER_PORT = 47932
 
@@ -45,6 +47,7 @@ object WireProtocol {
     object MessageType {
         const val HELLO = "hello"
         const val HELLO_ACK = "hello_ack"
+        const val HELLO_UNTRUSTED = "hello_untrusted"
         const val PAIR_REQUEST = "pair_request"
         const val PAIR_RESPONSE = "pair_response"
         const val PAIR_REVOKE = "pair_revoke"
@@ -196,6 +199,11 @@ object InputGuard {
 
     fun isValidSha256Hex(hex: String): Boolean {
         return hex.length == 64 && hex.all { it in '0'..'9' || it in 'A'..'F' || it in 'a'..'f' }
+    }
+
+    fun isValidSha256PrefixHex(hex: String): Boolean {
+        return hex.length in 16..64 && hex.length % 2 == 0 &&
+                hex.all { it in '0'..'9' || it in 'A'..'F' || it in 'a'..'f' }
     }
 
     fun isSafeIdentifier(id: String): Boolean {
@@ -396,7 +404,8 @@ data class TransferFileDescriptor(
     @SerializedName("size") val size: Long,
     @SerializedName("mimeType") val mimeType: String,
     @SerializedName("sha256") val sha256: String,
-    @SerializedName("relativePath") val relativePath: String? = null
+    @SerializedName("relativePath") val relativePath: String? = null,
+    @SerializedName("previewBase64") val previewBase64: String? = null
 )
 
 data class TransferOfferPayload(
@@ -452,6 +461,20 @@ data class TextSharePayload(
     @SerializedName("title") val title: String?
 )
 
+data class UdpDiscoveryBeacon(
+    @SerializedName("t") val t: String = "dl_beacon",
+    @SerializedName("v") val v: Int = WireProtocol.VERSION,
+    @SerializedName("id") val id: String,
+    @SerializedName("name") val name: String,
+    @SerializedName("plat") val plat: String,
+    @SerializedName("model") val model: String,
+    @SerializedName("ip") val ip: String,
+    @SerializedName("ws") val ws: Int,
+    @SerializedName("xfer") val xfer: Int,
+    @SerializedName("fp") val fp: String,
+    @SerializedName("band") val band: String? = null
+)
+
 data class PairingUri(
     val deviceId: String,
     val deviceName: String,
@@ -462,9 +485,12 @@ data class PairingUri(
     val token: String
 ) {
     fun toUriString(): String {
-        fun enc(s: String) = URLEncoder.encode(s, StandardCharsets.UTF_8.name())
-        return "${WireProtocol.URI_SCHEME}://pair?v=${WireProtocol.VERSION}&id=${enc(deviceId)}&name=${enc(deviceName)}" +
-                "&ip=${enc(ip)}&port=$controlPort&xfer=$transferPort&fp=${certFingerprint.uppercase()}&token=${enc(token)}"
+        fun enc(s: String) = URLEncoder.encode(s, StandardCharsets.UTF_8.name()).replace("+", "%20")
+        val sb = StringBuilder("${WireProtocol.URI_SCHEME}://pair?d=${enc(deviceId)}&n=${enc(deviceName)}&i=${enc(ip)}")
+        if (controlPort != WireProtocol.DEFAULT_CONTROL_PORT) sb.append("&p=$controlPort")
+        if (transferPort != WireProtocol.DEFAULT_TRANSFER_PORT) sb.append("&x=$transferPort")
+        sb.append("&f=${certFingerprint.uppercase()}&t=${enc(token)}")
+        return sb.toString()
     }
 
     companion object {
@@ -483,13 +509,17 @@ data class PairingUri(
                     val v = URLDecoder.decode(pair.substring(idx + 1), StandardCharsets.UTF_8.name())
                     params[k] = v
                 }
-                val id = params["id"]?.takeIf { InputGuard.isSafeIdentifier(it) } ?: return null
-                val name = params["name"]?.takeIf { it.isNotBlank() } ?: return null
-                val ip = params["ip"]?.takeIf { InputGuard.isLocalPeerIpv4(it) } ?: return null
-                val port = params["port"]?.toIntOrNull()?.takeIf { InputGuard.isValidPort(it) } ?: return null
-                val xfer = params["xfer"]?.toIntOrNull()?.takeIf { InputGuard.isValidPort(it) } ?: return null
-                val fp = params["fp"]?.uppercase()?.takeIf { InputGuard.isValidSha256Hex(it) } ?: return null
-                val token = params["token"]?.takeIf { InputGuard.isSafePairingSecret(it) } ?: return null
+                fun getAny(vararg keys: String): String? = keys.firstNotNullOfOrNull { params[it]?.takeIf { v -> v.isNotBlank() } }
+
+                val id = getAny("d", "id")?.takeIf { InputGuard.isSafeIdentifier(it) } ?: return null
+                val name = getAny("n", "name") ?: return null
+                val ip = getAny("i", "ip")?.takeIf { InputGuard.isLocalPeerIpv4(it) } ?: return null
+                val port = (getAny("p", "port")?.toIntOrNull() ?: WireProtocol.DEFAULT_CONTROL_PORT)
+                    .takeIf { InputGuard.isValidPort(it) } ?: return null
+                val xfer = (getAny("x", "xfer")?.toIntOrNull() ?: WireProtocol.DEFAULT_TRANSFER_PORT)
+                    .takeIf { InputGuard.isValidPort(it) } ?: return null
+                val fp = getAny("f", "fp")?.uppercase()?.takeIf { InputGuard.isValidSha256PrefixHex(it) } ?: return null
+                val token = getAny("t", "token")?.takeIf { InputGuard.isSafePairingSecret(it) } ?: return null
                 PairingUri(
                     deviceId = id,
                     deviceName = InputGuard.sanitizeLabel(name, "Mac"),

@@ -27,6 +27,7 @@ enum Validation {
         case (10, _):         return true
         case (172, 16...31):  return true
         case (192, 168):      return true
+        case (169, 254):      return (1...254).contains(o[2])
         default:              return false
         }
     }
@@ -110,11 +111,34 @@ enum Validation {
     /// Validates a 64-character hexadecimal SHA-256 certificate or file digest.
     static func isValidSHA256Hex(_ hex: String) -> Bool {
         guard hex.count == 64 else { return false }
-        return hex.unicodeScalars.allSatisfy { scalar in
+        return isHex(hex)
+    }
+
+    /// Validates a 16-to-64 character even-length hexadecimal SHA-256 fingerprint prefix (used in compact QR & beacons).
+    static func isValidSHA256PrefixHex(_ hex: String) -> Bool {
+        guard (16...64).contains(hex.count), hex.count % 2 == 0 else { return false }
+        return isHex(hex)
+    }
+
+    private static func isHex(_ hex: String) -> Bool {
+        hex.unicodeScalars.allSatisfy { scalar in
             (scalar.value >= 0x30 && scalar.value <= 0x39) ||
             (scalar.value >= 0x41 && scalar.value <= 0x46) ||
             (scalar.value >= 0x61 && scalar.value <= 0x66)
         }
+    }
+
+    /// Sanitizes relative folder paths for recursive folder transfers, stripping `..`, `.`, leading dots, and control chars.
+    static func sanitizeRelativeFolder(_ raw: String?) -> String? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        let normalized = raw.replacingOccurrences(of: "\\", with: "/")
+        let segments = normalized
+            .split(separator: "/", omittingEmptySubsequences: true)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+            .prefix(8)
+            .map { QuickShareInbound.cleanFileName($0) }
+        return segments.isEmpty ? nil : segments.joined(separator: "/")
     }
 
     /// Validates a persistent device or message identifier (UUID or safe token, no path chars).

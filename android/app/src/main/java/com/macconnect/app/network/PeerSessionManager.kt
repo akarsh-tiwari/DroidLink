@@ -13,11 +13,19 @@ import okhttp3.TlsVersion
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.HostnameVerifier
+
+enum class ConnectionLifecycleState {
+    DISCONNECTED,
+    PROBING,
+    HANDSHAKING,
+    CONNECTED
+}
 
 data class PendingMacPairingPrompt(
     val promptId: String,
@@ -37,6 +45,7 @@ class PeerSessionManager(
 ) {
     interface Events {
         fun onListeningPortChanged(port: Int) {}
+        fun onLifecycleStateChanged(state: ConnectionLifecycleState) {}
         fun onMacConnected(mac: TrustedMacDevice, isUsb: Boolean, peerHost: String) {}
         fun onMacDisconnected() {}
         fun onPairingApprovalNeeded(prompt: PendingMacPairingPrompt) {}
@@ -61,7 +70,9 @@ class PeerSessionManager(
     private sealed class ActiveTransport(
         val isUsb: Boolean,
         val peerHost: String,
-        val peerCertFingerprint: String
+        val peerPort: Int,
+        val peerCertFingerprint: String,
+        val userInitiated: Boolean = false
     ) {
         @Volatile var trustedMac: TrustedMacDevice? = null
         @Volatile var lastSeenMs: Long = System.currentTimeMillis()
@@ -73,7 +84,7 @@ class PeerSessionManager(
 
         class Inbound(
             val session: TlsWebSocketServer.ClientSession
-        ) : ActiveTransport(session.isUsbLoopback, session.remoteIp, session.peerCertFingerprint) {
+        ) : ActiveTransport(session.isUsbLoopback, session.remoteIp, WireProtocol.DEFAULT_CONTROL_PORT, session.peerCertFingerprint, false) {
             override fun sendText(json: String): Boolean = session.sendText(json)
             override fun close() = session.close()
         }
@@ -81,14 +92,17 @@ class PeerSessionManager(
         class Outbound(
             val webSocket: WebSocket,
             host: String,
-            peerFp: String
-        ) : ActiveTransport(host == "127.0.0.1", host, peerFp) {
+            port: Int,
+            peerFp: String,
+            userInitiated: Boolean
+        ) : ActiveTransport(host == "127.0.0.1", host, port, peerFp, userInitiated) {
             @Volatile private var open = true
             override fun sendText(json: String): Boolean = open && webSocket.send(json)
             override fun close() {
                 if (!open) return
                 open = false
                 try { webSocket.close(1000, "Bye") } catch (_: Exception) {}
+                try { webSocket.cancel() } catch (_: Exception) {}
             }
         }
     }
@@ -97,6 +111,21 @@ class PeerSessionManager(
     @Volatile private var active: ActiveTransport? = null
     private val pendingPrompts = mutableMapOf<String, (Boolean) -> Unit>()
     private val inboundWrappers = mutableMapOf<String, ActiveTransport.Inbound>()
+    private val dialingKeys = ConcurrentHashMap.newKeySet<String>()
+    private val pendingOutbounds = ConcurrentHashMap.newKeySet<WebSocket>()
+
+    private val tlsSpec = ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
+        .tlsVersions(TlsVersion.TLS_1_3, TlsVersion.TLS_1_2)
+        .build()
+
+    // Shared OkHttp connection & dispatcher pool prevents thread leaks across reconnect probes!
+    private val sharedBaseClient = OkHttpClient.Builder()
+        .connectionSpecs(listOf(tlsSpec))
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(15, TimeUnit.SECONDS)
+        .build()
+
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "mc-keepalive").apply { isDaemon = true }
     }
@@ -135,6 +164,7 @@ class PeerSessionManager(
                 }
                 if (wasActive) {
                     stopKeepalive()
+                    events.onLifecycleStateChanged(ConnectionLifecycleState.DISCONNECTED)
                     events.onMacDisconnected()
                 }
             }
@@ -155,12 +185,30 @@ class PeerSessionManager(
     fun stop() {
         stopKeepalive()
         wsServer.stop()
+        for (ws in pendingOutbounds) {
+            try { ws.cancel() } catch (_: Exception) {}
+        }
+        pendingOutbounds.clear()
+        dialingKeys.clear()
         synchronized(lock) {
             active?.close()
             active = null
+            for (inb in inboundWrappers.values) inb.close()
             inboundWrappers.clear()
             pendingPrompts.clear()
         }
+    }
+
+    /// Cleanly force-closes all sockets, wipes pinned trust store, and restarts the TLS WebSocket server.
+    fun resetAllTrustAndRestart() {
+        if (isConnected) {
+            send(WireProtocol.MessageType.PAIR_REVOKE, EmptyPayload())
+        }
+        stop()
+        identityStore.clearAllTrustedDevices()
+        events.onMacDisconnected()
+        events.onLifecycleStateChanged(ConnectionLifecycleState.DISCONNECTED)
+        start()
     }
 
     private fun startKeepaliveIfNeeded() {
@@ -172,12 +220,12 @@ class PeerSessionManager(
                     return@scheduleAtFixedRate
                 }
                 if (cur.trustedMac == null) return@scheduleAtFixedRate
-                if (System.currentTimeMillis() - cur.lastSeenMs > 75_000L) {
+                if (System.currentTimeMillis() - cur.lastSeenMs > 28_000L) {
                     cur.close()
                     return@scheduleAtFixedRate
                 }
                 send(WireProtocol.MessageType.PING, PingPongPayload(System.currentTimeMillis()))
-            }, 30, 30, TimeUnit.SECONDS)
+            }, 10, 10, TimeUnit.SECONDS)
         }
     }
 
@@ -189,6 +237,11 @@ class PeerSessionManager(
     }
 
     fun disconnectActive() {
+        for (ws in pendingOutbounds) {
+            try { ws.cancel() } catch (_: Exception) {}
+        }
+        pendingOutbounds.clear()
+        dialingKeys.clear()
         var hadActive = false
         synchronized(lock) {
             if (active != null) {
@@ -198,6 +251,7 @@ class PeerSessionManager(
             }
         }
         stopKeepalive()
+        events.onLifecycleStateChanged(ConnectionLifecycleState.DISCONNECTED)
         if (hadActive) events.onMacDisconnected()
     }
 
@@ -216,46 +270,64 @@ class PeerSessionManager(
     }
 
     fun pairViaQrUri(uri: PairingUri) {
+        // Force-close any stale session first so re-pairing a previously paired Mac always succeeds cleanly!
+        disconnectActive()
         dialMac(
             host = uri.ip,
             port = uri.controlPort,
             expectedFingerprint = uri.certFingerprint,
             qrToken = uri.token,
-            initiatePairing = true
+            initiatePairing = true,
+            userInitiated = true
         )
     }
 
     fun pairViaHostAndPin(host: String, port: Int, pinCode: String) {
+        disconnectActive()
         dialMac(
             host = host,
             port = port,
             expectedFingerprint = null,
             qrToken = pinCode.trim(),
-            initiatePairing = true
+            initiatePairing = true,
+            userInitiated = true
         )
     }
 
-    fun connectOrPairDiscoveredMac(peer: DiscoveredMacPeer) {
-        val trustedMatch = identityStore.loadTrustedDevices().firstOrNull { it.deviceId == peer.deviceId }
+    fun connectOrPairDiscoveredMac(peer: DiscoveredMacPeer, userInitiated: Boolean = true) {
+        val trustedMatch = identityStore.findTrustedById(peer.deviceId)
+        val certMatches = trustedMatch != null && (
+                peer.shortFingerprint.isEmpty() ||
+                trustedMatch.certFingerprint.startsWith(peer.shortFingerprint, ignoreCase = true)
+        )
+        if (!certMatches && !userInitiated && trustedMatch != null) {
+            // Certificate changed (Mac reinstalled): wait for 1-tap or QR re-pair instead of failing background HELLO.
+            return
+        }
+        if (userInitiated && !certMatches) {
+            disconnectActive()
+        }
         dialMac(
             host = peer.hostIp,
             port = peer.controlPort,
-            expectedFingerprint = trustedMatch?.certFingerprint,
+            expectedFingerprint = if (certMatches) trustedMatch?.certFingerprint else peer.shortFingerprint.takeIf { it.length >= 16 },
             qrToken = null,
-            initiatePairing = trustedMatch == null
+            initiatePairing = !certMatches,
+            userInitiated = userInitiated
         )
     }
 
-    fun tryReconnectTrustedMac(mac: TrustedMacDevice) {
-        if (isConnected) return
+    fun tryReconnectTrustedMac(mac: TrustedMacDevice, userInitiated: Boolean = false) {
+        if (isConnected && !userInitiated) return
         val ip = mac.lastKnownIp ?: return
         if (!InputGuard.isLocalPeerIpv4(ip)) return
         dialMac(
             host = ip,
             port = mac.controlPort,
-            expectedFingerprint = mac.certFingerprint,
+            expectedFingerprint = if (userInitiated) null else mac.certFingerprint,
             qrToken = null,
-            initiatePairing = false
+            initiatePairing = false,
+            userInitiated = userInitiated
         )
     }
 
@@ -264,54 +336,68 @@ class PeerSessionManager(
         port: Int,
         expectedFingerprint: String?,
         qrToken: String?,
-        initiatePairing: Boolean
+        initiatePairing: Boolean,
+        userInitiated: Boolean = initiatePairing
     ) {
         if (!InputGuard.isLoopbackOrLocalPeerIpv4(host) || !InputGuard.isValidPort(port)) {
             events.onPairingFailed("Refused non-local address $host:$port")
             return
         }
 
+        val dialKey = "$host:$port"
+        if (initiatePairing || userInitiated) {
+            dialingKeys.remove(dialKey)
+        } else if (!dialingKeys.add(dialKey)) {
+            return
+        } else {
+            scheduler.schedule({ dialingKeys.remove(dialKey) }, 4, TimeUnit.SECONDS)
+        }
+
+        if (!isConnected) {
+            events.onLifecycleStateChanged(
+                if (initiatePairing || userInitiated) ConnectionLifecycleState.HANDSHAKING
+                else ConnectionLifecycleState.PROBING
+            )
+        }
+
+        val expectedUpper = expectedFingerprint?.uppercase()
         val observedPeerFp = AtomicReference<String?>(null)
         val (sslContext, trustManager) = identityStore.createSslContext(
             requireAlreadyTrusted = false,
             onPeerCertificate = { fp -> observedPeerFp.set(fp) }
         )
 
-        val tlsSpec = ConnectionSpec.Builder(ConnectionSpec.MODERN_TLS)
-            .tlsVersions(TlsVersion.TLS_1_3, TlsVersion.TLS_1_2)
-            .build()
-
-        val client = OkHttpClient.Builder()
-            .connectionSpecs(listOf(tlsSpec))
+        val client = sharedBaseClient.newBuilder()
             .sslSocketFactory(sslContext.socketFactory, trustManager)
             .hostnameVerifier(HostnameVerifier { _, _ ->
                 val fp = observedPeerFp.get()?.uppercase() ?: return@HostnameVerifier false
-                expectedFingerprint == null || expectedFingerprint.uppercase() == fp
+                expectedUpper == null || fp.startsWith(expectedUpper)
             })
-            .connectTimeout(7, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS)
-            .pingInterval(30, TimeUnit.SECONDS)
             .build()
 
         val req = Request.Builder().url("wss://$host:$port/").build()
         val transportRef = AtomicReference<ActiveTransport.Outbound?>(null)
 
-        client.newWebSocket(req, object : WebSocketListener() {
+        val ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                pendingOutbounds.remove(webSocket)
+                dialingKeys.remove(dialKey)
+
                 val peerFp = observedPeerFp.get()?.uppercase()
                 if (peerFp == null || !InputGuard.isValidSha256Hex(peerFp)) {
                     webSocket.close(1008, "Missing TLS certificate")
                     events.onPairingFailed("Mac did not present a valid X.509 certificate")
                     return
                 }
-                if (expectedFingerprint != null && expectedFingerprint.uppercase() != peerFp) {
+                if (expectedUpper != null && !peerFp.startsWith(expectedUpper)) {
                     webSocket.close(1008, "Fingerprint mismatch")
-                    events.onPairingFailed("Certificate fingerprint mismatch blocked")
+                    events.onPairingFailed("Certificate fingerprint mismatch — scan QR or tap Re-Pair")
                     return
                 }
 
+                events.onLifecycleStateChanged(ConnectionLifecycleState.HANDSHAKING)
                 val handshake = SessionCipher.EphemeralHandshake()
-                val outbound = ActiveTransport.Outbound(webSocket, host, peerFp).also {
+                val outbound = ActiveTransport.Outbound(webSocket, host, port, peerFp, userInitiated).also {
                     it.handshake = handshake
                 }
                 transportRef.set(outbound)
@@ -351,17 +437,23 @@ class PeerSessionManager(
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                pendingOutbounds.remove(webSocket)
+                dialingKeys.remove(dialKey)
                 onOutboundEnded(transportRef.get())
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                pendingOutbounds.remove(webSocket)
+                dialingKeys.remove(dialKey)
                 val out = transportRef.get()
-                if (out == null && initiatePairing) {
-                    events.onPairingFailed(t.message ?: "Could not reach Mac at $host:$port")
+                if (out == null && (initiatePairing || userInitiated)) {
+                    events.onPairingFailed("Could not reach Mac at $host:$port — ensure DroidLink is open on the same Wi-Fi.")
+                    if (!isConnected) events.onLifecycleStateChanged(ConnectionLifecycleState.DISCONNECTED)
                 }
                 onOutboundEnded(out)
             }
         })
+        pendingOutbounds.add(ws)
     }
 
     private fun onOutboundEnded(outbound: ActiveTransport.Outbound?) {
@@ -375,6 +467,7 @@ class PeerSessionManager(
         }
         if (wasActive) {
             stopKeepalive()
+            events.onLifecycleStateChanged(ConnectionLifecycleState.DISCONNECTED)
             events.onMacDisconnected()
         }
     }
@@ -417,7 +510,19 @@ class PeerSessionManager(
             WireProtocol.MessageType.HELLO -> {
                 val env = WireProtocol.decodeEnvelopePayload<HelloPayload>(raw) ?: run { transport.close(); return }
                 if (env.payload.certFingerprint.uppercase() != actualPeerFp) { transport.close(); return }
-                val trusted = identityStore.isTrusted(actualPeerFp) ?: run { transport.close(); return }
+                val trusted = identityStore.isTrusted(actualPeerFp)
+                if (trusted == null) {
+                    // Explicitly inform Mac that trust was reset so 1-tap re-pairing can escalate cleanly!
+                    transport.sendText(
+                        WireProtocol.encodeEnvelope(
+                            WireProtocol.MessageType.HELLO_UNTRUSTED,
+                            identityStore.localDeviceId,
+                            EmptyPayload()
+                        )
+                    )
+                    scheduler.schedule({ transport.close() }, 200, TimeUnit.MILLISECONDS)
+                    return
+                }
 
                 val responderHandshake = SessionCipher.EphemeralHandshake()
                 transport.sessionCipher = responderHandshake.derivePeerCipher(
@@ -427,6 +532,7 @@ class PeerSessionManager(
                 )
 
                 val updated = trusted.copy(
+                    deviceId = env.deviceId,
                     name = InputGuard.sanitizeLabel(env.payload.deviceName, trusted.name),
                     model = InputGuard.sanitizeLabel(env.payload.model, trusted.model),
                     lastKnownIp = if (!transport.isUsb && InputGuard.isLocalPeerIpv4(transport.peerHost)) transport.peerHost else trusted.lastKnownIp,
@@ -439,10 +545,40 @@ class PeerSessionManager(
                 sendHelloOn(transport, isAck = true, ephemeralPub = responderHandshake.publicKeyBase64)
             }
 
+            WireProtocol.MessageType.HELLO_UNTRUSTED -> {
+                val host = transport.peerHost
+                val port = transport.peerPort
+                val shouldEscalate = transport.userInitiated
+                transport.close()
+                if (shouldEscalate && InputGuard.isLoopbackOrLocalPeerIpv4(host)) {
+                    dialMac(
+                        host = host,
+                        port = port,
+                        expectedFingerprint = null,
+                        qrToken = null,
+                        initiatePairing = true,
+                        userInitiated = true
+                    )
+                } else {
+                    events.onPairingFailed("Mac reset pairing trust — tap Connect or scan QR to re-pair.")
+                }
+            }
+
             WireProtocol.MessageType.HELLO_ACK -> {
                 val env = WireProtocol.decodeEnvelopePayload<HelloPayload>(raw) ?: run { transport.close(); return }
                 if (env.payload.certFingerprint.uppercase() != actualPeerFp) { transport.close(); return }
-                val trusted = identityStore.isTrusted(actualPeerFp) ?: run { transport.close(); return }
+                val trusted = identityStore.isTrusted(actualPeerFp)
+                if (trusted == null) {
+                    if (transport.userInitiated) {
+                        val host = transport.peerHost
+                        val port = transport.peerPort
+                        transport.close()
+                        dialMac(host, port, null, null, initiatePairing = true, userInitiated = true)
+                    } else {
+                        transport.close()
+                    }
+                    return
+                }
 
                 transport.sessionCipher = transport.handshake?.derivePeerCipher(
                     peerPublicBase64 = env.payload.ephemeralPubKey,
@@ -451,6 +587,7 @@ class PeerSessionManager(
                 )
 
                 val updated = trusted.copy(
+                    deviceId = env.deviceId,
                     name = InputGuard.sanitizeLabel(env.payload.deviceName, trusted.name),
                     model = InputGuard.sanitizeLabel(env.payload.model, trusted.model),
                     lastKnownIp = if (!transport.isUsb && InputGuard.isLocalPeerIpv4(transport.peerHost)) transport.peerHost else trusted.lastKnownIp,
@@ -484,7 +621,7 @@ class PeerSessionManager(
                         model = InputGuard.sanitizeLabel(env.payload.model, "Mac"),
                         certFingerprint = actualPeerFp,
                         lastKnownIp = if (!transport.isUsb && InputGuard.isLocalPeerIpv4(transport.peerHost)) transport.peerHost else null,
-                        controlPort = WireProtocol.DEFAULT_CONTROL_PORT,
+                        controlPort = transport.peerPort,
                         transferPort = env.payload.transferPort,
                         pairedAtMs = now,
                         lastSeenAtMs = now
@@ -493,6 +630,7 @@ class PeerSessionManager(
                     promoteTransport(transport, trusted)
                 } else {
                     events.onPairingFailed(env.payload.reason ?: "Mac declined pairing")
+                    if (!isConnected) events.onLifecycleStateChanged(ConnectionLifecycleState.DISCONNECTED)
                     transport.close()
                 }
             }
@@ -513,7 +651,6 @@ class PeerSessionManager(
         actualPeerFp: String,
         transport: ActiveTransport
     ) {
-        // Auto-trust immediately if this peer's certificate fingerprint is already pinned
         val existingTrust = identityStore.isTrusted(actualPeerFp)
         if (existingTrust != null) {
             val responderHandshake = SessionCipher.EphemeralHandshake()
@@ -532,7 +669,14 @@ class PeerSessionManager(
                 ephemeralPubKey = responderHandshake.publicKeyBase64
             )
             transport.sendText(WireProtocol.encodeEnvelope(WireProtocol.MessageType.PAIR_RESPONSE, identityStore.localDeviceId, resp))
-            promoteTransport(transport, existingTrust.copy(lastSeenAtMs = System.currentTimeMillis()))
+            val updated = existingTrust.copy(
+                deviceId = env.deviceId,
+                lastKnownIp = if (!transport.isUsb && InputGuard.isLocalPeerIpv4(transport.peerHost)) transport.peerHost else existingTrust.lastKnownIp,
+                transferPort = env.payload.transferPort,
+                lastSeenAtMs = System.currentTimeMillis()
+            )
+            identityStore.saveTrustedDevice(updated)
+            promoteTransport(transport, updated)
             return
         }
 
@@ -588,6 +732,7 @@ class PeerSessionManager(
                     identityStore.saveTrustedDevice(trusted)
                     promoteTransport(transport, trusted)
                 } else {
+                    if (!isConnected) events.onLifecycleStateChanged(ConnectionLifecycleState.DISCONNECTED)
                     transport.close()
                 }
             }
@@ -682,6 +827,7 @@ class PeerSessionManager(
         }
         if (shouldNotify) {
             startKeepaliveIfNeeded()
+            events.onLifecycleStateChanged(ConnectionLifecycleState.CONNECTED)
             events.onMacConnected(mac, transport.isUsb, transport.peerHost)
         }
     }
@@ -695,7 +841,7 @@ class PeerSessionManager(
             controlPort = wsServer.boundPort,
             transferPort = transferServerPort,
             certFingerprint = identityStore.certificateFingerprint,
-            capabilities = listOf("files", "resume", "folders", "clipboard_e2ee", "notifications", "calls", "sms", "battery"),
+            capabilities = listOf("files", "resume", "folders", "thumbnails", "clipboard_e2ee", "notifications", "calls", "sms", "battery"),
             ephemeralPubKey = ephemeralPub
         )
         val msgType = if (isAck) WireProtocol.MessageType.HELLO_ACK else WireProtocol.MessageType.HELLO

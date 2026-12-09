@@ -3,18 +3,19 @@ import Foundation
 
 /// Canonical DroidLink Continuity Wire Protocol v1 models, shared byte-for-byte with Android.
 enum DroidLinkProtocol {
-    static let version = 1
+    static let version = 2
     static let bonjourServiceType = "_droidlink._tcp"
     static let defaultControlPort: UInt16 = 47921
     static let defaultTransferPort: UInt16 = 47922
+    static let udpBeaconPort: UInt16 = 47923
     static let usbForwardedControlPort: Int = 47931
     static let usbForwardedTransferPort: Int = 47932
 
     static let maxControlFrameBytes = 2 * 1024 * 1024
     static let maxTransferHeaderBytes = 64 * 1024
     static let maxClipboardImageBytes = 1_572_864
-    static let maxFilesPerOffer = 500
-    static let fileChunkSize = 64 * 1024
+    static let maxFilesPerOffer = 1000
+    static let fileChunkSize = 256 * 1024
 
     enum BinaryStatus: UInt8 {
         case rejected = 0
@@ -27,6 +28,7 @@ enum DroidLinkProtocol {
     enum MessageType: String, Codable {
         case hello
         case helloAck = "hello_ack"
+        case helloUntrusted = "hello_untrusted"
         case pairRequest = "pair_request"
         case pairResponse = "pair_response"
         case pairRevoke = "pair_revoke"
@@ -215,6 +217,8 @@ struct TransferFileDescriptor: Codable, Equatable, Identifiable {
     var size: Int64
     var mimeType: String
     var sha256: String
+    var relativePath: String? = nil
+    var previewBase64: String? = nil
 
     var id: String { fileId }
 }
@@ -259,6 +263,22 @@ struct BinaryStreamHeader: Codable, Equatable {
     var size: Int64
     var sha256: String
     var offset: Int64
+    var relativePath: String? = nil
+}
+
+/// Lightweight UDP Subnet Discovery Beacon (`255.255.255.255:47923`) for Zero-QR 1-Tap Nearby Pairing.
+struct DroidLinkUDPBeacon: Codable, Equatable {
+    var t: String = "dl_beacon"
+    var v: Int = DroidLinkProtocol.version
+    var id: String
+    var name: String
+    var plat: String
+    var model: String
+    var ip: String
+    var ws: Int
+    var xfer: Int
+    var fp: String
+    var band: String? = nil
 }
 
 struct UrlSharePayload: Codable, Equatable {
@@ -271,47 +291,63 @@ struct TextSharePayload: Codable, Equatable {
     var title: String?
 }
 
-/// QR Pairing URI (`droidlink://pair?id=...&name=...&ip=...&port=...&xfer=...&fp=...&token=...`)
+/// Ultra-compact QR Pairing URI (`droidlink://pair?d=...&n=...&i=...&f=...&t=...`) with backward-compatible v1 parser.
 struct DroidLinkPairingURI: Equatable {
     var deviceId: String
     var deviceName: String
     var ip: String
     var controlPort: Int
     var transferPort: Int
-    var certFingerprint: String
+    var certFingerprint: String // 16..64 uppercase SHA-256 hex prefix
     var token: String
 
+    /// Compact QR payload (~85 chars) for low-density, large-module instant camera lock.
     var uriString: String {
         var comps = URLComponents()
         comps.scheme = "droidlink"
         comps.host = "pair"
-        comps.queryItems = [
-            URLQueryItem(name: "v", value: "1"),
-            URLQueryItem(name: "id", value: deviceId),
-            URLQueryItem(name: "name", value: deviceName),
-            URLQueryItem(name: "ip", value: ip),
-            URLQueryItem(name: "port", value: String(controlPort)),
-            URLQueryItem(name: "xfer", value: String(transferPort)),
-            URLQueryItem(name: "fp", value: certFingerprint.uppercased()),
-            URLQueryItem(name: "token", value: token),
+        var items: [URLQueryItem] = [
+            URLQueryItem(name: "d", value: deviceId),
+            URLQueryItem(name: "n", value: deviceName),
+            URLQueryItem(name: "i", value: ip),
         ]
+        if controlPort != Int(DroidLinkProtocol.defaultControlPort) {
+            items.append(URLQueryItem(name: "p", value: String(controlPort)))
+        }
+        if transferPort != Int(DroidLinkProtocol.defaultTransferPort) {
+            items.append(URLQueryItem(name: "x", value: String(transferPort)))
+        }
+        items.append(URLQueryItem(name: "f", value: certFingerprint.uppercased()))
+        items.append(URLQueryItem(name: "t", value: token))
+        comps.queryItems = items
         return comps.string ?? ""
     }
 
     static func parse(_ raw: String) -> DroidLinkPairingURI? {
         guard let comps = URLComponents(string: raw.trimmingCharacters(in: .whitespacesAndNewlines)),
-              comps.scheme?.lowercased() == "droidlink",
+              let scheme = comps.scheme?.lowercased(),
+              (scheme == "droidlink" || scheme == "macconnect"),
               comps.host?.lowercased() == "pair",
               let items = comps.queryItems else { return nil }
-        func val(_ key: String) -> String? { items.first(where: { $0.name == key })?.value }
+        func val(_ keys: String...) -> String? {
+            for k in keys {
+                if let found = items.first(where: { $0.name == k })?.value, !found.isEmpty {
+                    return found
+                }
+            }
+            return nil
+        }
 
-        guard let id = val("id"), Validation.isSafeIdentifier(id),
-              let name = val("name"), !name.isEmpty,
-              let ip = val("ip"), Validation.isPrivateLANIPv4(ip),
-              let portStr = val("port"), let port = Int(portStr), Validation.isValidPort(port),
-              let xferStr = val("xfer"), let xfer = Int(xferStr), Validation.isValidPort(xfer),
-              let fp = val("fp")?.uppercased(), Validation.isValidSHA256Hex(fp),
-              let token = val("token"), Validation.isSafePairingSecret(token) else { return nil }
+        let portStr = val("p", "port") ?? String(DroidLinkProtocol.defaultControlPort)
+        let xferStr = val("x", "xfer") ?? String(DroidLinkProtocol.defaultTransferPort)
+
+        guard let id = val("d", "id"), Validation.isSafeIdentifier(id),
+              let name = val("n", "name"), !name.isEmpty,
+              let ip = val("i", "ip"), Validation.isPrivateLANIPv4(ip),
+              let port = Int(portStr), Validation.isValidPort(port),
+              let xfer = Int(xferStr), Validation.isValidPort(xfer),
+              let fp = val("f", "fp")?.uppercased(), Validation.isValidSHA256PrefixHex(fp),
+              let token = val("t", "token"), Validation.isSafePairingSecret(token) else { return nil }
 
         return DroidLinkPairingURI(deviceId: id,
                                    deviceName: QuickShareInbound.cleanLabel(name, fallback: "Mac"),

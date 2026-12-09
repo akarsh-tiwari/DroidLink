@@ -15,6 +15,11 @@ struct TrustedAndroidDevice: Codable, Equatable, Identifiable {
     var lastSeenAt: Date
 
     var id: String { deviceId }
+    var deviceName: String { name }
+    var wsPort: Int { controlPort }
+    var filePort: Int { transferPort }
+    var pinnedCertSha256: String { certFingerprint }
+    var lastConnectedAt: Date { lastSeenAt }
 }
 
 private struct StoredLocalIdentityRecord: Codable {
@@ -34,8 +39,10 @@ final class DroidLinkKeychain: @unchecked Sendable {
     static let shared = DroidLinkKeychain()
 
     private let identityLabel = "com.droidlink.macos.tls-identity.v2"
+    private let defaultsTrustedKey = "com.droidlink.macos.trustedDevices.v121"
     private let lock = NSLock()
     private let storageDir: URL
+    private let usesDefaultStorage: Bool
 
     private var cachedIdentity: (secIdentity: SecIdentity, certDER: Data, fingerprint: String)?
     private(set) var lastIdentityError: String?
@@ -43,10 +50,12 @@ final class DroidLinkKeychain: @unchecked Sendable {
     init(customStorageDirectory: URL? = nil) {
         if let customStorageDirectory {
             self.storageDir = customStorageDirectory
+            self.usesDefaultStorage = false
         } else {
             let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
                 ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
             self.storageDir = appSupport.appendingPathComponent("DroidLink", isDirectory: true)
+            self.usesDefaultStorage = true
         }
         ensureProtectedDirectory()
     }
@@ -78,21 +87,35 @@ final class DroidLinkKeychain: @unchecked Sendable {
     }
 
     private func loadTrustedDevicesLocked() -> [TrustedAndroidDevice] {
-        guard let raw = try? Data(contentsOf: trustedDevicesFileURL),
-              let list = try? JSONDecoder().decode([TrustedAndroidDevice].self, from: raw) else {
-            return []
+        if let raw = try? Data(contentsOf: trustedDevicesFileURL),
+           let list = try? JSONDecoder().decode([TrustedAndroidDevice].self, from: raw) {
+            return list.filter { Validation.isValidSHA256Hex($0.certFingerprint) && Validation.isSafeIdentifier($0.deviceId) }
         }
-        return list.filter { Validation.isValidSHA256Hex($0.certFingerprint) && Validation.isSafeIdentifier($0.deviceId) }
+        if usesDefaultStorage,
+           let backup = UserDefaults.standard.data(forKey: defaultsTrustedKey),
+           let list = try? JSONDecoder().decode([TrustedAndroidDevice].self, from: backup) {
+            let valid = list.filter { Validation.isValidSHA256Hex($0.certFingerprint) && Validation.isSafeIdentifier($0.deviceId) }
+            if !valid.isEmpty {
+                persistTrustedDevicesLocked(valid)
+            }
+            return valid
+        }
+        return []
     }
 
+    /// Cleanly saves or overwrites a paired device record (updating old pinned certificates on re-pair or app reinstall).
     func saveTrustedDevice(_ device: TrustedAndroidDevice) {
         lock.lock(); defer { lock.unlock() }
         var current = loadTrustedDevicesLocked()
-        current.removeAll {
-            $0.deviceId == device.deviceId ||
-            $0.certFingerprint.caseInsensitiveCompare(device.certFingerprint) == .orderedSame
+        current.removeAll { existing in
+            existing.deviceId == device.deviceId ||
+            existing.certFingerprint.caseInsensitiveCompare(device.certFingerprint) == .orderedSame ||
+            (device.lastKnownIP != nil && existing.lastKnownIP == device.lastKnownIP &&
+             existing.name.caseInsensitiveCompare(device.name) == .orderedSame)
         }
-        current.insert(device, at: 0)
+        var normalized = device
+        normalized.certFingerprint = device.certFingerprint.uppercased()
+        current.insert(normalized, at: 0)
         persistTrustedDevicesLocked(current)
     }
 
@@ -114,15 +137,31 @@ final class DroidLinkKeychain: @unchecked Sendable {
         persistTrustedDevicesLocked(current)
     }
 
+    /// Wipes all trusted device records cleanly for "Reset & Re-Pair".
+    func resetAllTrustedDevices() {
+        lock.lock(); defer { lock.unlock() }
+        try? FileManager.default.removeItem(at: trustedDevicesFileURL)
+        if usesDefaultStorage {
+            UserDefaults.standard.removeObject(forKey: defaultsTrustedKey)
+        }
+    }
+
     func isTrusted(fingerprint: String) -> TrustedAndroidDevice? {
         let target = fingerprint.uppercased()
         return loadTrustedDevices().first { $0.certFingerprint.uppercased() == target }
+    }
+
+    func trustedDevice(byId deviceId: String) -> TrustedAndroidDevice? {
+        loadTrustedDevices().first { $0.deviceId == deviceId }
     }
 
     private func persistTrustedDevicesLocked(_ devices: [TrustedAndroidDevice]) {
         ensureProtectedDirectory()
         guard let encoded = try? JSONEncoder().encode(devices) else { return }
         writeProtectedFile(encoded, to: trustedDevicesFileURL)
+        if usesDefaultStorage {
+            UserDefaults.standard.set(encoded, forKey: defaultsTrustedKey)
+        }
     }
 
     private func writeProtectedFile(_ data: Data, to url: URL) {

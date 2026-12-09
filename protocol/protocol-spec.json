@@ -1,14 +1,16 @@
 {
-  "name": "Mac-connect Instant Continuity Protocol",
-  "appName": "Mac-connect",
+  "name": "DroidLink Instant Continuity Protocol",
+  "appName": "DroidLink",
+  "appVersion": "1.2.1",
   "version": 2,
   "minCompatibleVersion": 1,
-  "uriScheme": "macconnect",
-  "bonjourServiceType": "_macconnect._tcp",
-  "defaultSaveSubfolder": "Mac-connect",
+  "uriScheme": "droidlink",
+  "bonjourServiceType": "_droidlink._tcp",
+  "defaultSaveSubfolder": "DroidLink",
   "defaultPorts": {
     "controlTlsWebSocket": 47921,
     "fileTransferTlsTcp": 47922,
+    "udpDiscoveryBeacon": 47923,
     "usbForwardedControl": 47931,
     "usbForwardedTransfer": 47932
   },
@@ -41,6 +43,7 @@
   "messageTypes": [
     "hello",
     "hello_ack",
+    "hello_untrusted",
     "pair_request",
     "pair_response",
     "pair_revoke",

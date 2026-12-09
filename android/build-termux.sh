@@ -2,10 +2,10 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-./gradlew testDebugUnitTest assembleRelease \
+./gradlew testDebugUnitTest assembleDebug \
     -Pandroid.aapt2FromMavenOverride=/data/user/0/ai.antigem/files/usr/bin/aapt2 \
     --no-daemon
 
 mkdir -p ../dist
-cp app/build/outputs/apk/release/Mac-connect-release.apk ../dist/Mac-connect.apk
-echo "Built R8-obfuscated release artifact: ../dist/Mac-connect.apk"
+cp app/build/outputs/apk/debug/DroidLink-debug.apk ../dist/DroidLink-v1.2.1-debug.apk
+echo "Built DroidLink v1.2.1 debug artifact: ../dist/DroidLink-v1.2.1-debug.apk"

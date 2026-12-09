@@ -45,10 +45,66 @@ import Testing
     let parsed = DroidLinkPairingURI.parse(original.uriString)
     #expect(parsed == original)
 
+    // Compact 16-char fingerprint prefix QR URI (~85 chars) must round-trip and stay ultra-low-density
+    let compact = DroidLinkPairingURI(
+        deviceId: "a1b2c3d4",
+        deviceName: "MacBook",
+        ip: "192.168.1.42",
+        controlPort: 47921,
+        transferPort: 47922,
+        certFingerprint: "9C9C9C9C9C9C9C9C",
+        token: "TokenAbcDef23456"
+    )
+    #expect(compact.uriString.count < 110)
+    #expect(DroidLinkPairingURI.parse(compact.uriString) == compact)
+
+    // Legacy v1 long-key URI must remain backward-compatible
+    #expect(DroidLinkPairingURI.parse("droidlink://pair?v=1&id=mac-1234-abcd&name=MacBook%20Pro&ip=192.168.1.42&port=47921&xfer=47922&fp=\(fp)&token=TokenAbcDef234567") == original)
+
     // Public IPv4 must be rejected
     #expect(DroidLinkPairingURI.parse("droidlink://pair?v=1&id=mac1&name=Mac&ip=8.8.8.8&port=47921&xfer=47922&fp=\(fp)&token=TokenAbcDef234567") == nil)
-    // Short/malformed certificate fingerprint must be rejected
+    // Short/malformed (<16 hex chars) certificate fingerprint must be rejected
     #expect(DroidLinkPairingURI.parse("droidlink://pair?v=1&id=mac1&name=Mac&ip=192.168.1.42&port=47921&xfer=47922&fp=ABCD&token=TokenAbcDef234567") == nil)
+}
+
+@Test func keychainCleanRePairingOverwritesStaleCertificateAndResetsCleanly() {
+    let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("droidlink-repair-test-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: tempDir) }
+
+    let kc = DroidLinkKeychain(customStorageDirectory: tempDir)
+    let oldFp = String(repeating: "1A", count: 32)
+    let newFp = String(repeating: "2B", count: 32)
+
+    let firstPair = TrustedAndroidDevice(
+        deviceId: "moto-g82",
+        name: "Motorola G82 5G",
+        model: "moto g82 5G",
+        certFingerprint: oldFp,
+        lastKnownIP: "192.168.1.55",
+        controlPort: 47921,
+        transferPort: 47922,
+        pairedAt: Date(),
+        lastSeenAt: Date()
+    )
+    kc.saveTrustedDevice(firstPair)
+    #expect(kc.isTrusted(fingerprint: oldFp) != nil)
+
+    // Re-pairing same deviceId with a newly generated X.509 certificate must overwrite cleanly
+    var rePaired = firstPair
+    rePaired.certFingerprint = newFp
+    kc.saveTrustedDevice(rePaired)
+    #expect(kc.loadTrustedDevices().count == 1)
+    #expect(kc.isTrusted(fingerprint: oldFp) == nil)
+    #expect(kc.isTrusted(fingerprint: newFp)?.deviceId == "moto-g82")
+
+    kc.resetAllTrustedDevices()
+    #expect(kc.loadTrustedDevices().isEmpty)
+}
+
+@Test func relativeFolderSanitizerBlocksTraversalAndPreservesNestedFolders() {
+    #expect(Validation.sanitizeRelativeFolder("../../.ssh/authorized") == "ssh/authorized")
+    #expect(Validation.sanitizeRelativeFolder("Vacation 2026/Day 1") == "Vacation 2026/Day 1")
+    #expect(Validation.sanitizeRelativeFolder("   ") == nil)
 }
 
 @Test func selfSignedECDSAP256CertificateBuildsValidAppleSecCertificate() throws {

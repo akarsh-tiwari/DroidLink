@@ -15,8 +15,17 @@ struct PendingPairingRequest: Identifiable, Equatable {
 
 /// Active transport kind for DroidLink Continuity.
 enum ContinuityTransportKind: String, Equatable {
-    case usb = "USB Tunnel"
-    case wifi = "Wi-Fi TLS"
+    case usb = "USB"
+    case wifi = "Wi-Fi"
+    case hotspot = "Hotspot"
+}
+
+/// Observable Dual-Engine Connection State Machine phase.
+enum ContinuityConnectionPhase: String, Equatable {
+    case disconnected = "Disconnected"
+    case probing = "Searching nearby…"
+    case handshaking = "Connecting…"
+    case connected = "Connected"
 }
 
 /// Manages the encrypted TLS 1.2/1.3 RFC 6455 WebSocket control plane (`NWListener` + `NWConnection`),
@@ -26,6 +35,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
 
     struct Callbacks {
         var onListening: (UInt16) -> Void = { _ in }
+        var onPhaseChanged: (ContinuityConnectionPhase) -> Void = { _ in }
         var onConnected: (_ device: TrustedAndroidDevice, _ transport: ContinuityTransportKind, _ peerHost: String) -> Void = { _, _, _ in }
         var onDisconnected: () -> Void = {}
         var onPairingPrompt: (PendingPairingRequest) -> Void = { _ in }
@@ -54,7 +64,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
     private var activeConnection: PeerConnection?
     private var pendingConnections: [UUID: PeerConnection] = [:]
     private var pendingPairingAnswers: [UUID: (Bool) -> Void] = [:]
-    private var activeQRToken: String = PairingQRCode.randomString(24, from: "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
+    private var activeQRToken: String = PairingQRCode.randomString(16, from: "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
     private var activePairingPIN: String = PairingQRCode.randomString(6, from: "0123456789")
     private var heartbeatTimer: DispatchSourceTimer?
     private var transferPort: Int = Int(DroidLinkProtocol.defaultTransferPort)
@@ -75,7 +85,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
 
     func rotateQRToken() -> String {
         queue.sync {
-            activeQRToken = PairingQRCode.randomString(24, from: "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
+            activeQRToken = PairingQRCode.randomString(16, from: "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
             activePairingPIN = PairingQRCode.randomString(6, from: "0123456789")
             return activeQRToken
         }
@@ -135,6 +145,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             for c in pendingConnections.values { c.close() }
             pendingConnections.removeAll()
             pendingPairingAnswers.removeAll()
+            dialingHosts.removeAll()
         }
     }
 
@@ -149,7 +160,20 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             for c in pendingConnections.values { c.close() }
             pendingConnections.removeAll()
             pendingPairingAnswers.removeAll()
+            dialingHosts.removeAll()
         }
+    }
+
+    /// Cleanly wipes all active/pending sockets, revokes trust, rotates tokens, and restarts the TLS listener.
+    func resetAllTrustAndRestart() {
+        stopAndWait()
+        keychain.resetAllTrustedDevices()
+        _ = rotateQRToken()
+        DispatchQueue.main.async {
+            self.callbacks.onDisconnected()
+            self.callbacks.onPhaseChanged(.disconnected)
+        }
+        startServer()
     }
 
     func disconnectActive() {
@@ -184,25 +208,56 @@ final class DroidLinkSessionManager: @unchecked Sendable {
     func connectToUSB(localPort: Int = DroidLinkProtocol.usbForwardedControlPort) {
         queue.async { [self] in
             if let active = activeConnection, active.transport == .usb, active.isOpen { return }
-            dial(host: "127.0.0.1", port: localPort, transport: .usb, initiatePairing: false)
+            dial(host: "127.0.0.1", port: localPort, transport: .usb, initiatePairing: false, userInitiated: false)
         }
     }
 
-    func connectToPeer(host: String, port: Int, initiatePairing: Bool = false) {
+    func connectToPeer(host: String, port: Int, initiatePairing: Bool = false, userInitiated: Bool = false) {
         guard Validation.isPrivateLANIPv4(host), Validation.isValidPort(port) else { return }
         queue.async { [self] in
-            if activeConnection?.isOpen == true, !initiatePairing { return }
-            dial(host: host, port: port, transport: .wifi, initiatePairing: initiatePairing)
+            if initiatePairing {
+                // Force-clear any stale dial locks or zombie sessions so clean re-pairing never blocks!
+                dialingHosts.remove("\(host):\(port)")
+                if let active = activeConnection, active.explicitHost == host {
+                    active.close()
+                    activeConnection = nil
+                }
+            } else if activeConnection?.isOpen == true {
+                return
+            }
+            dial(host: host, port: port, transport: .wifi, initiatePairing: initiatePairing, userInitiated: userInitiated)
         }
     }
 
-    func connectToBonjourEndpoint(_ peer: DiscoveredDroidLinkPeer, initiatePairing: Bool = false) {
+    func connectToBonjourEndpoint(_ peer: DiscoveredDroidLinkPeer, initiatePairing: Bool = false, userInitiated: Bool = false) {
         queue.async { [self] in
-            if activeConnection?.isOpen == true, !initiatePairing { return }
+            // Detect reinstalled app / changed certificate on a previously paired deviceId:
+            var shouldPair = initiatePairing
+            if let existing = keychain.trustedDevice(byId: peer.deviceId),
+               !peer.shortFingerprint.isEmpty,
+               !existing.certFingerprint.uppercased().hasPrefix(peer.shortFingerprint.uppercased()) {
+                if userInitiated || initiatePairing {
+                    shouldPair = true
+                } else {
+                    // Do not spam dead-cert HELLO loops during background probe; wait for 1-tap or QR re-pair.
+                    return
+                }
+            }
 
-            // If Android advertised its exact LAN IPv4 in TXT, prefer direct IPv4 dial so explicitHost is immediately set!
+            if shouldPair {
+                if let ip = peer.hostIP { dialingHosts.remove("\(ip):\(peer.controlPort)") }
+                dialingHosts.remove("bonjour:\(peer.deviceId)")
+                if let active = activeConnection, active.trustedDevice?.deviceId == peer.deviceId {
+                    active.close()
+                    activeConnection = nil
+                }
+            } else if activeConnection?.isOpen == true {
+                return
+            }
+
+            // If Android advertised its exact LAN IPv4 in TXT / UDP beacon, prefer direct IPv4 dial so explicitHost is immediately set!
             if let ip = peer.hostIP, Validation.isPrivateLANIPv4(ip) {
-                dial(host: ip, port: peer.controlPort, transport: .wifi, initiatePairing: initiatePairing)
+                dial(host: ip, port: peer.controlPort, transport: .wifi, initiatePairing: shouldPair, userInitiated: userInitiated)
                 return
             }
 
@@ -218,23 +273,22 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             let key = "bonjour:\(peer.deviceId)"
             guard !dialingHosts.contains(key) else { return }
             dialingHosts.insert(key)
+            DispatchQueue.main.async { self.callbacks.onPhaseChanged(.handshaking) }
 
             let certBox = PeerCertBox()
             let params = Self.makeRawTLSStreamParameters(secIdentity: secIdentity, peerCertBox: certBox, isServer: false)
             let nwConn = NWConnection(to: peer.endpoint, using: params)
             let wrapper = PeerConnection(nwConnection: nwConn, certBox: certBox, transport: .wifi,
-                                         isOutbound: true, initiatePairing: initiatePairing,
+                                         isOutbound: true, initiatePairing: shouldPair, userInitiated: userInitiated,
                                          localFingerprint: identityInfo.fingerprint)
             pendingConnections[wrapper.id] = wrapper
             setupHandlers(for: wrapper)
+            scheduleHandshakeWatchdog(for: wrapper, dialKey: key)
             nwConn.start(queue: queue)
-            queue.asyncAfter(deadline: .now() + 6) { [weak self] in
-                self?.dialingHosts.remove(key)
-            }
         }
     }
 
-    private func dial(host: String, port: Int, transport: ContinuityTransportKind, initiatePairing: Bool) {
+    private func dial(host: String, port: Int, transport: ContinuityTransportKind, initiatePairing: Bool, userInitiated: Bool) {
         let key = "\(host):\(port)"
         guard !dialingHosts.contains(key),
               let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else { return }
@@ -243,27 +297,42 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         do {
             identityInfo = try keychain.ensureIdentity()
         } catch {
-            if initiatePairing {
+            if initiatePairing || userInitiated {
                 DispatchQueue.main.async { self.callbacks.onPairingFailed(error.localizedDescription) }
             }
             return
         }
         guard let secIdentity = sec_identity_create(identityInfo.secIdentity) else { return }
         dialingHosts.insert(key)
+        DispatchQueue.main.async { self.callbacks.onPhaseChanged(.handshaking) }
 
         let certBox = PeerCertBox()
         let params = Self.makeRawTLSStreamParameters(secIdentity: secIdentity, peerCertBox: certBox, isServer: false)
         let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: nwPort)
         let nwConn = NWConnection(to: endpoint, using: params)
         let wrapper = PeerConnection(nwConnection: nwConn, certBox: certBox, transport: transport,
-                                     isOutbound: true, initiatePairing: initiatePairing,
+                                     isOutbound: true, initiatePairing: initiatePairing, userInitiated: userInitiated,
                                      localFingerprint: identityInfo.fingerprint)
         wrapper.explicitHost = host
+        wrapper.dialPort = port
         pendingConnections[wrapper.id] = wrapper
         setupHandlers(for: wrapper)
+        scheduleHandshakeWatchdog(for: wrapper, dialKey: key)
         nwConn.start(queue: queue)
-        queue.asyncAfter(deadline: .now() + 5) { [weak self] in
-            self?.dialingHosts.remove(key)
+    }
+
+    private func scheduleHandshakeWatchdog(for wrapper: PeerConnection, dialKey: String?) {
+        queue.asyncAfter(deadline: .now() + 4.5) { [weak self, weak wrapper] in
+            if let dialKey { self?.dialingHosts.remove(dialKey) }
+            guard let self, let wrapper else { return }
+            // If still unauthenticated and not waiting on user SAS prompt, force-cancel stale half-open socket!
+            if self.pendingConnections[wrapper.id] != nil, !wrapper.awaitingUserPairingPrompt {
+                wrapper.close()
+                self.pendingConnections.removeValue(forKey: wrapper.id)
+                if self.activeConnection == nil {
+                    DispatchQueue.main.async { self.callbacks.onPhaseChanged(.disconnected) }
+                }
+            }
         }
     }
 
@@ -280,11 +349,12 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             return
         }
         let wrapper = PeerConnection(nwConnection: nwConn, certBox: certBox, transport: transport,
-                                     isOutbound: false, initiatePairing: false,
+                                     isOutbound: false, initiatePairing: false, userInitiated: false,
                                      localFingerprint: localFingerprint)
         wrapper.explicitHost = remoteHost
         pendingConnections[wrapper.id] = wrapper
         setupHandlers(for: wrapper)
+        scheduleHandshakeWatchdog(for: wrapper, dialKey: nil)
         nwConn.start(queue: queue)
     }
 
@@ -552,23 +622,44 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         switch header.type {
         case .hello:
             guard let env = try? JSONDecoder().decode(DroidLinkEnvelope<HelloPayload>.self, from: data),
-                  env.payload.certFingerprint.uppercased() == actualPeerFp,
-                  let trusted = keychain.isTrusted(fingerprint: actualPeerFp) else {
+                  env.payload.certFingerprint.uppercased() == actualPeerFp else {
                 conn.close()
                 return
             }
+            guard let trusted = keychain.isTrusted(fingerprint: actualPeerFp) else {
+                // Tell peer explicitly that our trust store was reset/unpaired so it can cleanly escalate to re-pairing!
+                sendEnvelope(type: .helloUntrusted, payload: EmptyPayload(), on: conn)
+                queue.asyncAfter(deadline: .now() + 0.25) { [weak conn] in conn?.close() }
+                return
+            }
             var updated = trusted
+            updated.deviceId = env.deviceId
             updated.name = QuickShareInbound.cleanLabel(env.payload.deviceName, fallback: trusted.name)
             updated.model = QuickShareInbound.cleanLabel(env.payload.model, fallback: trusted.model)
             updated.controlPort = env.payload.controlPort
             updated.transferPort = env.payload.transferPort
             updated.lastSeenAt = Date()
-            if conn.transport == .wifi, let ip = conn.explicitHost, Validation.isPrivateLANIPv4(ip) {
+            if conn.transport != .usb, let ip = conn.explicitHost, Validation.isPrivateLANIPv4(ip) {
                 updated.lastKnownIP = ip
             }
             keychain.saveTrustedDevice(updated)
             promoteToActive(conn, device: updated)
             sendHello(on: conn, isAck: true)
+
+        case .helloUntrusted:
+            // Peer wiped its trust store or reinstalled: if user initiated this connection, automatically escalate to PAIR_REQUEST!
+            let host = conn.explicitHost
+            let port = conn.dialPort
+            let shouldEscalate = conn.userInitiated
+            conn.close()
+            if shouldEscalate, let host, Validation.isPrivateLANIPv4(host) {
+                dialingHosts.remove("\(host):\(port)")
+                dial(host: host, port: port, transport: .wifi, initiatePairing: true, userInitiated: true)
+            } else {
+                DispatchQueue.main.async {
+                    self.callbacks.onPairingFailed("Phone reset pairing trust. Click Re-Pair or scan QR to reconnect.")
+                }
+            }
 
         case .helloAck:
             guard let env = try? JSONDecoder().decode(DroidLinkEnvelope<HelloPayload>.self, from: data),
@@ -656,7 +747,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             )
             self.sendEnvelope(type: .pairResponse, payload: resp, on: conn)
             if accepted {
-                self.activeQRToken = PairingQRCode.randomString(24, from: "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
+                self.activeQRToken = PairingQRCode.randomString(16, from: "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
                 self.activePairingPIN = PairingQRCode.randomString(6, from: "0123456789")
                 let trusted = TrustedAndroidDevice(
                     deviceId: env.deviceId,
@@ -697,6 +788,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             certFingerprint: actualPeerFp,
             sasCode: sas
         )
+        conn.awaitingUserPairingPrompt = true
         pendingPairingAnswers[reqId] = completeDecision
         DispatchQueue.main.async { self.callbacks.onPairingPrompt(prompt) }
     }
@@ -790,6 +882,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         activeConnection = conn
         let peerHost = conn.transport == .usb ? "127.0.0.1" : (conn.explicitHost ?? device.lastKnownIP ?? "")
         DispatchQueue.main.async {
+            self.callbacks.onPhaseChanged(.connected)
             self.callbacks.onConnected(device, conn.transport, peerHost)
         }
     }
@@ -800,7 +893,10 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         pendingConnections.removeValue(forKey: conn.id)
         if activeConnection === conn {
             activeConnection = nil
-            DispatchQueue.main.async { self.callbacks.onDisconnected() }
+            DispatchQueue.main.async {
+                self.callbacks.onPhaseChanged(.disconnected)
+                self.callbacks.onDisconnected()
+            }
         }
     }
 
@@ -857,10 +953,10 @@ final class DroidLinkSessionManager: @unchecked Sendable {
     private func startHeartbeat() {
         heartbeatTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 10, repeating: 10)
+        timer.schedule(deadline: .now() + 8, repeating: 8)
         timer.setEventHandler { [weak self] in
             guard let self, let active = self.activeConnection, active.isOpen else { return }
-            if Date().timeIntervalSince(active.lastSeenAt) > 45 {
+            if Date().timeIntervalSince(active.lastSeenAt) > 25 {
                 active.close()
                 return
             }
@@ -902,9 +998,10 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.enableKeepalive = true
-        tcp.keepaliveIdle = 15
+        tcp.keepaliveIdle = 10
         let params = NWParameters(tls: tls, tcp: tcp)
         params.includePeerToPeer = true
+        params.allowLocalEndpointReuse = true
         return params
     }
 
@@ -951,11 +1048,14 @@ private final class PeerConnection {
     let transport: ContinuityTransportKind
     let isOutbound: Bool
     let initiatePairing: Bool
+    let userInitiated: Bool
     let localFingerprint: String
 
     var explicitHost: String?
+    var dialPort: Int = Int(DroidLinkProtocol.defaultControlPort)
     var peerCertFingerprint: String?
     var trustedDevice: TrustedAndroidDevice?
+    var awaitingUserPairingPrompt = false
     var isOpen = false
     var wsReady = false
     var rxBuffer = Data()
@@ -964,12 +1064,13 @@ private final class PeerConnection {
     var lastSeenAt = Date()
 
     init(nwConnection: NWConnection, certBox: PeerCertBox, transport: ContinuityTransportKind,
-         isOutbound: Bool, initiatePairing: Bool, localFingerprint: String) {
+         isOutbound: Bool, initiatePairing: Bool, userInitiated: Bool, localFingerprint: String) {
         self.nwConnection = nwConnection
         self.certBox = certBox
         self.transport = transport
         self.isOutbound = isOutbound
         self.initiatePairing = initiatePairing
+        self.userInitiated = userInitiated
         self.localFingerprint = localFingerprint
     }
 

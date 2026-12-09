@@ -3,20 +3,20 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 enum DashboardSection: String, CaseIterable, Identifiable {
-    case overview = "Overview"
-    case transfers = "AirDrop & Files"
-    case notifications = "Notifications & Calls"
-    case devices = "Devices & Pairing"
+    case overview = "Continuity"
+    case transfers = "AirDrop"
+    case notifications = "Notifications"
+    case devices = "Devices & QR"
     case settings = "Settings"
 
     var id: String { rawValue }
 
     var symbol: String {
         switch self {
-        case .overview:      return "sparkles.rectangle.stack"
-        case .transfers:     return "arrow.up.arrow.down.circle"
+        case .overview:      return "laptopcomputer.and.iphone"
+        case .transfers:     return "wifi.circle"
         case .notifications: return "bell.badge"
-        case .devices:       return "iphone.gen3.radiowaves.left.and.right"
+        case .devices:       return "qrcode.viewfinder"
         case .settings:      return "slider.horizontal.3"
         }
     }
@@ -28,24 +28,28 @@ final class DashboardWindowController: NSObject, ObservableObject, NSWindowDeleg
     private var window: NSWindow?
     @Published var selectedSection: DashboardSection = .overview
     @Published var dropTargeted = false
+    @Published var nodeDropTargetId: String?
+    @Published var sharedTextDraft = ""
     @Published var replyDrafts: [String: String] = [:]
     @Published var smsReplyDrafts: [String: String] = [:]
+    @Published var confirmResetAlert = false
 
     func show(selecting section: DashboardSection? = nil) {
         if let section { selectedSection = section }
         if window == nil {
             let window = FilesWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 920, height: 620),
+                contentRect: NSRect(x: 0, y: 0, width: 960, height: 650),
                 styleMask: [.titled, .closable, .miniaturizable, .resizable],
                 backing: .buffered,
                 defer: false
             )
-            window.title = "DroidLink — Continuity Ecosystem"
+            window.title = "DroidLink v\(AppState.appVersion) — Continuity"
+            window.minSize = NSSize(width: 860, height: 560)
             window.isReleasedWhenClosed = false
             window.contentViewController = NSHostingController(
                 rootView: DashboardView(controller: self).environmentObject(AppState.shared)
             )
-            window.setContentSize(NSSize(width: 920, height: 620))
+            window.setContentSize(NSSize(width: 960, height: 650))
             window.center()
             window.delegate = self
             self.window = window
@@ -53,20 +57,52 @@ final class DashboardWindowController: NSObject, ObservableObject, NSWindowDeleg
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
     }
+
+    nonisolated static func loadDroppedURLs(_ providers: [NSItemProvider], onMain: @escaping @MainActor ([URL]) -> Void) -> Bool {
+        let valid = providers.filter { $0.canLoadObject(ofClass: URL.self) }
+        guard !valid.isEmpty else { return false }
+        let group = DispatchGroup()
+        let box = SendableURLList()
+        for p in valid {
+            group.enter()
+            _ = p.loadObject(ofClass: URL.self) { url, _ in
+                if let url { box.append(url) }
+                group.leave()
+            }
+        }
+        group.notify(queue: .main) {
+            MainActor.assumeIsolated {
+                onMain(box.items)
+            }
+        }
+        return true
+    }
 }
+
+// MARK: - Classic Apple Continuity Dashboard View
 
 struct DashboardView: View {
     @ObservedObject var controller: DashboardWindowController
     @EnvironmentObject private var state: AppState
 
+    private let cobaltAccent = Color(red: 0.15, green: 0.39, blue: 0.92)
+    private let emeraldAccent = Color(red: 0.06, green: 0.72, blue: 0.50)
+
     var body: some View {
         NavigationSplitView {
-            List(DashboardSection.allCases, selection: $controller.selectedSection) { section in
-                Label(section.rawValue, systemImage: section.symbol)
-                    .tag(section)
+            VStack(alignment: .leading, spacing: 0) {
+                List(DashboardSection.allCases, selection: $controller.selectedSection) { section in
+                    Label(section.rawValue, systemImage: section.symbol)
+                        .font(.system(size: 13, weight: .medium))
+                        .tag(section)
+                }
+                .listStyle(.sidebar)
+
+                Divider().opacity(0.5)
+
+                sidebarFooter
             }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 200, ideal: 220, max: 250)
+            .navigationSplitViewColumnWidth(min: 200, ideal: 218, max: 245)
         } detail: {
             Group {
                 switch controller.selectedSection {
@@ -78,60 +114,144 @@ struct DashboardView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .background(ContinuityVibrancyBackground(material: .underWindowBackground, blendingMode: .behindWindow))
         }
-        .frame(minWidth: 840, minHeight: 540)
+        .frame(minWidth: 860, minHeight: 560)
         .sheet(item: $state.pendingPairingPrompt) { prompt in
             pairingApprovalSheet(prompt)
         }
+        .alert("Reset All Trusted Devices?", isPresented: $controller.confirmResetAlert) {
+            Button("Cancel", role: .cancel) {}
+            Button("Reset & Re-Pair", role: .destructive) {
+                state.resetAndRePairAll()
+            }
+        } message: {
+            Text("This removes all saved Android certificates, closes active sessions, and rotates your Mac’s QR & 6-digit pairing tokens cleanly.")
+        }
     }
 
-    // MARK: 1. Overview Pane
+    private var sidebarFooter: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(state.continuityConnected ? emeraldAccent : (state.continuityPhase == .disconnected ? Color.secondary.opacity(0.5) : cobaltAccent))
+                    .frame(width: 7, height: 7)
+                Text(state.continuityConnected ? (state.activeContinuityPeerName ?? "Connected") : state.continuityPhase.rawValue)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .lineLimit(1)
+                Spacer()
+                Text("v\(AppState.appVersion)")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            if state.continuityConnected {
+                Text("\(state.transportBadgeText)\(state.continuityLatencyMs.map { " · \($0) ms RTT" } ?? "")")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+
+    // MARK: 1. Continuity Overview Pane
 
     private var overviewPane: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                headerBanner
-                connectedPhoneCard
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 8) {
+                            Text("DroidLink Continuity")
+                                .font(.system(size: 22, weight: .semibold))
+                            Text("v\(AppState.appVersion)")
+                                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
+                                .foregroundStyle(.secondary)
+                        }
+                        Text("Encrypted local Continuity across Wi-Fi, Hotspot, and USB.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        state.discovery.broadcastPresenceNow()
+                        Task { await state.refresh() }
+                    } label: {
+                        Label("Refresh", systemImage: "arrow.clockwise")
+                    }
+                    .controlSize(.small)
+                }
+
+                heroDeviceCard
 
                 if let call = state.activeCall {
                     activeCallBanner(call)
                 }
 
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
-                    quickActionTile(
-                        title: state.isMirroring ? "Stop Mirroring" : "Screen Mirroring",
-                        subtitle: state.mirroringLine ?? "Control Android with Mac keyboard & mouse",
-                        symbol: "rectangle.inset.filled.and.person.filled",
-                        tint: .blue
+                // Incoming AirDrop Banner if any transfer awaits approval
+                ForEach(state.transferJobs.filter(\.isAwaitingUserAcceptance)) { pendingJob in
+                    incomingAirDropApprovalCard(pendingJob)
+                }
+
+                // Nearby Device Radar & Quick-Drop Targets
+                airDropRadarSection
+
+                // 4 Classic Continuity Action Cards + Instant Handoff
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                    continuityActionCard(
+                        title: state.isMirroring ? "Stop Screen Mirroring" : "Mirror Screen",
+                        subtitle: state.mirroringLine ?? "Low-latency H.264 Android display with keyboard & audio",
+                        symbol: "rectangle.on.rectangle",
+                        accent: cobaltAccent
                     ) {
                         state.isMirroring ? state.stopMirroring() : state.mirror()
                     }
 
-                    quickActionTile(
-                        title: "Send Files to Android",
-                        subtitle: "Encrypted TLS stream or drag & drop anywhere",
-                        symbol: "paperplane.fill",
-                        tint: .teal
+                    continuityActionCard(
+                        title: "Send Files or Folder",
+                        subtitle: "Stream photos, videos, or entire folders over TLS 1.3",
+                        symbol: "arrow.up.doc",
+                        accent: cobaltAccent
                     ) {
-                        chooseFilesForAirDrop()
+                        state.chooseAndSendFilesOrFolders()
                     }
 
-                    quickActionTile(
-                        title: "Browse Android Storage",
-                        subtitle: "Drag & drop folders in /sdcard & Downloads",
-                        symbol: "folder.fill",
-                        tint: .indigo
+                    continuityActionCard(
+                        title: "Send Clipboard Now",
+                        subtitle: state.clipboardSyncEnabled ? "Universal Clipboard active · click to push immediately" : "One-tap encrypted clipboard handoff",
+                        symbol: "doc.on.clipboard",
+                        accent: emeraldAccent
                     ) {
-                        state.showFiles()
+                        state.sendClipboardOneTap()
                     }
 
-                    quickActionTile(
-                        title: "Push Mac Clipboard",
-                        subtitle: state.clipboardSyncEnabled ? "Universal Clipboard is active" : "Send current clipboard once",
-                        symbol: "doc.on.clipboard.fill",
-                        tint: .purple
+                    continuityActionCard(
+                        title: "Send Latest Screenshot",
+                        subtitle: "Instantly drops your most recent Mac screenshot to Android",
+                        symbol: "photo.on.rectangle.angled",
+                        accent: cobaltAccent
                     ) {
-                        state.clipboardManager.pushCurrentClipboardNow()
+                        state.sendLatestScreenshotOneTap()
+                    }
+                }
+
+                if !state.transferJobs.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Recent Transfer Activity")
+                                .font(.system(size: 14, weight: .semibold))
+                            Spacer()
+                            Button("View All") { controller.selectedSection = .transfers }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(cobaltAccent)
+                        }
+                        ForEach(state.transferJobs.prefix(3)) { job in
+                            transferActivityCard(job)
+                        }
                     }
                 }
             }
@@ -139,51 +259,37 @@ struct DashboardView: View {
         }
     }
 
-    private var headerBanner: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("DROIDLINK")
-                    .font(.caption.weight(.bold))
-                    .foregroundStyle(.tint)
-                Text("Your Android. Your Mac. One Ecosystem.")
-                    .font(.title2.bold())
-            }
-            Spacer()
-            Button {
-                Task { await state.refresh() }
-            } label: {
-                Label("Refresh", systemImage: "arrow.clockwise")
-            }
-        }
-    }
-
-    private var connectedPhoneCard: some View {
+    private var heroDeviceCard: some View {
         HStack(spacing: 18) {
             ZStack {
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(LinearGradient(colors: [.teal, .blue], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    .frame(width: 68, height: 68)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.primary.opacity(0.05))
+                    .frame(width: 60, height: 60)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .strokeBorder(state.continuityConnected ? emeraldAccent.opacity(0.45) : Color.primary.opacity(0.10), lineWidth: 0.75)
+                    )
                 Image(systemName: "smartphone")
-                    .font(.system(size: 32, weight: .medium))
-                    .foregroundStyle(.white)
+                    .font(.system(size: 27, weight: .regular))
+                    .foregroundStyle(state.continuityConnected ? emeraldAccent : .secondary)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 8) {
-                    Text(state.activeContinuityDevice?.name ?? state.currentPhone?.displayName ?? "No Android Connected")
-                        .font(.title3.bold())
-                    statusBadge
+                    Text(state.activeContinuityDevice?.name ?? state.currentPhone?.displayName ?? state.trustedDevices.first?.name ?? "No Android Connected")
+                        .font(.system(size: 17, weight: .semibold))
+                    statusCapsule
                 }
                 Text(state.statusText)
-                    .font(.callout)
+                    .font(.system(size: 13))
                     .foregroundStyle(.secondary)
-                if let latency = state.continuityLatencyMs {
-                    Text("Encrypted TLS 1.3 · \(latency) ms RTT")
-                        .font(.caption)
+                if let latency = state.continuityLatencyMs, state.continuityConnected {
+                    Text("Pinned ECDSA P-256 TLS · \(latency) ms RTT")
+                        .font(.system(size: 11.5).monospacedDigit())
                         .foregroundStyle(.secondary)
                 } else if let quality = state.quality {
                     Text(quality.summaryLine)
-                        .font(.caption)
+                        .font(.system(size: 11.5))
                         .foregroundStyle(.secondary)
                 }
             }
@@ -191,162 +297,393 @@ struct DashboardView: View {
             Spacer()
 
             if let battery = state.battery {
-                VStack(alignment: .trailing, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Image(systemName: battery.symbolName)
-                            .foregroundStyle(battery.isLow ? .red : (battery.charging ? .green : .primary))
+                HStack(spacing: 12) {
+                    LiveBatteryRingView(percent: battery.percent, isCharging: battery.charging)
+                    VStack(alignment: .trailing, spacing: 2) {
                         Text("\(battery.percent)%")
-                            .font(.title3.monospacedDigit().bold())
-                    }
-                    Text(battery.charging ? "Charging" : (battery.full ? "Full" : "On Battery"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    if let temp = battery.temperature {
-                        Text(String(format: "%.1f °C", temp))
-                            .font(.caption2)
-                            .foregroundStyle(battery.isWarm ? .orange : .secondary)
+                            .font(.system(size: 16, weight: .semibold).monospacedDigit())
+                        Text(battery.charging ? "Charging" : (battery.full ? "Charged" : "Battery"))
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
                     }
                 }
-            } else if !state.continuityConnected {
-                Button("Pair Android…") { state.showPairing() }
-                    .buttonStyle(.borderedProminent)
+            }
+
+            if state.continuityConnected {
+                Button("Disconnect") { state.disconnectContinuity() }
+                    .controlSize(.regular)
+            } else {
+                HStack(spacing: 8) {
+                    if !state.trustedDevices.isEmpty {
+                        Button("Reconnect") { state.connectOrTogglePrimaryDevice() }
+                            .controlSize(.regular)
+                    }
+                    Button("Pair Device…") { state.showPairing() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(cobaltAccent)
+                }
             }
         }
         .padding(18)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+        )
     }
 
-    @ViewBuilder
-    private var statusBadge: some View {
-        if let transport = state.continuityTransport {
-            Text(transport.rawValue)
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.green.opacity(0.18), in: Capsule())
-                .foregroundStyle(.green)
-        } else if let adbDev = state.currentPhone {
-            Text("\(adbDev.connection.rawValue) ADB")
-                .font(.caption.weight(.semibold))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Color.blue.opacity(0.18), in: Capsule())
-                .foregroundStyle(.blue)
+    private var statusCapsule: some View {
+        let connected = state.continuityConnected || state.currentPhone != nil
+        return HStack(spacing: 5) {
+            Circle()
+                .fill(connected ? emeraldAccent : Color.secondary)
+                .frame(width: 6, height: 6)
+            Text(state.transportBadgeText)
+                .font(.system(size: 11, weight: .semibold))
         }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 3)
+        .background((connected ? emeraldAccent : Color.secondary).opacity(0.12), in: Capsule())
+        .foregroundStyle(connected ? emeraldAccent : .secondary)
     }
 
-    private func activeCallBanner(_ call: CallEventPayload) -> some View {
-        HStack(spacing: 14) {
-            Image(systemName: "phone.down.waves.left.and.right")
-                .font(.title)
-                .foregroundStyle(.green)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(call.state == .ringing ? "Incoming Call on Android" : "Active Call on Android")
-                    .font(.headline)
-                Text(call.callerName?.isEmpty == false ? "\(call.callerName!) · \(call.phoneNumber)" : call.phoneNumber)
+    // MARK: AirDrop Nearby Device Radar & Circular Quick-Drop Nodes
+
+    private struct RadarNodeItem: Identifiable {
+        let id: String
+        let name: String
+        let subtitle: String
+        let transportRing: String
+        let isConnected: Bool
+        let isTrusted: Bool
+        let discoveredPeer: DiscoveredDroidLinkPeer?
+        let trustedDevice: TrustedAndroidDevice?
+    }
+
+    private var radarNodes: [RadarNodeItem] {
+        var nodes: [RadarNodeItem] = []
+        var seenIds = Set<String>()
+
+        if state.continuityConnected, let active = state.activeContinuityDevice {
+            seenIds.insert(active.deviceId)
+            nodes.append(RadarNodeItem(
+                id: active.deviceId,
+                name: active.name,
+                subtitle: active.model,
+                transportRing: state.transportBadgeText,
+                isConnected: true,
+                isTrusted: true,
+                discoveredPeer: nil,
+                trustedDevice: active
+            ))
+        }
+
+        for peer in state.discoveredPeers where !seenIds.contains(peer.deviceId) {
+            seenIds.insert(peer.deviceId)
+            let trusted = state.trustedDevices.first { $0.deviceId == peer.deviceId }
+            nodes.append(RadarNodeItem(
+                id: peer.deviceId,
+                name: peer.name,
+                subtitle: trusted != nil ? "Paired · Tap to Connect" : "Nearby · 1-Tap Pair",
+                transportRing: peer.transportHint,
+                isConnected: false,
+                isTrusted: trusted != nil,
+                discoveredPeer: peer,
+                trustedDevice: trusted
+            ))
+        }
+
+        for trusted in state.trustedDevices where !seenIds.contains(trusted.deviceId) {
+            seenIds.insert(trusted.deviceId)
+            nodes.append(RadarNodeItem(
+                id: trusted.deviceId,
+                name: trusted.name,
+                subtitle: trusted.lastKnownIP.map { "Paired (\($0))" } ?? "Paired Device",
+                transportRing: "Standby",
+                isConnected: false,
+                isTrusted: true,
+                discoveredPeer: nil,
+                trustedDevice: trusted
+            ))
+        }
+        return nodes
+    }
+
+    private var airDropRadarSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Label("AirDrop Nearby Radar", systemImage: "dot.radiowaves.left.and.right")
+                    .font(.system(size: 14, weight: .semibold))
+                Spacer()
+                Text("Click a device to send · Drag files or folders onto a node")
+                    .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
             }
-            Spacer()
-            if call.state == .ringing {
-                if call.canAnswer {
-                    Button("Answer on Phone") { state.performCallAction(callId: call.callId, action: .answer) }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.green)
+
+            ZStack {
+                // Subtle classic Apple concentric radar hairlines
+                ForEach([90.0, 165.0, 240.0], id: \.self) { diameter in
+                    Circle()
+                        .strokeBorder(Color.primary.opacity(0.06), lineWidth: 0.5)
+                        .frame(width: diameter, height: diameter)
                 }
-                if call.canReject {
-                    Button("Decline") { state.performCallAction(callId: call.callId, action: .reject) }
-                        .buttonStyle(.borderedProminent)
-                        .tint(.red)
+
+                if radarNodes.isEmpty {
+                    VStack(spacing: 8) {
+                        Image(systemName: "wifi.circle")
+                            .font(.system(size: 30, weight: .light))
+                            .foregroundStyle(.secondary)
+                        Text("Searching nearby on Bonjour & UDP subnet…")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Button("Pair via QR Code…") { state.showPairing() }
+                            .controlSize(.small)
+                    }
+                } else {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 26) {
+                            ForEach(radarNodes) { node in
+                                radarDeviceNodeView(node)
+                            }
+                        }
+                        .padding(.horizontal, 24)
+                        .padding(.vertical, 12)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 158)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(
+                        controller.dropTargeted ? cobaltAccent : Color.primary.opacity(0.10),
+                        lineWidth: controller.dropTargeted ? 1.5 : 0.5
+                    )
+            )
+            .onDrop(of: [.fileURL], isTargeted: $controller.dropTargeted) { providers in
+                DashboardWindowController.loadDroppedURLs(providers) { urls in
+                    AppState.shared.sendFilesViaContinuity(urls)
                 }
             }
         }
-        .padding(16)
-        .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
     }
 
-    private func quickActionTile(title: String, subtitle: String, symbol: String, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 14) {
-                Image(systemName: symbol)
-                    .font(.title2)
-                    .foregroundStyle(tint)
-                    .frame(width: 36, height: 36)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.headline).foregroundStyle(.primary)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+    private func radarDeviceNodeView(_ node: RadarNodeItem) -> some View {
+        let isTargeted = controller.nodeDropTargetId == node.id
+        let ringColor: Color = node.isConnected ? emeraldAccent : (node.isTrusted ? cobaltAccent : Color.secondary)
+
+        return VStack(spacing: 7) {
+            Menu {
+                if node.isConnected {
+                    Button("Send Files or Folder…") { state.chooseAndSendFilesOrFolders() }
+                    Button("Send Latest Screenshot") { state.sendLatestScreenshotOneTap() }
+                    Button("Send Mac Clipboard") { state.sendClipboardOneTap() }
+                    Divider()
+                    Button("Browse /sdcard…") { state.showFiles() }
+                } else if let peer = node.discoveredPeer {
+                    Button(node.isTrusted ? "Connect Now" : "1-Tap Pair with \(peer.name)") {
+                        state.pairWithDiscoveredPeer(peer)
+                    }
+                } else if let trusted = node.trustedDevice, let ip = trusted.lastKnownIP {
+                    Button("Probe & Reconnect (\(ip))") {
+                        state.sessionManager.connectToPeer(host: ip, port: trusted.controlPort, initiatePairing: false, userInitiated: true)
+                    }
                 }
-                Spacer()
+            } label: {
+                ZStack {
+                    Circle()
+                        .strokeBorder(ringColor.opacity(isTargeted ? 0.95 : 0.45), lineWidth: isTargeted ? 2.5 : 1.5)
+                        .frame(width: 68, height: 68)
+                    Circle()
+                        .fill(ringColor.opacity(isTargeted ? 0.22 : 0.10))
+                        .frame(width: 58, height: 58)
+                    Image(systemName: "smartphone")
+                        .font(.system(size: 24, weight: .medium))
+                        .foregroundStyle(node.isConnected ? emeraldAccent : cobaltAccent)
+                }
             }
-            .padding(14)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .menuStyle(.borderlessButton)
+            .frame(width: 72, height: 70)
+
+            Text(node.name)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+                .frame(maxWidth: 120)
+
+            Text(node.transportRing)
+                .font(.system(size: 10, weight: .semibold))
+                .padding(.horizontal, 7)
+                .padding(.vertical, 1.5)
+                .background(ringColor.opacity(0.13), in: Capsule())
+                .foregroundStyle(ringColor)
         }
-        .buttonStyle(.plain)
+        .onDrop(of: [.fileURL], isTargeted: Binding(
+            get: { controller.nodeDropTargetId == node.id },
+            set: { controller.nodeDropTargetId = $0 ? node.id : nil }
+        )) { providers in
+            if !node.isConnected, let peer = node.discoveredPeer {
+                state.pairWithDiscoveredPeer(peer)
+            }
+            return DashboardWindowController.loadDroppedURLs(providers) { urls in
+                AppState.shared.sendFilesViaContinuity(urls)
+            }
+        }
     }
 
     // MARK: 2. AirDrop & Transfers Pane
 
     private var transfersPane: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("AirDrop-Style File Sharing").font(.title2.bold())
-                    Text("End-to-end TLS encrypted with SHA-256 integrity verification. Received files save to Downloads without overwriting.")
-                        .font(.callout).foregroundStyle(.secondary)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("AirDrop Sharing").font(.system(size: 22, weight: .semibold))
+                        Text("Stream multiple photos, videos, entire folders, links, and text snippets with SHA-256 verification.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Browse /sdcard…") { state.showFiles() }
+                    Button("Send Files or Folder…") { state.chooseAndSendFilesOrFolders() }
+                        .buttonStyle(.borderedProminent)
+                        .tint(cobaltAccent)
                 }
-                Spacer()
-                Button("Open /sdcard Browser…") { state.showFiles() }
-                Button("Choose Files…") { chooseFilesForAirDrop() }
-                    .buttonStyle(.borderedProminent)
-            }
 
-            ZStack {
-                RoundedRectangle(cornerRadius: 16)
-                    .strokeBorder(style: StrokeStyle(lineWidth: 2, dash: [8]))
-                    .foregroundStyle(controller.dropTargeted ? Color.accentColor : Color.secondary.opacity(0.4))
-                    .background(controller.dropTargeted ? Color.accentColor.opacity(0.08) : Color.clear, in: RoundedRectangle(cornerRadius: 16))
-                VStack(spacing: 8) {
-                    Image(systemName: "square.and.arrow.up.on.square")
-                        .font(.system(size: 32))
-                        .foregroundStyle(.tint)
-                    Text("Drop files here from Finder to send instantly to Android")
-                        .font(.headline)
-                    Text("Tip: You can also right-click any file in Finder → Share → DroidLink.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                ForEach(state.transferJobs.filter(\.isAwaitingUserAcceptance)) { pendingJob in
+                    incomingAirDropApprovalCard(pendingJob)
                 }
-                .padding(22)
-            }
-            .frame(height: 135)
-            .onDrop(of: [.fileURL], isTargeted: $controller.dropTargeted) { providers in
-                handleFileDrop(providers)
-            }
 
-            Text("Transfer Queue & History").font(.headline)
+                airDropRadarSection
 
-            if state.transferJobs.isEmpty {
-                ContentUnavailableView("No Transfers Yet", systemImage: "arrow.left.arrow.right.circle",
-                                       description: Text("Files sent from Mac or Android will appear here with live SHA-256 verification."))
-            } else {
-                List(state.transferJobs) { job in
-                    transferRow(job)
+                // Instant Text / URL / Clipboard / Screenshot Strip
+                HStack(spacing: 10) {
+                    TextField("Paste a web URL or text note to hand off instantly to Android…", text: $controller.sharedTextDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit { submitTextOrURLDraft() }
+
+                    Button("Send") { submitTextOrURLDraft() }
+                        .disabled(controller.sharedTextDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !state.continuityConnected)
+
+                    Divider().frame(height: 18)
+
+                    Button("Send Clipboard") { state.sendClipboardOneTap() }
+                    Button("Latest Screenshot") { state.sendLatestScreenshotOneTap() }
                 }
-                .listStyle(.inset)
+                .padding(12)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                )
+
+                HStack {
+                    Text("Transfer Activity")
+                        .font(.system(size: 15, weight: .semibold))
+                    Spacer()
+                    Toggle("Auto-Accept from Trusted Devices", isOn: $state.autoAcceptTrustedTransfers)
+                        .font(.system(size: 12))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                }
+
+                if state.transferJobs.isEmpty {
+                    ContentUnavailableView(
+                        "No Active Transfers",
+                        systemImage: "wifi.circle",
+                        description: Text("Drop files or folders onto your phone node above, or share from Finder.")
+                    )
+                    .frame(height: 180)
+                } else {
+                    VStack(spacing: 10) {
+                        ForEach(state.transferJobs) { job in
+                            transferActivityCard(job)
+                        }
+                    }
+                }
             }
+            .padding(24)
         }
-        .padding(24)
     }
 
-    private func transferRow(_ job: ContinuityTransferJob) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Label(job.direction.rawValue, systemImage: job.direction == .outbound ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
-                    .font(.subheadline.bold())
-                Text("· \(job.fileNames.joined(separator: ", "))")
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+    private func submitTextOrURLDraft() {
+        let trimmed = controller.sharedTextDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if Validation.safeWebURL(trimmed) != nil {
+            state.sendURLToAndroid(trimmed)
+            state.flashHandoffFeedback("Web link opened on Android")
+        } else {
+            state.sendTextToAndroid(trimmed)
+            state.flashHandoffFeedback("Text copied to Android clipboard")
+        }
+        controller.sharedTextDraft = ""
+    }
+
+    private func incomingAirDropApprovalCard(_ job: ContinuityTransferJob) -> some View {
+        HStack(spacing: 14) {
+            AirDropThumbnailBadge(job: job, size: 48)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("“\(job.peerName)” would like to share \(job.summaryTitle)")
+                    .font(.system(size: 14, weight: .semibold))
+                Text("\(job.fileNames.count) \(job.fileNames.count == 1 ? "item" : "items") · \(ByteCountFormatter.string(fromByteCount: job.totalBytes, countStyle: .file))")
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+                Toggle("Auto-Accept from Trusted Devices", isOn: $state.autoAcceptTrustedTransfers)
+                    .font(.system(size: 11.5))
+                    .toggleStyle(.checkbox)
+            }
+
+            Spacer()
+
+            Button("Decline") { state.declineInboundTransfer(job) }
+            Button("Accept") { state.acceptInboundTransfer(job) }
+                .buttonStyle(.borderedProminent)
+                .tint(cobaltAccent)
+        }
+        .padding(16)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(cobaltAccent.opacity(0.40), lineWidth: 1)
+        )
+    }
+
+    private func transferActivityCard(_ job: ContinuityTransferJob) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                AirDropThumbnailBadge(job: job, size: 38)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Image(systemName: job.direction == .outbound ? "arrow.up.right" : "arrow.down.left")
+                            .font(.system(size: 10.5, weight: .bold))
+                            .foregroundStyle(cobaltAccent)
+                        Text("\(job.direction.rawValue) · \(job.peerName)")
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    Text(job.fileNames.joined(separator: ", "))
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+
                 Spacer()
+
+                if job.status == .transferring {
+                    ZStack {
+                        Circle().stroke(Color.primary.opacity(0.10), lineWidth: 2.5).frame(width: 26, height: 26)
+                        Circle()
+                            .trim(from: 0, to: job.fraction)
+                            .stroke(cobaltAccent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                            .frame(width: 26, height: 26)
+                    }
+                }
+
                 Text(ByteCountFormatter.string(fromByteCount: job.totalBytes, countStyle: .file))
-                    .font(.caption)
+                    .font(.system(size: 12).monospacedDigit())
                     .foregroundStyle(.secondary)
             }
 
@@ -354,42 +691,64 @@ struct DashboardView: View {
             case .waitingApproval:
                 HStack {
                     ProgressView().controlSize(.small)
-                    Text("Connecting TLS transfer stream…").font(.caption).foregroundStyle(.secondary)
+                    Text(job.direction == .inbound ? "Awaiting your approval…" : "Connecting encrypted TLS stream…")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
                     Spacer()
-                    Button("Cancel") { state.cancelTransferJob(job) }.controlSize(.small)
+                    if job.direction == .inbound {
+                        Button("Decline") { state.declineInboundTransfer(job) }.controlSize(.small)
+                        Button("Accept") { state.acceptInboundTransfer(job) }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                    } else {
+                        Button("Cancel") { state.cancelTransferJob(job) }.controlSize(.small)
+                    }
                 }
+
             case .transferring:
                 ProgressView(value: job.fraction)
+                    .progressViewStyle(.linear)
                 HStack {
                     Text("\(ByteCountFormatter.string(fromByteCount: job.transferredBytes, countStyle: .file)) of \(ByteCountFormatter.string(fromByteCount: job.totalBytes, countStyle: .file))")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.system(size: 11.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    if !job.formattedSpeedAndETA.isEmpty {
+                        Text("· \(job.formattedSpeedAndETA)")
+                            .font(.system(size: 11.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(cobaltAccent)
+                    }
                     Spacer()
                     Button("Cancel") { state.cancelTransferJob(job) }.controlSize(.small)
                 }
+
             case .completed(let urls):
                 HStack {
-                    Label("Verified (SHA-256 OK)", systemImage: "checkmark.seal.fill")
-                        .font(.caption).foregroundStyle(.green)
+                    Label("SHA-256 Verified", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(emeraldAccent)
                     Spacer()
-                    if job.direction == .inbound, !urls.isEmpty {
+                    if !urls.isEmpty {
                         Button("Show in Finder") {
                             NSWorkspace.shared.activateFileViewerSelecting(urls)
                         }
                         .controlSize(.small)
                     }
                 }
+
             case .cancelled:
                 HStack {
-                    Text("Cancelled").font(.caption).foregroundStyle(.secondary)
+                    Text("Cancelled").font(.system(size: 11.5)).foregroundStyle(.secondary)
                     Spacer()
                     if job.canRetry {
                         Button("Retry") { state.retryTransferJob(job) }.controlSize(.small)
                     }
                 }
+
             case .failed(let reason):
                 HStack {
                     Label(reason, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.orange)
                     Spacer()
                     if job.canRetry {
                         Button("Retry") { state.retryTransferJob(job) }.controlSize(.small)
@@ -397,37 +756,76 @@ struct DashboardView: View {
                 }
             }
         }
-        .padding(.vertical, 4)
+        .padding(14)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+        )
     }
 
-    // MARK: 3. Notifications, Calls & SMS Pane
+    // MARK: 3. Notifications, Calls & SMS Feed
 
     private var notificationsPane: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
+            VStack(alignment: .leading, spacing: 18) {
                 HStack {
-                    Text("Android Notifications, Calls & SMS").font(.title2.bold())
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Notifications, Calls & Messages").font(.system(size: 22, weight: .semibold))
+                        Text("Real-time Android alerts and inline replies over pinned TLS.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
+                    }
                     Spacer()
                     if !state.mirroredNotifications.isEmpty {
-                        Button("Clear All") {
+                        Button("Clear Notifications") {
                             for n in state.mirroredNotifications {
                                 state.dismissNotification(notifKey: n.notifKey)
                             }
                         }
+                        .controlSize(.small)
+                    }
+                }
+
+                if let call = state.activeCall {
+                    activeCallBanner(call)
+                }
+
+                if !state.recentCalls.isEmpty {
+                    Text("Call Activity").font(.system(size: 14, weight: .semibold))
+                    ForEach(state.recentCalls.prefix(6)) { call in
+                        HStack(spacing: 12) {
+                            Image(systemName: call.state == .missed ? "phone.arrow.down.left" : "phone.fill")
+                                .foregroundStyle(call.state == .missed ? .orange : emeraldAccent)
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(call.callerName?.isEmpty == false ? call.callerName! : call.phoneNumber)
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text("\(call.state.rawValue.capitalized) · \(call.phoneNumber)")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        .padding(12)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                        )
                     }
                 }
 
                 if !state.recentSms.isEmpty {
-                    Text("Recent SMS Messages").font(.headline)
+                    Text("SMS Messages").font(.system(size: 14, weight: .semibold))
                     ForEach(state.recentSms) { sms in
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
                                 Label(sms.senderName ?? sms.senderNumber, systemImage: "message.fill")
-                                    .font(.headline)
+                                    .font(.system(size: 13.5, weight: .semibold))
                                 Text(sms.senderNumber).font(.caption).foregroundStyle(.secondary)
                                 Spacer()
                             }
-                            Text(sms.body)
+                            Text(sms.body).font(.system(size: 13))
                             HStack {
                                 TextField("Reply via SMS…", text: Binding(
                                     get: { controller.smsReplyDrafts[sms.id] ?? "" },
@@ -447,33 +845,44 @@ struct DashboardView: View {
                                 .disabled((controller.smsReplyDrafts[sms.id] ?? "").trimmingCharacters(in: .whitespaces).isEmpty)
                             }
                         }
-                        .padding(12)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                        .padding(14)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                        )
                     }
                 }
 
-                Text("App Notifications").font(.headline)
+                Text("Mirrored App Notifications").font(.system(size: 14, weight: .semibold))
                 if state.mirroredNotifications.isEmpty {
-                    Text("No active Android notifications.")
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 12)
+                    ContentUnavailableView(
+                        "No Active Notifications",
+                        systemImage: "bell.slash",
+                        description: Text("Incoming Android messages and alerts appear here in real time.")
+                    )
+                    .frame(height: 170)
                 } else {
                     ForEach(state.mirroredNotifications) { item in
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 7) {
                             HStack {
-                                Text(item.appName).font(.caption.weight(.bold)).foregroundStyle(.tint)
+                                Text(item.appName.uppercased())
+                                    .font(.system(size: 10.5, weight: .bold))
+                                    .foregroundStyle(cobaltAccent)
                                 Spacer()
                                 Button {
                                     state.dismissNotification(notifKey: item.notifKey)
                                 } label: {
-                                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(.secondary)
                                 }
                                 .buttonStyle(.plain)
                             }
                             if !item.title.isEmpty {
-                                Text(item.title).font(.headline)
+                                Text(item.title).font(.system(size: 13.5, weight: .semibold))
                             }
-                            Text(item.body).font(.body)
+                            Text(item.body).font(.system(size: 13)).foregroundStyle(.primary.opacity(0.9))
                             if item.canReply {
                                 HStack {
                                     TextField("Reply…", text: Binding(
@@ -490,8 +899,12 @@ struct DashboardView: View {
                                 }
                             }
                         }
-                        .padding(12)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                        .padding(14)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                        )
                     }
                 }
             }
@@ -499,20 +912,20 @@ struct DashboardView: View {
         }
     }
 
-    // MARK: 4. Devices & Pairing Pane
+    // MARK: 4. Devices, Zero-QR Nearby & Instant 280x280 QR Pane
 
     private var devicesPane: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Devices & Trusted Pairing").font(.title2.bold())
-                        Text("Devices are authenticated with pinned ECDSA P-256 X.509 certificates.")
-                            .font(.callout).foregroundStyle(.secondary)
+                        Text("Devices & Instant Pairing").font(.system(size: 22, weight: .semibold))
+                        Text("1-tap Zero-QR nearby pairing or instant low-density QR lock with pinned X.509 certificates.")
+                            .font(.system(size: 13))
+                            .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Pair New Device (QR / Code)…") { state.showPairing() }
-                        .buttonStyle(.borderedProminent)
+                    Button("Wireless ADB Mirroring QR…") { state.showPairing() }
                 }
 
                 if let err = state.continuityStatusError {
@@ -523,88 +936,159 @@ struct DashboardView: View {
                         Button("Dismiss") { state.continuityStatusError = nil }.controlSize(.small)
                     }
                     .padding(12)
-                    .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                    .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            .strokeBorder(Color.orange.opacity(0.30), lineWidth: 0.5)
+                    )
                 }
 
-                HStack(spacing: 20) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("This Mac’s Address").font(.caption).foregroundStyle(.secondary)
-                        Text("\(state.localMacLANIP.isEmpty ? "Detecting Wi-Fi IP…" : state.localMacLANIP):\(String(state.continuityPort))")
-                            .font(.system(.callout, design: .monospaced).weight(.semibold))
-                            .textSelection(.enabled)
+                // Pure white 280x280 QR Card with 24pt quiet zone + 6-Digit Quick-Pair Info
+                HStack(alignment: .center, spacing: 24) {
+                    ZStack {
+                        if let qrURI = state.droidLinkPairingURI,
+                           let img = PairingQRCode.generateQRImage(from: qrURI, size: 280, correctionLevel: "L") {
+                            Image(nsImage: img)
+                                .interpolation(.none)
+                                .antialiased(false)
+                                .resizable()
+                                .frame(width: 280, height: 280)
+                        } else {
+                            ProgressView().frame(width: 280, height: 280)
+                        }
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("6-Digit Quick-Pair Code").font(.caption).foregroundStyle(.secondary)
-                        Text(state.droidLinkPairingPIN.isEmpty ? "------" : state.droidLinkPairingPIN)
-                            .font(.system(.title3, design: .monospaced).weight(.bold))
-                            .foregroundStyle(.tint)
-                            .textSelection(.enabled)
-                    }
-                    Spacer()
-                    Button("Refresh Code") { state.refreshPairingQR() }.controlSize(.small)
-                }
-                .padding(14)
-                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(24)
+                    .background(Color.white, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 18, style: .continuous)
+                            .strokeBorder(Color.black.opacity(0.10), lineWidth: 0.5)
+                    )
+                    .shadow(color: Color.black.opacity(0.10), radius: 12, x: 0, y: 4)
+                    .environment(\.colorScheme, .light)
 
-                Text("Trusted Android Devices").font(.headline)
-                if state.trustedDevices.isEmpty {
-                    Text("No paired Android devices yet. Click “Pair New Device (QR)…” or select a discovered phone below.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(state.trustedDevices) { dev in
-                        HStack(spacing: 14) {
-                            Image(systemName: "checkmark.shield.fill")
-                                .font(.title2)
-                                .foregroundStyle(state.activeContinuityDevice?.deviceId == dev.deviceId ? .green : .secondary)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("\(dev.name) (\(dev.model))").font(.headline)
-                                Text("SHA-256: \(dev.certFingerprint.prefix(24))…")
-                                    .font(.system(.caption, design: .monospaced))
-                                    .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Instant Camera QR or 6-Digit Code")
+                            .font(.system(size: 16, weight: .semibold))
+                        Text("Point DroidLink’s scanner at this card, or tap your Mac automatically in DroidLink on Android when on the same Wi-Fi or Hotspot.")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+
+                        HStack(spacing: 20) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Mac Address").font(.caption).foregroundStyle(.secondary)
+                                Text("\(state.localMacLANIP.isEmpty ? "Detecting…" : state.localMacLANIP):\(String(state.continuityPort))")
+                                    .font(.system(.callout, design: .monospaced).weight(.semibold))
+                                    .textSelection(.enabled)
                             }
-                            Spacer()
-                            if state.activeContinuityDevice?.deviceId == dev.deviceId {
-                                Button("Disconnect") { state.disconnectContinuity() }
-                            } else if let ip = dev.lastKnownIP {
-                                Button("Reconnect") {
-                                    state.sessionManager.connectToPeer(host: ip, port: dev.controlPort)
-                                }
-                            }
-                            Button("Revoke Trust", role: .destructive) {
-                                state.revokeTrustedDevice(dev)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("6-Digit Code").font(.caption).foregroundStyle(.secondary)
+                                Text(state.droidLinkPairingPIN.isEmpty ? "------" : state.droidLinkPairingPIN)
+                                    .font(.system(size: 22, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(cobaltAccent)
+                                    .textSelection(.enabled)
                             }
                         }
-                        .padding(14)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+
+                        HStack(spacing: 10) {
+                            Button("Rotate QR & Code") { state.refreshPairingQR() }
+                                .controlSize(.small)
+                            Button("Broadcast Nearby Beacon") { state.discovery.broadcastPresenceNow() }
+                                .controlSize(.small)
+                        }
                     }
                 }
+                .padding(18)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                )
 
-                Divider()
-
-                Text("Discovered Nearby on Bonjour (_droidlink._tcp)").font(.headline)
+                // Zero-QR Nearby Discovered Devices
+                Text("Nearby Android Devices (Bonjour & UDP Subnet)").font(.system(size: 14, weight: .semibold))
                 if state.discoveredPeers.isEmpty {
                     HStack(spacing: 8) {
                         ProgressView().controlSize(.small)
-                        Text("Scanning local network via Bonjour…")
+                        Text("Listening on _droidlink._tcp & UDP port 47923…")
+                            .font(.system(size: 12.5))
                             .foregroundStyle(.secondary)
                     }
                 } else {
                     ForEach(state.discoveredPeers) { peer in
-                        HStack {
-                            Image(systemName: "wave.3.right.circle.fill")
-                                .font(.title2).foregroundStyle(.blue)
-                            VStack(alignment: .leading) {
-                                Text(peer.name).font(.headline)
-                                Text("\(peer.model) · \(peer.hostIP.map { "\($0):\(peer.controlPort)" } ?? "Port \(peer.controlPort)")")
-                                    .font(.caption).foregroundStyle(.secondary)
+                        let isAlreadyTrusted = state.trustedDevices.contains { $0.deviceId == peer.deviceId }
+                        HStack(spacing: 12) {
+                            Image(systemName: "smartphone")
+                                .font(.title2)
+                                .foregroundStyle(cobaltAccent)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(peer.name).font(.system(size: 13.5, weight: .semibold))
+                                Text("\(peer.model) · \(peer.transportHint)\(peer.hostIP.map { " · \($0):\(peer.controlPort)" } ?? "")")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Button("Pair / Connect") {
+                            Button(isAlreadyTrusted ? "Connect" : "1-Tap Pair") {
                                 state.pairWithDiscoveredPeer(peer)
                             }
+                            .buttonStyle(.borderedProminent)
+                            .tint(cobaltAccent)
                         }
-                        .padding(12)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                        .padding(13)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                        )
+                    }
+                }
+
+                // Trusted Devices Store
+                HStack {
+                    Text("Trusted Paired Devices").font(.system(size: 14, weight: .semibold))
+                    Spacer()
+                    if !state.trustedDevices.isEmpty {
+                        Button("Reset & Re-Pair All…", role: .destructive) {
+                            controller.confirmResetAlert = true
+                        }
+                        .controlSize(.small)
+                    }
+                }
+
+                if state.trustedDevices.isEmpty {
+                    Text("No paired Android devices saved yet.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(state.trustedDevices) { dev in
+                        let isOnline = state.activeContinuityDevice?.deviceId == dev.deviceId
+                        HStack(spacing: 14) {
+                            Image(systemName: "checkmark.shield.fill")
+                                .font(.title2)
+                                .foregroundStyle(isOnline ? emeraldAccent : .secondary)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(dev.name) (\(dev.model))").font(.system(size: 13.5, weight: .semibold))
+                                Text("Pinned SHA-256: \(dev.certFingerprint.prefix(24))…\(dev.lastKnownIP.map { " · \($0)" } ?? "")")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if isOnline {
+                                Button("Disconnect") { state.disconnectContinuity() }
+                            } else if let ip = dev.lastKnownIP {
+                                Button("Reconnect") {
+                                    state.sessionManager.connectToPeer(host: ip, port: dev.controlPort, initiatePairing: false, userInitiated: true)
+                                }
+                            }
+                            Button("Forget", role: .destructive) {
+                                state.revokeTrustedDevice(dev)
+                            }
+                        }
+                        .padding(14)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                        )
                     }
                 }
             }
@@ -616,10 +1100,12 @@ struct DashboardView: View {
 
     private var settingsPane: some View {
         Form {
-            Section("Continuity Ecosystem") {
-                Toggle("Automatically reconnect to trusted Android devices (USB preferred)", isOn: $state.autoReconnectEnabled)
-                Toggle("Universal Clipboard (Text bidirectional sync)", isOn: $state.clipboardSyncEnabled)
-                Toggle("Include PNG images in Universal Clipboard", isOn: $state.clipboardImageSyncEnabled)
+            Section("AirDrop & Continuity") {
+                Toggle("Automatically reconnect to trusted devices (mDNS + Cached IP + USB)", isOn: $state.autoReconnectEnabled)
+                Toggle("Auto-Accept incoming files from trusted devices", isOn: $state.autoAcceptTrustedTransfers)
+                Toggle("Auto-open shared web links in default browser", isOn: $state.autoOpenReceivedLinks)
+                Toggle("Universal Clipboard (bidirectional text sync)", isOn: $state.clipboardSyncEnabled)
+                Toggle("Include PNG screenshots & images in Universal Clipboard", isOn: $state.clipboardImageSyncEnabled)
                     .disabled(!state.clipboardSyncEnabled)
                 Toggle("Mirror Android notifications on macOS", isOn: $state.notificationSyncEnabled)
                 Toggle("Incoming Call & SMS banners on macOS", isOn: $state.callAndSmsAlertsEnabled)
@@ -641,7 +1127,23 @@ struct DashboardView: View {
                 Toggle("Show live FPS counter in menu bar", isOn: $state.showFPS)
             }
 
-            Section("System") {
+            Section("Pairing & Trust Reset") {
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Reset & Re-Pair")
+                            .font(.system(size: 13, weight: .semibold))
+                        Text("Wipes saved device trust records, force-closes stale sockets, and rotates pairing tokens.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Reset & Re-Pair…", role: .destructive) {
+                        controller.confirmResetAlert = true
+                    }
+                }
+            }
+
+            Section("System · DroidLink v\(AppState.appVersion)") {
                 Toggle("Launch DroidLink at macOS Login", isOn: Binding(
                     get: { state.launchAtLogin },
                     set: { state.setLaunchAtLogin($0) }
@@ -653,23 +1155,87 @@ struct DashboardView: View {
         .padding(12)
     }
 
-    // MARK: Pairing Approval Sheet & Drop Helpers
+    // MARK: Shared Components
+
+    private func activeCallBanner(_ call: CallEventPayload) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: "phone.fill")
+                .font(.title2)
+                .foregroundStyle(emeraldAccent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(call.state == .ringing ? "Incoming Call on Android" : "Active Call on Android")
+                    .font(.system(size: 14, weight: .semibold))
+                Text(call.callerName?.isEmpty == false ? "\(call.callerName!) · \(call.phoneNumber)" : call.phoneNumber)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if call.state == .ringing {
+                if call.canReject {
+                    Button("Decline") { state.performCallAction(callId: call.callId, action: .reject) }
+                }
+                if call.canAnswer {
+                    Button("Answer on Phone") { state.performCallAction(callId: call.callId, action: .answer) }
+                        .buttonStyle(.borderedProminent)
+                        .tint(emeraldAccent)
+                }
+            }
+        }
+        .padding(16)
+        .background(emeraldAccent.opacity(0.09), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(emeraldAccent.opacity(0.30), lineWidth: 0.5)
+        )
+    }
+
+    private func continuityActionCard(title: String, subtitle: String, symbol: String, accent: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 13) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(accent.opacity(0.11))
+                        .frame(width: 38, height: 38)
+                    Image(systemName: symbol)
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(accent)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.system(size: 13.5, weight: .semibold)).foregroundStyle(.primary)
+                    Text(subtitle).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer()
+            }
+            .padding(14)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+            )
+        }
+        .buttonStyle(.plain)
+    }
 
     private func pairingApprovalSheet(_ prompt: PendingPairingRequest) -> some View {
         VStack(spacing: 16) {
             Image(systemName: "lock.laptopcomputer")
-                .font(.system(size: 40))
-                .foregroundStyle(.tint)
-            Text("Pair with “\(prompt.deviceName)”?").font(.title2.bold())
-            Text("Confirm that your Android phone (\(prompt.model)) displays the same 6-digit security code:")
+                .font(.system(size: 38, weight: .regular))
+                .foregroundStyle(cobaltAccent)
+            Text("Pair with “\(prompt.deviceName)”?").font(.title2.weight(.semibold))
+            Text("Confirm that your Android phone (\(prompt.model)) displays this 6-digit confirmation code:")
+                .font(.callout)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
             Text(prompt.sasCode)
                 .font(.system(size: 32, weight: .bold, design: .monospaced))
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 22)
                 .padding(.vertical, 8)
-                .background(.quaternary, in: RoundedRectangle(cornerRadius: 10))
-            HStack(spacing: 16) {
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5)
+                )
+            HStack(spacing: 14) {
                 Button("Decline", role: .cancel) {
                     state.respondToPairingPrompt(prompt, accept: false)
                 }
@@ -677,41 +1243,11 @@ struct DashboardView: View {
                     state.respondToPairingPrompt(prompt, accept: true)
                 }
                 .buttonStyle(.borderedProminent)
+                .tint(cobaltAccent)
             }
         }
         .padding(28)
         .frame(width: 420)
-    }
-
-    private func chooseFilesForAirDrop() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = true
-        panel.prompt = "Send to Android"
-        if panel.runModal() == .OK {
-            state.sendFilesViaContinuity(panel.urls)
-        }
-    }
-
-    private func handleFileDrop(_ providers: [NSItemProvider]) -> Bool {
-        let valid = providers.filter { $0.canLoadObject(ofClass: URL.self) }
-        guard !valid.isEmpty else { return false }
-        let group = DispatchGroup()
-        let box = SendableURLList()
-        for p in valid {
-            group.enter()
-            _ = p.loadObject(ofClass: URL.self) { url, _ in
-                if let url { box.append(url) }
-                group.leave()
-            }
-        }
-        group.notify(queue: .main) {
-            MainActor.assumeIsolated {
-                AppState.shared.sendFilesViaContinuity(box.items)
-            }
-        }
-        return true
     }
 }
 

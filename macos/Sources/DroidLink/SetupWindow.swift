@@ -98,7 +98,7 @@ final class SetupWindowController: NSObject, NSWindowDelegate {
         if window == nil {
             let window = FilesWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 540),
                                      styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            window.title = "Welcome to DroidLink"
+            window.title = "Welcome to DroidLink v\(AppState.appVersion)"
             window.isReleasedWhenClosed = false
             window.contentViewController = NSHostingController(
                 rootView: SetupView().environmentObject(SetupGuide.shared))

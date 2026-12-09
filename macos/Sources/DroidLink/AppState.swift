@@ -37,6 +37,7 @@ final class AppState: ObservableObject {
     // MARK: Live DroidLink Continuity Ecosystem Status
 
     @Published var continuityConnected = false
+    @Published var continuityPhase: ContinuityConnectionPhase = .disconnected
     @Published var activeContinuityDevice: TrustedAndroidDevice?
     @Published var continuityTransport: ContinuityTransportKind?
     @Published var continuityPeerHost: String = ""
@@ -49,6 +50,7 @@ final class AppState: ObservableObject {
     @Published var droidLinkPairingPIN: String = ""
     @Published var localMacLANIP: String = ""
     @Published var continuityStatusError: String?
+    @Published var handoffFeedbackMessage: String?
 
     @Published var mirroredNotifications: [NotificationPostPayload] = []
     @Published var activeCall: CallEventPayload?
@@ -117,6 +119,12 @@ final class AppState: ObservableObject {
     @Published var lowBatteryAlertsEnabled: Bool {
         didSet { defaults.set(lowBatteryAlertsEnabled, forKey: "lowBatteryAlertsEnabled") }
     }
+    @Published var autoAcceptTrustedTransfers: Bool {
+        didSet { defaults.set(autoAcceptTrustedTransfers, forKey: "autoAcceptTrustedTransfers") }
+    }
+    @Published var autoOpenReceivedLinks: Bool {
+        didSet { defaults.set(autoOpenReceivedLinks, forKey: "autoOpenReceivedLinks") }
+    }
 
     var savedIP: String? {
         get {
@@ -156,6 +164,7 @@ final class AppState: ObservableObject {
     private var refreshTimer: Timer?
     var reconnectTimer: Timer?
     var reconnectBackoffSteps = 0
+    var nextReconnectProbeAt: Date = .distantPast
 
     private var encoderCache: [String: String?] = [:]
     private var encoderTweaksRejected: Set<String> = []
@@ -194,6 +203,8 @@ final class AppState: ObservableObject {
         notificationSyncEnabled = defaults.object(forKey: "notificationSyncEnabled") as? Bool ?? true
         callAndSmsAlertsEnabled = defaults.object(forKey: "callAndSmsAlertsEnabled") as? Bool ?? true
         lowBatteryAlertsEnabled = defaults.object(forKey: "lowBatteryAlertsEnabled") as? Bool ?? true
+        autoAcceptTrustedTransfers = defaults.object(forKey: "autoAcceptTrustedTransfers") as? Bool ?? true
+        autoOpenReceivedLinks = defaults.object(forKey: "autoOpenReceivedLinks") as? Bool ?? true
 
         clipboardManager.isEnabled = clipboardSyncEnabled
         clipboardManager.syncImages = clipboardImageSyncEnabled
@@ -226,14 +237,28 @@ final class AppState: ObservableObject {
     }
     var isOnHotspot: Bool { devices.contains { $0.isReady && isHotspot($0) } }
 
+    var transportBadgeText: String {
+        if continuityConnected {
+            let isUSB = continuityTransport == .usb
+            let isHotspotLink = !isUSB && (continuityPeerHost == macRouterIP || continuityTransport == .hotspot)
+            return MacNetwork.currentTransportBadge(isUSB: isUSB, isHotspot: isHotspotLink)
+        }
+        if let phone = currentPhone {
+            return MacNetwork.currentTransportBadge(isUSB: phone.connection == .usb, isHotspot: isHotspot(phone))
+        }
+        return continuityPhase.rawValue
+    }
+
     var statusText: String {
         let ready = devices.filter(\.isReady)
         let usb = ready.first { $0.connection == .usb }
         let wifi = ready.first { $0.connection == .wifi }
 
         if continuityConnected, let peer = activeContinuityDevice {
-            let link = continuityTransport == .usb ? "USB Continuity" : "Wi-Fi Continuity"
-            return "Connected: \(peer.name) (\(link))"
+            return "Connected to \(peer.name) · \(transportBadgeText)"
+        }
+        if continuityPhase == .handshaking {
+            return "Reconnecting to Android…"
         }
         let name = (usb ?? wifi).map { " (\($0.displayName))" } ?? ""
         let wifiKind = wifi.map { isHotspot($0) ? "Hotspot" : "Wi-Fi ADB" } ?? "Wi-Fi ADB"
@@ -242,7 +267,8 @@ final class AppState: ObservableObject {
         if usb != nil { return "Connected via USB\(name)" }
         if wifi != nil { return "Connected via \(wifiKind)\(name)" }
         if devices.contains(where: { $0.state == "unauthorized" }) { return "Tap “Allow” on your phone" }
-        return "Searching for Android…"
+        if !trustedDevices.isEmpty && autoReconnectEnabled { return "Reconnecting nearby…" }
+        return "Searching nearby…"
     }
 
     var mirroringLine: String? {
@@ -622,7 +648,7 @@ final class AppState: ObservableObject {
     func showPairing()   { PairingWindowController.shared.show() }
     func showSetup()     { SetupWindowController.shared.show() }
 
-    static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0.0"
+    static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.1"
 
     func setLaunchAtLogin(_ enabled: Bool) {
         do {

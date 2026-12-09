@@ -1,9 +1,13 @@
 package com.macconnect.app.service
 
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.provider.MediaStore
+import com.macconnect.app.network.ConnectionLifecycleState
 import com.macconnect.app.network.DiscoveredMacPeer
 import com.macconnect.app.network.DiscoveryMonitor
 import com.macconnect.app.network.NetworkStateMonitor
@@ -24,11 +28,14 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.util.concurrent.ConcurrentLinkedQueue
 
 enum class ThemePreference { PURE_AMOLED, SYSTEM_ADAPTIVE, LIGHT }
@@ -36,34 +43,39 @@ enum class ThemePreference { PURE_AMOLED, SYSTEM_ADAPTIVE, LIGHT }
 data class AppSettings(
     val backgroundListenerEnabled: Boolean = true,
     val autoReconnectEnabled: Boolean = true,
+    val autoAcceptTrustedEnabled: Boolean = true,
     val wifiDirectFallbackEnabled: Boolean = true,
-    val autoOpenReceivedEnabled: Boolean = false,
+    val autoOpenReceivedEnabled: Boolean = true,
     val clipboardSyncEnabled: Boolean = true,
     val clipboardImageSyncEnabled: Boolean = true,
     val notificationSyncEnabled: Boolean = true,
     val callSyncEnabled: Boolean = true,
     val smsSyncEnabled: Boolean = true,
     val batterySyncEnabled: Boolean = true,
-    val themePreference: ThemePreference = ThemePreference.PURE_AMOLED
+    val themePreference: ThemePreference = ThemePreference.SYSTEM_ADAPTIVE
 )
 
 data class ConnectionUiState(
     val isConnected: Boolean = false,
+    val lifecycleState: ConnectionLifecycleState = ConnectionLifecycleState.DISCONNECTED,
     val activeMac: TrustedMacDevice? = null,
     val isUsbTransport: Boolean = false,
     val isP2pFallback: Boolean = false,
+    val transportLabel: String = "Wi-Fi",
     val e2eeActive: Boolean = false,
     val peerHost: String = "",
     val rttLatencyMs: Int? = null,
     val controlPort: Int = WireProtocol.DEFAULT_CONTROL_PORT,
     val transferPort: Int = WireProtocol.DEFAULT_TRANSFER_PORT,
-    val sleepingIdle: Boolean = true,
-    val lastStatusError: String? = null
+    val sleepingIdle: Boolean = false,
+    val lastStatusError: String? = null,
+    val handoffNotice: String? = null
 )
 
 class MacConnectRepository(context: Context) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("macconnect_prefs", Context.MODE_PRIVATE)
+    private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private val errorGuard = CoroutineExceptionHandler { _, _ -> }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + errorGuard)
 
@@ -107,6 +119,7 @@ class MacConnectRepository(context: Context) {
     val batteryStatus: StateFlow<BatteryStatusPayload?> = _batteryStatus.asStateFlow()
 
     private val pendingShareUris = ConcurrentLinkedQueue<List<Uri>>()
+    private val pendingShareFolders = ConcurrentLinkedQueue<Uri>()
     private val pendingShareTexts = ConcurrentLinkedQueue<String>()
 
     val clipboardBridge = ClipboardBridge(appContext) { clipPayload ->
@@ -136,11 +149,15 @@ class MacConnectRepository(context: Context) {
         localCertificateFingerprint = identityStore.certificateFingerprint
     ) { peers ->
         _discoveredMacs.value = peers
+        reconnectBackoffIdx = 0
         tryAutoConnectDiscoveredMac(peers)
     }
 
     private val networkMonitor = NetworkStateMonitor(appContext) { available, isP2p ->
-        _connectionState.update { it.copy(isP2pFallback = isP2p, sleepingIdle = false) }
+        _connectionState.update {
+            it.copy(isP2pFallback = isP2p, sleepingIdle = false, transportLabel = detectTransportLabel(false, isP2p))
+        }
+        reconnectBackoffIdx = 0
         bindListenersOnActiveNetwork()
         if (available) {
             wakeAndReconnectIfNeeded()
@@ -149,6 +166,7 @@ class MacConnectRepository(context: Context) {
 
     @Volatile private var monitoringStarted = false
     @Volatile private var socketsBound = false
+    @Volatile private var reconnectBackoffIdx = 0
 
     init {
         clipboardBridge.syncEnabled = _settings.value.clipboardSyncEnabled
@@ -190,15 +208,25 @@ class MacConnectRepository(context: Context) {
                 discoveryMonitor.start(port, transferCoordinator.boundPort, browsePeers = !sessionManager.isConnected)
             }
 
+            override fun onLifecycleStateChanged(state: ConnectionLifecycleState) {
+                _connectionState.update { cur ->
+                    cur.copy(
+                        lifecycleState = if (cur.isConnected) ConnectionLifecycleState.CONNECTED else state
+                    )
+                }
+            }
+
             override fun onMacConnected(mac: TrustedMacDevice, isUsb: Boolean, peerHost: String) {
-                // Release MulticastLock immediately on session connect to achieve ~0% idle battery draw
+                reconnectBackoffIdx = 0
                 discoveryMonitor.suspendMulticastBrowse()
                 _trustedMacs.value = identityStore.loadTrustedDevices()
                 _connectionState.update {
                     it.copy(
                         isConnected = true,
+                        lifecycleState = ConnectionLifecycleState.CONNECTED,
                         activeMac = mac,
                         isUsbTransport = isUsb,
+                        transportLabel = detectTransportLabel(isUsb, it.isP2pFallback),
                         e2eeActive = sessionManager.hasE2eeSessionKey,
                         peerHost = peerHost,
                         sleepingIdle = false,
@@ -214,9 +242,16 @@ class MacConnectRepository(context: Context) {
             }
 
             override fun onMacDisconnected() {
+                reconnectBackoffIdx = 0
+                val hasTrusted = identityStore.loadTrustedDevices().isNotEmpty()
                 _connectionState.update {
                     it.copy(
                         isConnected = false,
+                        lifecycleState = if (hasTrusted && _settings.value.autoReconnectEnabled) {
+                            ConnectionLifecycleState.PROBING
+                        } else {
+                            ConnectionLifecycleState.DISCONNECTED
+                        },
                         activeMac = null,
                         isUsbTransport = false,
                         e2eeActive = false,
@@ -224,9 +259,7 @@ class MacConnectRepository(context: Context) {
                         rttLatencyMs = null
                     )
                 }
-                if (networkMonitor.isLocalLinkAvailable) {
-                    discoveryMonitor.resumeMulticastBrowse()
-                }
+                discoveryMonitor.resumeMulticastBrowse()
             }
 
             override fun onPairingApprovalNeeded(prompt: PendingMacPairingPrompt) {
@@ -266,7 +299,10 @@ class MacConnectRepository(context: Context) {
             }
 
             override fun onTransferOfferReceived(offer: TransferOfferPayload, peerHost: String) {
-                transferCoordinator.handleInboundOffer(offer)
+                transferCoordinator.handleInboundOffer(
+                    offer = offer,
+                    autoAcceptTrusted = _settings.value.autoAcceptTrustedEnabled
+                )
             }
 
             override fun onTransferDecisionReceived(decision: TransferDecisionPayload) {
@@ -280,12 +316,22 @@ class MacConnectRepository(context: Context) {
             override fun onUrlShared(payload: UrlSharePayload) {
                 val url = payload.url.trim()
                 if (url.startsWith("https://") || url.startsWith("http://")) {
-                    try {
-                        val openIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    if (_settings.value.autoOpenReceivedEnabled) {
+                        try {
+                            val openIntent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            appContext.startActivity(openIntent)
+                        } catch (_: Exception) {
                         }
-                        appContext.startActivity(openIntent)
-                    } catch (_: Exception) {
+                    } else {
+                        scope.launch(Dispatchers.Main) {
+                            val hash = WireProtocol.sha256Hex(url.toByteArray())
+                            clipboardBridge.applyRemoteClipboard(
+                                ClipboardUpdatePayload("url", "text/plain", hash, url, null)
+                            )
+                            flashNotice("Mac link copied to clipboard")
+                        }
                     }
                 }
             }
@@ -302,11 +348,17 @@ class MacConnectRepository(context: Context) {
                             imageBase64 = null
                         )
                     )
+                    flashNotice("Text received from Mac")
                 }
             }
         }
     }
 
+    /**
+     * Starts the Dual-Engine Automatic Reconnect State Machine (`Disconnected -> Probing -> Handshaking -> Connected`):
+     * 1. Listens continuously via NSD (`_droidlink._tcp`) + UDP Subnet Beacon (`47923`).
+     * 2. Simultaneously probes paired Macs' `lastKnownIp:wsPort` on a `2s -> 4s -> 8s` adaptive schedule whenever disconnected.
+     */
     fun startEventDrivenEngine() {
         if (!integrityReport.passed) {
             _connectionState.update { it.copy(lastStatusError = "Security check blocked tampered runtime") }
@@ -320,22 +372,36 @@ class MacConnectRepository(context: Context) {
         networkMonitor.start()
         bindListenersOnActiveNetwork()
 
+        val probeScheduleMs = longArrayOf(2_000L, 4_000L, 8_000L)
         scope.launch {
-            var backoff = 0
             while (monitoringStarted) {
-                kotlinx.coroutines.delay(7_000L)
+                val waitMs = probeScheduleMs[reconnectBackoffIdx.coerceIn(0, probeScheduleMs.lastIndex)]
+                delay(waitMs)
                 if (!_settings.value.autoReconnectEnabled || sessionManager.isConnected) {
-                    backoff = 0
+                    reconnectBackoffIdx = 0
                     continue
                 }
                 val macs = identityStore.loadTrustedDevices()
                 _trustedMacs.value = macs
-                if (macs.isEmpty()) continue
-                if (!tryAutoConnectDiscoveredMac(_discoveredMacs.value)) {
-                    backoff = (backoff + 1).coerceAtMost(6)
-                    if (backoff <= 2 || backoff % 2 == 0) {
-                        sessionManager.tryReconnectTrustedMac(macs.first())
+                if (macs.isEmpty()) {
+                    _connectionState.update {
+                        if (!it.isConnected) it.copy(lifecycleState = ConnectionLifecycleState.DISCONNECTED) else it
                     }
+                    continue
+                }
+
+                _connectionState.update {
+                    if (!it.isConnected && it.lifecycleState == ConnectionLifecycleState.DISCONNECTED) {
+                        it.copy(lifecycleState = ConnectionLifecycleState.PROBING)
+                    } else it
+                }
+
+                discoveryMonitor.resumeMulticastBrowse()
+                if (!tryAutoConnectDiscoveredMac(_discoveredMacs.value)) {
+                    for (mac in macs.take(3)) {
+                        sessionManager.tryReconnectTrustedMac(mac, userInitiated = false)
+                    }
+                    reconnectBackoffIdx = (reconnectBackoffIdx + 1).coerceAtMost(probeScheduleMs.lastIndex)
                 }
             }
         }
@@ -366,11 +432,18 @@ class MacConnectRepository(context: Context) {
         transferCoordinator.stop()
         sessionManager.stop()
         _connectionState.update {
-            it.copy(isConnected = false, activeMac = null, sleepingIdle = true, rttLatencyMs = null)
+            it.copy(
+                isConnected = false,
+                lifecycleState = ConnectionLifecycleState.DISCONNECTED,
+                activeMac = null,
+                sleepingIdle = true,
+                rttLatencyMs = null
+            )
         }
     }
 
     fun wakeAndReconnectIfNeeded() {
+        reconnectBackoffIdx = 0
         if (sessionManager.isConnected) return
         if (!networkMonitor.isLocalLinkAvailable && _settings.value.wifiDirectFallbackEnabled) {
             networkMonitor.activateWifiDirectFallbackIfRouterless()
@@ -382,17 +455,47 @@ class MacConnectRepository(context: Context) {
         discoveryMonitor.resumeMulticastBrowse()
         val macs = identityStore.loadTrustedDevices()
         _trustedMacs.value = macs
-        if (macs.isNotEmpty() && !tryAutoConnectDiscoveredMac(_discoveredMacs.value)) {
-            sessionManager.tryReconnectTrustedMac(macs.first())
+        if (macs.isNotEmpty()) {
+            _connectionState.update {
+                if (!it.isConnected) it.copy(lifecycleState = ConnectionLifecycleState.PROBING) else it
+            }
+            if (!tryAutoConnectDiscoveredMac(_discoveredMacs.value)) {
+                sessionManager.tryReconnectTrustedMac(macs.first(), userInitiated = false)
+            }
         }
     }
 
     private fun tryAutoConnectDiscoveredMac(peers: List<DiscoveredMacPeer>): Boolean {
         if (!_settings.value.autoReconnectEnabled || sessionManager.isConnected) return false
-        val trustedIds = identityStore.loadTrustedDevices().map { it.deviceId }.toSet()
-        val match = peers.firstOrNull { trustedIds.contains(it.deviceId) } ?: return false
-        sessionManager.connectOrPairDiscoveredMac(match)
-        return true
+        for (peer in peers) {
+            val trusted = identityStore.findTrustedById(peer.deviceId) ?: continue
+            val certMatches = peer.shortFingerprint.isEmpty() ||
+                    trusted.certFingerprint.startsWith(peer.shortFingerprint, ignoreCase = true)
+            if (certMatches) {
+                sessionManager.connectOrPairDiscoveredMac(peer, userInitiated = false)
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Cleanly wipes all pinned Mac certificates, force-closes sockets, and restarts discovery & listeners.
+     */
+    fun resetAndRePairAll() {
+        sessionManager.resetAllTrustAndRestart()
+        _trustedMacs.value = emptyList()
+        reconnectBackoffIdx = 0
+        discoveryMonitor.start(sessionManager.listeningPort, transferCoordinator.boundPort, browsePeers = true)
+        _connectionState.update {
+            it.copy(
+                isConnected = false,
+                lifecycleState = ConnectionLifecycleState.DISCONNECTED,
+                activeMac = null,
+                lastStatusError = null
+            )
+        }
+        flashNotice("Trust state wiped — ready to pair")
     }
 
     fun enqueueOrSendUris(uris: List<Uri>) {
@@ -401,6 +504,18 @@ class MacConnectRepository(context: Context) {
             shareUrisToMac(uris)
         } else {
             pendingShareUris.add(uris)
+            flashNotice("Connecting to Mac to send ${uris.size} item(s)…")
+            startEventDrivenEngine()
+            wakeAndReconnectIfNeeded()
+        }
+    }
+
+    fun enqueueOrSendFolderTree(treeUri: Uri) {
+        if (sessionManager.isConnected) {
+            shareFolderTreeToMac(treeUri)
+        } else {
+            pendingShareFolders.add(treeUri)
+            flashNotice("Connecting to Mac to stream folder…")
             startEventDrivenEngine()
             wakeAndReconnectIfNeeded()
         }
@@ -423,8 +538,57 @@ class MacConnectRepository(context: Context) {
             shareUrisToMac(batch)
         }
         while (true) {
+            val folder = pendingShareFolders.poll() ?: break
+            shareFolderTreeToMac(folder)
+        }
+        while (true) {
             val text = pendingShareTexts.poll() ?: break
             shareTextOrUrlToMac(text)
+        }
+    }
+
+    fun sendClipboardNow() {
+        val sent = clipboardBridge.readAndSendCurrentClipboard(force = true)
+        if (sent) {
+            flashNotice("Clipboard synced to Mac")
+        } else if (!sessionManager.isConnected) {
+            flashNotice("Connect to your Mac first")
+        } else {
+            flashNotice("Clipboard is empty")
+        }
+    }
+
+    /**
+     * 1-Tap "Send Latest Photo / Screenshot": queries `MediaStore.Images` for the newest capture and streams it to Mac.
+     * Returns `false` if media permission is missing or no photo exists so UI can request permission or fall back to picker.
+     */
+    fun sendLatestPhotoOrScreenshotToMac(): Boolean {
+        val resolver = appContext.contentResolver
+        val projection = arrayOf(MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME)
+        val sortOrder = "${MediaStore.Images.Media.DATE_ADDED} DESC"
+        val latestUri: Uri? = try {
+            resolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, projection, null, null, sortOrder)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val id = cursor.getLong(0)
+                    ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                } else null
+            }
+        } catch (_: SecurityException) {
+            null
+        } catch (_: Exception) {
+            null
+        }
+        if (latestUri == null) return false
+        enqueueOrSendUris(listOf(latestUri))
+        flashNotice("Sending latest photo to Mac…")
+        return true
+    }
+
+    fun flashNotice(message: String) {
+        _connectionState.update { it.copy(handoffNotice = message) }
+        scope.launch {
+            delay(3_000L)
+            _connectionState.update { if (it.handoffNotice == message) it.copy(handoffNotice = null) else it }
         }
     }
 
@@ -434,7 +598,9 @@ class MacConnectRepository(context: Context) {
             return false
         }
         if (!socketsBound) bindListenersOnActiveNetwork()
-        _connectionState.update { it.copy(lastStatusError = null) }
+        _connectionState.update {
+            it.copy(lastStatusError = null, lifecycleState = ConnectionLifecycleState.HANDSHAKING)
+        }
         sessionManager.pairViaQrUri(parsed)
         return true
     }
@@ -450,7 +616,9 @@ class MacConnectRepository(context: Context) {
             return false
         }
         if (!socketsBound) bindListenersOnActiveNetwork()
-        _connectionState.update { it.copy(lastStatusError = null) }
+        _connectionState.update {
+            it.copy(lastStatusError = null, lifecycleState = ConnectionLifecycleState.HANDSHAKING)
+        }
         sessionManager.pairViaHostAndPin(host, port, cleanPin)
         return true
     }
@@ -473,7 +641,6 @@ class MacConnectRepository(context: Context) {
 
     fun shareUrisToMac(uris: List<Uri>) {
         val mac = sessionManager.activeMac ?: run {
-            _connectionState.update { it.copy(lastStatusError = "Waking connection to Mac…") }
             pendingShareUris.add(uris)
             wakeAndReconnectIfNeeded()
             return
@@ -488,14 +655,40 @@ class MacConnectRepository(context: Context) {
         )
     }
 
+    fun shareFolderTreeToMac(treeUri: Uri) {
+        val mac = sessionManager.activeMac ?: run {
+            pendingShareFolders.add(treeUri)
+            wakeAndReconnectIfNeeded()
+            return
+        }
+        val sender = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android Phone" }
+        transferCoordinator.sendAndroidFolderTree(
+            context = appContext,
+            treeUri = treeUri,
+            peerName = mac.name,
+            peerHost = sessionManager.activePeerHost,
+            senderLabel = sender
+        )
+    }
+
     fun shareTextOrUrlToMac(raw: String) {
         val trimmed = raw.trim()
         if (trimmed.isEmpty() || !sessionManager.isConnected) return
         if (trimmed.startsWith("https://") || trimmed.startsWith("http://")) {
             sessionManager.send(WireProtocol.MessageType.URL_SHARE, UrlSharePayload(trimmed, null))
+            flashNotice("Link opened on Mac")
         } else {
             sessionManager.send(WireProtocol.MessageType.TEXT_SHARE, TextSharePayload(trimmed, null))
+            flashNotice("Text copied to Mac clipboard")
         }
+    }
+
+    fun acceptInboundTransfer(job: TransferJob) {
+        transferCoordinator.acceptInboundSession(job.sessionId)
+    }
+
+    fun declineInboundTransfer(job: TransferJob) {
+        transferCoordinator.declineInboundSession(job.sessionId)
     }
 
     fun retryTransfer(job: TransferJob) {
@@ -531,6 +724,33 @@ class MacConnectRepository(context: Context) {
         }
     }
 
+    fun broadcastPresenceNow() {
+        discoveryMonitor.broadcastNow()
+        wakeAndReconnectIfNeeded()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun detectTransportLabel(isUsb: Boolean, isP2p: Boolean): String {
+        if (isUsb) return "USB"
+        if (isP2p) return "Wi-Fi Direct"
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces != null && ifaces.hasMoreElements()) {
+                val iface = ifaces.nextElement()
+                if (iface.isUp && !iface.isLoopback && (iface.name.startsWith("ap") || iface.name.contains("swlan"))) {
+                    if (iface.inetAddresses.toList().any { it is Inet4Address && InputGuard.isLocalPeerIpv4(it.hostAddress.orEmpty()) }) {
+                        return "Hotspot"
+                    }
+                }
+            }
+            val freq = wifiManager?.connectionInfo?.frequency ?: 0
+            if (freq >= 4900) return "Wi-Fi 5GHz"
+            if (freq in 2400..2500) return "Wi-Fi 2.4GHz"
+        } catch (_: Exception) {
+        }
+        return "Wi-Fi"
+    }
+
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
         val next = transform(_settings.value)
         _settings.value = next
@@ -540,13 +760,14 @@ class MacConnectRepository(context: Context) {
     }
 
     private fun loadSettings(): AppSettings {
-        val themeName = prefs.getString("theme_pref", ThemePreference.PURE_AMOLED.name)
-        val theme = ThemePreference.entries.firstOrNull { it.name == themeName } ?: ThemePreference.PURE_AMOLED
+        val themeName = prefs.getString("theme_pref", ThemePreference.SYSTEM_ADAPTIVE.name)
+        val theme = ThemePreference.entries.firstOrNull { it.name == themeName } ?: ThemePreference.SYSTEM_ADAPTIVE
         return AppSettings(
             backgroundListenerEnabled = prefs.getBoolean("bg_listener", true),
             autoReconnectEnabled = prefs.getBoolean("auto_reconnect", true),
+            autoAcceptTrustedEnabled = prefs.getBoolean("auto_accept_trusted", true),
             wifiDirectFallbackEnabled = prefs.getBoolean("wifi_direct_p2p", true),
-            autoOpenReceivedEnabled = prefs.getBoolean("auto_open_received", false),
+            autoOpenReceivedEnabled = prefs.getBoolean("auto_open_received", true),
             clipboardSyncEnabled = prefs.getBoolean("clipboard_sync", true),
             clipboardImageSyncEnabled = prefs.getBoolean("clipboard_img_sync", true),
             notificationSyncEnabled = prefs.getBoolean("notif_sync", true),
@@ -561,6 +782,7 @@ class MacConnectRepository(context: Context) {
         prefs.edit()
             .putBoolean("bg_listener", s.backgroundListenerEnabled)
             .putBoolean("auto_reconnect", s.autoReconnectEnabled)
+            .putBoolean("auto_accept_trusted", s.autoAcceptTrustedEnabled)
             .putBoolean("wifi_direct_p2p", s.wifiDirectFallbackEnabled)
             .putBoolean("auto_open_received", s.autoOpenReceivedEnabled)
             .putBoolean("clipboard_sync", s.clipboardSyncEnabled)

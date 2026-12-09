@@ -1,28 +1,56 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// Native macOS Menu Bar + Continuity Ecosystem Application (`DroidLink`).
+/// Native macOS `NSVisualEffectView` wrapper for authentic Apple Continuity vibrancy.
+struct ContinuityVibrancyBackground: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .popover
+    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = material
+        view.blendingMode = blendingMode
+        view.state = .active
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+    }
+}
+
+@MainActor
+final class MenuPopoverController: ObservableObject {
+    static let shared = MenuPopoverController()
+    @Published var dropTargeted = false
+}
+
+/// Native macOS Menu Bar + Continuity Ecosystem Application (`DroidLink` v1.2.1).
 @main
 struct DroidLinkApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @ObservedObject private var state = AppState.shared
+    @ObservedObject private var popover = MenuPopoverController.shared
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContent()
+            MenuPopoverView(popover: popover)
                 .environmentObject(state)
         } label: {
-            HStack(spacing: 3) {
+            HStack(spacing: 4) {
                 Image(systemName: state.menuBarSymbol)
                 if let bat = state.battery, state.continuityConnected {
                     Text("\(bat.percent)%")
                         .monospacedDigit()
                 } else if state.showFPS, state.isMirroring, let fps = state.fps {
                     Text("\(fps.fps)")
+                        .monospacedDigit()
                 }
             }
         }
-        .menuBarExtraStyle(.menu)
+        .menuBarExtraStyle(.window)
     }
 }
 
@@ -40,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppState.shared.cleanupForQuit()
     }
 
-    /// Supports dragging files from Finder directly onto `DroidLink.app`!
+    /// Supports dragging files or folders from Finder directly onto `DroidLink.app`!
     func application(_ application: NSApplication, open urls: [URL]) {
         let files = urls.filter(\.isFileURL)
         if !files.isEmpty {
@@ -69,178 +97,427 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-struct MenuContent: View {
+// MARK: - Classic Apple Continuity Menu Bar Popover
+
+struct MenuPopoverView: View {
+    @ObservedObject var popover: MenuPopoverController
     @EnvironmentObject private var state: AppState
 
+    private let cobaltAccent = Color(red: 0.15, green: 0.39, blue: 0.92)
+    private let emeraldAccent = Color(red: 0.06, green: 0.72, blue: 0.50)
+
     var body: some View {
-        Text("DroidLink — \(state.statusText)")
-        if let battery = state.battery {
-            Text(battery.menuLine)
-        }
-        if let latency = state.continuityLatencyMs, let link = state.continuityTransport {
-            Text("Link: \(link.rawValue) · \(latency) ms RTT")
-        } else if let quality = state.quality {
-            Text(quality.summaryLine)
-        }
-        if let mirroring = state.mirroringLine {
-            Text(mirroring)
-        }
-        if let recording = state.recordingFile {
-            Text("🔴 Recording: \(recording.lastPathComponent)")
-        }
-        if let call = state.activeCall, call.state == .ringing {
-            Divider()
-            Text("📞 Incoming Call: \(call.callerName ?? call.phoneNumber)")
-            if call.canAnswer {
-                Button("Answer Call on Phone") { state.performCallAction(callId: call.callId, action: .answer) }
+        VStack(alignment: .leading, spacing: 12) {
+            deviceStatusPill
+
+            if let call = state.activeCall, call.state == .ringing {
+                incomingCallCompactBanner(call)
             }
-            if call.canReject {
-                Button("Decline Call") { state.performCallAction(callId: call.callId, action: .reject) }
+
+            if let activeJob = state.transferJobs.first(where: {
+                $0.status == .waitingApproval || $0.status == .transferring
+            }) {
+                inlineTransferBanner(activeJob)
             }
+
+            airDropQuickTarget
+
+            // 4 Clean Continuity Action Tiles
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                popoverActionTile(
+                    title: state.isMirroring ? "Stop Mirror" : "Mirror Screen",
+                    subtitle: state.isMirroring ? (state.fps.map { "\($0.fps) fps" } ?? "Active") : "scrcpy Display",
+                    symbol: state.isMirroring ? "stop.circle.fill" : "rectangle.on.rectangle",
+                    active: state.isMirroring
+                ) {
+                    state.isMirroring ? state.stopMirroring() : state.mirror()
+                }
+
+                popoverActionTile(
+                    title: "Send Files",
+                    subtitle: "Files & Folders",
+                    symbol: "arrow.up.doc",
+                    active: false
+                ) {
+                    state.chooseAndSendFilesOrFolders()
+                }
+
+                popoverActionTile(
+                    title: "Sync Clipboard",
+                    subtitle: state.clipboardSyncEnabled ? "Auto-Sync On" : "Push Once",
+                    symbol: "doc.on.clipboard",
+                    active: state.clipboardSyncEnabled && state.continuityConnected
+                ) {
+                    state.sendClipboardOneTap()
+                }
+
+                popoverActionTile(
+                    title: "Browse Phone",
+                    subtitle: "/sdcard Storage",
+                    symbol: "folder",
+                    active: false
+                ) {
+                    state.showFiles()
+                }
+            }
+
+            // Instant 1-Tap Clipboard & Latest Screenshot Handoff
+            HStack(spacing: 8) {
+                Button {
+                    state.sendClipboardOneTap()
+                } label: {
+                    Label("Send Clipboard", systemImage: "paperplane")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
+                    state.sendLatestScreenshotOneTap()
+                } label: {
+                    Label("Latest Screenshot", systemImage: "photo.badge.arrow.down")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            if let feedback = state.handoffFeedbackMessage ?? state.busyMessage {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(cobaltAccent)
+                    Text(feedback)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .padding(.horizontal, 8)
+            }
+
+            Divider().opacity(0.5)
+
+            footerUtilityRow
         }
-        if let busy = state.busyMessage {
-            Text("⏳ \(busy)")
-        }
+        .padding(14)
+        .frame(width: 344)
+        .background(ContinuityVibrancyBackground(material: .popover, blendingMode: .behindWindow))
+    }
 
-        Divider()
+    // MARK: Top Device Status Pill (Phone Name, Live Battery Ring, Transport Badge, RTT, Connection Toggle)
 
-        Button("Open DroidLink Dashboard…") { state.showDashboard() }
-            .keyboardShortcut("d")
+    private var deviceStatusPill: some View {
+        HStack(spacing: 11) {
+            ZStack {
+                Circle()
+                    .fill(state.continuityConnected ? emeraldAccent.opacity(0.14) : Color.primary.opacity(0.06))
+                    .frame(width: 38, height: 38)
+                Circle()
+                    .strokeBorder(state.continuityConnected ? emeraldAccent.opacity(0.45) : Color.primary.opacity(0.12), lineWidth: 1)
+                    .frame(width: 38, height: 38)
+                Image(systemName: "smartphone")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(state.continuityConnected ? emeraldAccent : .secondary)
+            }
 
-        Button(state.isMirroring ? "Mirroring Active…" : "Screen Mirroring") { state.mirror() }
-            .keyboardShortcut("m")
-            .disabled(state.isMirroring || state.isBusy || !state.toolsFound)
-        if state.isMirroring {
-            Button("Stop Screen Mirroring") { state.stopMirroring() }
-        }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(state.activeContinuityDevice?.name ?? state.currentPhone?.displayName ?? state.trustedDevices.first?.name ?? "No Android Paired")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .lineLimit(1)
 
-        Button("Send Files to Android…") {
-            DashboardWindowController.shared.show(selecting: .transfers)
-        }
-        Button("Browse Android Files (/sdcard)…") { state.showFiles() }
-            .keyboardShortcut("f")
+                HStack(spacing: 6) {
+                    Text(state.transportBadgeText)
+                        .font(.system(size: 10, weight: .semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(
+                            (state.continuityConnected ? emeraldAccent : Color.secondary).opacity(0.14),
+                            in: Capsule()
+                        )
+                        .foregroundStyle(state.continuityConnected ? emeraldAccent : .secondary)
 
-        Divider()
-
-        Toggle("Universal Clipboard Sync", isOn: $state.clipboardSyncEnabled)
-        Button("Push Mac Clipboard Now") { state.clipboardManager.pushCurrentClipboardNow() }
-            .disabled(!state.continuityConnected)
-
-        Toggle("Android Notification Sync", isOn: $state.notificationSyncEnabled)
-        if !state.mirroredNotifications.isEmpty {
-            Menu("Recent Notifications (\(state.mirroredNotifications.count))") {
-                ForEach(state.mirroredNotifications.prefix(6)) { item in
-                    Button("\(item.appName): \(item.title.isEmpty ? item.body : item.title)") {
-                        DashboardWindowController.shared.show(selecting: .notifications)
+                    if let rtt = state.continuityLatencyMs, state.continuityConnected {
+                        Text("\(rtt) ms")
+                            .font(.system(size: 10.5).monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
                 }
-                Divider()
-                Button("Open Notification Center…") {
-                    DashboardWindowController.shared.show(selecting: .notifications)
+            }
+
+            Spacer(minLength: 4)
+
+            if let bat = state.battery {
+                LiveBatteryRingView(percent: bat.percent, isCharging: bat.charging)
+            }
+
+            Toggle("", isOn: Binding(
+                get: { state.continuityConnected },
+                set: { wantConnected in
+                    if wantConnected != state.continuityConnected {
+                        state.connectOrTogglePrimaryDevice()
+                    }
+                }
+            ))
+            .labelsHidden()
+            .toggleStyle(.switch)
+            .controlSize(.small)
+            .help(state.continuityConnected ? "Disconnect Continuity Session" : "Connect / Pair Android")
+        }
+        .padding(11)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+        )
+    }
+
+    // MARK: AirDrop Quick-Drop Target
+
+    private var airDropQuickTarget: some View {
+        Button {
+            if state.continuityConnected || state.currentPhone != nil {
+                state.chooseAndSendFilesOrFolders()
+            } else if let nearby = state.discoveredPeers.first {
+                state.pairWithDiscoveredPeer(nearby)
+            } else {
+                state.showPairing()
+            }
+        } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .strokeBorder(
+                            popover.dropTargeted ? cobaltAccent : (state.continuityConnected ? cobaltAccent.opacity(0.45) : Color.primary.opacity(0.14)),
+                            lineWidth: popover.dropTargeted ? 2 : 1
+                        )
+                        .frame(width: 44, height: 44)
+                    Circle()
+                        .fill(cobaltAccent.opacity(popover.dropTargeted ? 0.20 : 0.09))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "wifi.circle.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(cobaltAccent)
+                }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    if let peer = state.activeContinuityDevice {
+                        Text("AirDrop to \(peer.name)")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Text("Click to pick or drop files & folders here")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    } else if let nearby = state.discoveredPeers.first {
+                        Text("Nearby: \(nearby.name)")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Text("Click for 1-Tap Zero-QR Pairing (\(nearby.transportHint))")
+                            .font(.system(size: 11))
+                            .foregroundStyle(cobaltAccent)
+                    } else {
+                        Text("AirDrop Quick-Drop")
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundStyle(.primary)
+                        Text(state.trustedDevices.isEmpty ? "Click to scan QR or pair nearby phone" : "Waiting for phone on Wi-Fi or USB…")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(10)
+            .background(
+                popover.dropTargeted ? cobaltAccent.opacity(0.10) : Color.primary.opacity(0.03),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        popover.dropTargeted ? cobaltAccent : Color.primary.opacity(0.10),
+                        lineWidth: popover.dropTargeted ? 1.5 : 0.5
+                    )
+            )
+        }
+        .buttonStyle(.plain)
+        .onDrop(of: [.fileURL], isTargeted: $popover.dropTargeted) { providers in
+            DashboardWindowController.loadDroppedURLs(providers) { urls in
+                AppState.shared.sendFilesViaContinuity(urls)
+            }
+        }
+    }
+
+    private func popoverActionTile(title: String, subtitle: String, symbol: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                ZStack {
+                    Circle()
+                        .fill(active ? cobaltAccent : Color.primary.opacity(0.07))
+                        .frame(width: 28, height: 28)
+                    Image(systemName: symbol)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(active ? Color.white : .primary)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                    .strokeBorder(active ? cobaltAccent.opacity(0.45) : Color.primary.opacity(0.10), lineWidth: 0.5)
+            )
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func incomingCallCompactBanner(_ call: CallEventPayload) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "phone.fill")
+                .foregroundStyle(emeraldAccent)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(call.callerName ?? call.phoneNumber)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                Text("Incoming Call")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if call.canReject {
+                Button("Decline") { state.performCallAction(callId: call.callId, action: .reject) }
+                    .controlSize(.mini)
+            }
+            if call.canAnswer {
+                Button("Answer") { state.performCallAction(callId: call.callId, action: .answer) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(emeraldAccent)
+                    .controlSize(.mini)
+            }
+        }
+        .padding(10)
+        .background(emeraldAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(emeraldAccent.opacity(0.30), lineWidth: 0.5)
+        )
+    }
+
+    private func inlineTransferBanner(_ job: ContinuityTransferJob) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                AirDropThumbnailBadge(job: job, size: 30)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("\(job.direction.rawValue): \(job.summaryTitle)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .lineLimit(1)
+                    Text(job.formattedSpeedAndETA.isEmpty
+                         ? ByteCountFormatter.string(fromByteCount: job.totalBytes, countStyle: .file)
+                         : job.formattedSpeedAndETA)
+                        .font(.system(size: 10.5).monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if job.isAwaitingUserAcceptance {
+                    Button("Decline") { state.declineInboundTransfer(job) }.controlSize(.mini)
+                    Button("Accept") { state.acceptInboundTransfer(job) }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.mini)
+                } else {
+                    Button("Cancel") { state.cancelTransferJob(job) }.controlSize(.mini)
                 }
             }
-        }
-
-        Toggle("Receive with Quick Share", isOn: $state.quickShareOn)
-        if let qsLine = state.quickShareLine {
-            Text(qsLine)
-        }
-
-        Divider()
-
-        Button("Take Android Screenshot") { state.takeScreenshot() }
-            .keyboardShortcut("s")
-            .disabled(state.adb == nil || state.isBusy)
-        if state.recordingWanted {
-            Button("Stop Screen Recording") { state.stopRecording() }
-                .keyboardShortcut("r")
-        } else {
-            Button("Record Android Screen") { state.startRecording() }
-                .keyboardShortcut("r")
-                .disabled(!state.toolsFound || state.isBusy)
-        }
-        if let capture = state.lastCapture {
-            Button("Reveal “\(capture.lastPathComponent)” in Finder") { state.showLastCapture() }
-        }
-        Menu("Open Android App") {
-            AppsMenu()
-        }
-        .disabled(!state.toolsFound)
-
-        Divider()
-
-        Menu("Connection & Pairing") {
-            Button("Pair Android Device (QR Code)…") { state.showPairing() }
-            Button("Enable Wireless ADB via USB") { state.goWireless() }
-                .disabled(!state.hasUSBDevice || state.isBusy)
-            Button("Connect via Phone Hotspot") { state.connectHotspot() }
-                .disabled(state.isBusy)
-            if state.continuityConnected {
-                Button("Disconnect Continuity Session") { state.disconnectContinuity() }
-            }
-            if state.wirelessActive {
-                Button("Disconnect Wireless ADB") { state.disconnectWireless() }
+            if job.status == .transferring {
+                ProgressView(value: job.fraction)
+                    .progressViewStyle(.linear)
             }
         }
+        .padding(10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .strokeBorder(cobaltAccent.opacity(0.28), lineWidth: 0.5)
+        )
+    }
 
-        Menu("Mirroring Settings") {
-            Picker("Quality", selection: $state.preset) {
-                ForEach(QualityPreset.allCases) { preset in
-                    Text(preset.title).tag(preset)
-                }
-            }
-            Divider()
-            Toggle("Pocket Mode (phone screen off)", isOn: $state.pocketMode)
-            Toggle("Always on Top", isOn: $state.alwaysOnTop)
-            Toggle("Audio Forwarding", isOn: $state.audio)
-            Toggle("Hardware Keyboard (UHID)", isOn: $state.realKeyboard)
-            Toggle("Show FPS", isOn: $state.showFPS)
+    private var footerUtilityRow: some View {
+        HStack(spacing: 10) {
+            Button("Dashboard") { state.showDashboard() }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(cobaltAccent)
+
+            Text("·").foregroundStyle(.quaternary)
+
+            Button("Pair QR") { state.showPairing() }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            Spacer()
+
+            Text("v\(AppState.appVersion)")
+                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 1.5)
+                .background(Color.primary.opacity(0.06), in: Capsule())
+                .foregroundStyle(.secondary)
+
+            Button("Quit") { NSApp.terminate(nil) }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
         }
-
-        Toggle("Launch at Login", isOn: Binding(
-            get: { state.launchAtLogin },
-            set: { state.setLaunchAtLogin($0) }
-        ))
-
-        Button("Setup Guide…") { state.showSetup() }
-        if state.lastError != nil {
-            Button("Show Last Error Details…") { state.showLastErrorDetails() }
-        }
-
-        Divider()
-
-        Text("DroidLink v\(AppState.appVersion)")
-        Button("Quit DroidLink") { NSApp.terminate(nil) }
-            .keyboardShortcut("q")
     }
 }
 
-struct AppsMenu: View {
-    @EnvironmentObject private var state: AppState
+/// Crisp circular Apple Continuity battery progress ring.
+struct LiveBatteryRingView: View {
+    let percent: Int
+    let isCharging: Bool
+
+    private var ringColor: Color {
+        if percent <= 15 && !isCharging { return .red }
+        if isCharging { return Color(red: 0.06, green: 0.72, blue: 0.50) }
+        return Color(red: 0.15, green: 0.39, blue: 0.92)
+    }
 
     var body: some View {
-        if state.isLoadingApps {
-            Text("⏳ Loading Android apps…")
-        } else if let apps = state.appsForCurrentPhone {
-            let installed = apps.filter { !$0.builtIn }
-            let builtIn = apps.filter(\.builtIn)
-            ForEach(installed) { app in
-                Button(app.name) { state.openApp(app) }
-            }
-            if !builtIn.isEmpty {
-                if !installed.isEmpty { Divider() }
-                Menu("System Apps") {
-                    ForEach(builtIn) { app in
-                        Button(app.name) { state.openApp(app) }
-                    }
+        ZStack {
+            Circle()
+                .stroke(Color.primary.opacity(0.10), lineWidth: 2.5)
+                .frame(width: 30, height: 30)
+            Circle()
+                .trim(from: 0, to: CGFloat(max(0, min(100, percent))) / 100.0)
+                .stroke(ringColor, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .frame(width: 30, height: 30)
+            HStack(spacing: 0.5) {
+                Text("\(percent)")
+                    .font(.system(size: 9, weight: .semibold).monospacedDigit())
+                if isCharging {
+                    Image(systemName: "bolt.fill")
+                        .font(.system(size: 6.5))
+                        .foregroundStyle(ringColor)
                 }
             }
-            Divider()
-            Button("Reload App List") { state.loadApps() }
-        } else if state.currentPhone == nil {
-            Text("Connect USB or Wireless ADB first.")
-        } else {
-            Button("Load Installed Android Apps") { state.loadApps() }
         }
+        .help("Android Battery: \(percent)%\(isCharging ? " (Charging)" : "")")
     }
 }
