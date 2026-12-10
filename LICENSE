@@ -1,23 +1,44 @@
-MIT License
+# DroidLink Source-Available Dual License (v1.0)
 
-Copyright (c) 2026 DroidLink Contributors
-Portions of macOS ADB, scrcpy runner, Finder file promises, Wireless ADB pairing, and Quick Share
-adapted from Phone Mirror — Copyright (c) 2026 Divas Sharma (MIT License).
+Copyright (c) 2026 Vaibhav Tripathi. All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This repository and its accompanying source code, documentation, UI assets, and binaries ("DroidLink" or the "Software") are licensed under the **DroidLink Source-Available Dual License (v1.0)**. You may choose either Option A (Free Personal / Non-Commercial License) or Option B (Commercial Royalty License), subject to the terms below.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+---
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+## Option A: Permitted Free Personal, Educational & Non-Commercial Use
+
+Permission is hereby granted, free of charge, to any individual, student, researcher, or non-commercial organization to view, download, fork, compile, modify, and use the Software solely for **personal, educational, academic research, and non-commercial purposes**, subject to all of the following conditions:
+
+1. **Preservation of Copyright & Author Credit:**
+   The copyright notice (`Copyright (c) 2026 Vaibhav Tripathi`) and this license text must be retained in all copies or substantial portions of the Software and source files.
+2. **Mandatory Source & UI Attribution:**
+   Any fork, build, or derivative work must preserve visible author credit (`"Built with DroidLink by Vaibhav Tripathi"`) in both source file notices and the application's About / Credits UI.
+3. **No Commercial Exploitation Under Option A:**
+   You may not sell, sublicense, rent, lease, monetize, bundle into a paid product/service, offer as a commercial SaaS/managed service, or deploy the Software for internal commercial business operations without obtaining a Commercial License under Option B.
+
+---
+
+## Option B: Commercial Use Restriction & Royalty License
+
+Any **Commercial Use** of the Software — including, without limitation:
+- Distributing paid binaries, apps, or hardware bundles incorporating DroidLink;
+- Deploying DroidLink in a commercial enterprise, corporate fleet, or revenue-generating environment;
+- Offering hosted, SaaS, white-label, or freemium/ad-supported products derived from DroidLink; or
+- Consulting, OEM integration, or monetized derivative applications
+
+requires a separate executed **Commercial License Agreement** with **Vaibhav Tripathi**, which includes:
+1. An agreed **revenue-share percentage or royalty schedule** (see [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md)); and
+2. **Mandatory Visible Attribution** (`"Powered by DroidLink — Created by Vaibhav Tripathi"`) displayed clearly inside the derivative product's **About / Credits** screen and in any app store listing, product documentation, or marketing page.
+
+---
+
+## Third-Party Open-Source Components
+
+Certain bundled tools and adapted helper components retain their respective open-source licenses as documented in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Nothing in this Dual License restricts rights granted to you by third-party open-source licenses for those standalone components.
+
+---
+
+## Disclaimer of Warranty & Limitation of Liability
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL VAIBHAV TRIPATHI OR THE AUTHORS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

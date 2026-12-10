@@ -648,7 +648,7 @@ final class AppState: ObservableObject {
     func showPairing()   { PairingWindowController.shared.show() }
     func showSetup()     { SetupWindowController.shared.show() }
 
-    static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2.1"
+    static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.0"
 
     func setLaunchAtLogin(_ enabled: Bool) {
         do {

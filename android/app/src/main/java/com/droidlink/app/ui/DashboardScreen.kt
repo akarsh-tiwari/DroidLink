@@ -70,6 +70,8 @@ import com.droidlink.app.pairing.DeviceTrustStore
 import com.droidlink.app.system.SystemSyncModule
 import com.droidlink.app.transfer.ClipboardHistoryModule
 import com.droidlink.app.transfer.FileAndFolderSyncModule
+import com.macconnect.app.ui.LicenseAndCreditsCard
+import com.macconnect.app.ui.WhatsNewSheet
 
 private enum class AndroidDashboardTab(val label: String) {
     HOME("Home"),
@@ -98,6 +100,10 @@ fun DashboardScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var quickLinkText by remember { mutableStateOf("") }
     var autoBackupEnabled by remember { mutableStateOf(fileSyncModule.autoPhotoBackupEnabled) }
+    val whatsNewPrefs = remember(context) { context.getSharedPreferences("macconnect_prefs", Context.MODE_PRIVATE) }
+    var showWhatsNew by remember {
+        mutableStateOf(whatsNewPrefs.getString("last_seen_version", null) != "2.0.0")
+    }
 
     val multiFilePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -299,10 +305,17 @@ fun DashboardScreen(
                     }
 
                     AndroidDashboardTab.PERMISSIONS -> {
-                        PermissionManagerTab()
+                        PermissionManagerTab(onOpenWhatsNew = { showWhatsNew = true })
                     }
                 }
             }
+        }
+
+        if (showWhatsNew) {
+            WhatsNewSheet(onDismiss = {
+                whatsNewPrefs.edit().putString("last_seen_version", "2.0.0").apply()
+                showWhatsNew = false
+            })
         }
     }
 }
@@ -501,7 +514,7 @@ private fun AndroidClipboardHistoryTab(module: ClipboardHistoryModule) {
 }
 
 @Composable
-private fun PermissionManagerTab() {
+private fun PermissionManagerTab(onOpenWhatsNew: () -> Unit = {}) {
     val context = LocalContext.current
     var refreshTick by remember { mutableIntStateOf(0) }
 
@@ -590,6 +603,35 @@ private fun PermissionManagerTab() {
                     context.startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
                 }
             )
+        }
+
+        item {
+            Card(
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("What's New in v2.0.0", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Explore v2.0.0 upgrades: mTLS 1.3 QR, Dual-Engine Reconnect, Virtual A/V Bridge, Web Companion.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    FilledTonalButton(onClick = onOpenWhatsNew) { Text("What's New") }
+                }
+            }
+        }
+
+        item {
+            LicenseAndCreditsCard()
         }
     }
 }

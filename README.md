@@ -1,69 +1,224 @@
-# DROIDLINK `v1.2.1`
+# DroidLink `v2.0.0`
 
 > **Your Android. Your Mac. One Ecosystem.**
 
-DroidLink is a native **macOS + Android 13+ Continuity Ecosystem** engineered for Apple Silicon Macs (M1–M5) and modern Android smartphones. It brings an AirDrop-, Universal Clipboard-, Notification/Call/SMS Continuity-, and iPhone-Mirroring-caliber experience to Android + macOS using **100% public Apple and Android APIs, mutual-TLS encryption, and zero cloud accounts or telemetry**.
+![Version](https://img.shields.io/badge/version-2.0.0-2563EB?style=for-the-badge)
+![License](https://img.shields.io/badge/license-Source--Available_Dual_v1.0-10B981?style=for-the-badge)
+![macOS](https://img.shields.io/badge/macOS-14%2B_Apple_Silicon-1E293B?style=for-the-badge&logo=apple)
+![Android](https://img.shields.io/badge/Android-12%2B_(API_31%E2%80%9335)-0F172A?style=for-the-badge&logo=android)
+![Security](https://img.shields.io/badge/Security-Mutual--TLS_1.3_%7C_Zero_Cloud-059669?style=for-the-badge)
+
+![DroidLink v2.0.0 Continuity Overview](docs/images/01-hero-banner.png)
+
+**DroidLink** is a native **macOS + Android Continuity Ecosystem** engineered for Apple Silicon Macs (macOS 14+) and Android smartphones (Android 12+ / API 31–35). Created by **Vaibhav Tripathi**, DroidLink delivers AirDrop-grade file and folder transfers, Universal Clipboard history, live notification mirroring, inline SMS threads, incoming call control, Keynote/media remote, hardware H.264 Virtual Camera & Mic streaming, Find My Phone, and a browser-based Web Companion — **with zero cloud servers, zero accounts, zero telemetry, and end-to-end Mutual-TLS 1.3 security**.
 
 ---
 
-## What's New in v1.2.1
+## Table of Contents
 
-- **Sub-Second QR & Zero-QR Nearby Pairing**: Compact QR payload, `280x280pt` pure white card with `24pt` quiet zone, CameraX `720p` center-crop QR scanner with torch & haptics, plus Bonjour (`_droidlink._tcp`) + UDP subnet (`47923`) 1-tap nearby pairing.
-- **Reliable Auto-Reconnect & Clean Re-Pairing**: Persistent trusted device store, clean certificate overwrite on re-pair, `hello_untrusted` escalation, and `2s -> 4s -> 8s` dual-engine auto-reconnect (mDNS + cached IP + USB).
-- **AirDrop-Grade Sharing**: Nearby device radar with circular nodes, Accept/Decline banner with Auto-Accept toggle, recursive folder streaming, image thumbnails, live `MB/s` & ETA, and 1-tap **Send Clipboard** / **Latest Screenshot** handoff.
-- **Apple Continuity UI**: Translucent macOS Menu Bar popover (`NSVisualEffectView` / `.ultraThinMaterial`) & Continuity Dashboard + refined Material 3 Android dark (`#0B0F17`) & light (`#F8FAFC`) theme.
-
----
-
-## Key Capabilities
-
-| Continuity Module | macOS Native Implementation | Android 13+ Native Implementation |
-|---|---|---|
-| **Auto Discovery & Pairing** | `Network.framework` Bonjour (`_droidlink._tcp`), QR + 6-digit SAS verification, Keychain X.509 pinning | `NsdManager` (`_droidlink._tcp.`) + `MulticastLock`, CameraX + ZXing QR scanner, Android Keystore ECDSA P-256 |
-| **USB + Wi-Fi Seamless Link** | Automatic `adb forward` USB preference (`127.0.0.1:47931/47932`) with instant Wi-Fi TLS failover | Dual inbound `SSLServerSocket` (`47921/47922`) + outbound `OkHttp` TLS WebSocket with auto-reconnect |
-| **AirDrop-Like File Sharing** | TLS TCP binary stream (`SHA-256` verified), Finder Share Extension (`.appex`), `/sdcard` promise drag-out, Quick Share receiver | Multi-file picker, native Android Share Sheet (`ACTION_SEND` / `SEND_MULTIPLE`), `Downloads/DroidLink` collision-safe receiver |
-| **Universal Clipboard** | `NSPasteboard` text + optional PNG sync, concealed password-manager exclusion, SHA-256 loop guard | `ClipboardManager` background write, foreground auto-read, `ACTION_PROCESS_TEXT`, Quick Settings Tile, `EXTRA_IS_SENSITIVE` guard |
-| **Notification Sync** | `UserNotifications` (`UNUserNotificationCenter`) with inline `Reply` and remote `Dismiss` | `NotificationListenerService` + `RemoteInput` `PendingIntent` execution + bidirectional dismissal |
-| **Calls, SMS & Battery** | Incoming/missed call banners (`Answer`/`Decline`), SMS inline replies, menu bar battery % + thermal & low-battery alerts | `TelephonyCallback` + `ContactsContract` caller lookup + `TelecomManager`, `SMS_RECEIVED` + `SmsManager`, `BatteryManager` |
-| **Screen Mirroring** | Bundled SHA-256-verified `scrcpy 5.0.1` PTY runner, H.264 HW encoder auto-detection, Pocket Mode, audio, UHID keyboard, recording | USB debugging & Android 11+ QR Wireless debugging |
+1. [What's New in v2.0.0](#whats-new-in-v200)
+2. [Zero-Cloud Mutual-TLS 1.3 Architecture](#zero-cloud-mutual-tls-13-architecture)
+3. [Feature-by-Feature Breakdown (Android & macOS)](#feature-by-feature-breakdown-android--macos)
+4. [Installation & Setup Guide](#installation--setup-guide)
+5. [Keyboard Shortcuts & Ports Reference](#keyboard-shortcuts--ports-reference)
+6. [Troubleshooting](#troubleshooting)
+7. [Contributing & Community](#contributing--community)
+8. [License, Attribution & Commercial Royalty Terms](#license-attribution--commercial-royalty-terms)
 
 ---
 
-## Platform Restrictions & Legitimate Engineering Alternatives
+## What's New in v2.0.0
 
-DroidLink never touches private Apple frameworks or undocumented private protocols. Where macOS or Android enforce OS-level restrictions, DroidLink implements the closest legitimate native mechanism:
-
-1. **Android 10+ Background Clipboard Reading**:
-   - *Restriction*: Android prohibits background services from reading `ClipboardManager` without window input focus.
-   - *DroidLink Solution*: Mac → Android clipboard writes work automatically in the background. Android → Mac clipboard sync runs automatically whenever DroidLink enters the foreground, **plus** 1-tap anywhere via Android's floating text-selection menu (**Send to Mac Clipboard** / `ACTION_PROCESS_TEXT`), the **Sync Mac Clipboard** Quick Settings Tile, and the persistent foreground notification button (which launches a zero-UI focus trampoline `ClipboardSyncActivity` to read and sync cleanly).
-2. **Cellular Call Audio Routing**:
-   - *Restriction*: Public macOS/Android APIs do not expose third-party Bluetooth Hands-Free Profile (HFP) audio sink routing without custom Bluetooth pairing roles.
-   - *DroidLink Solution*: Displays instant incoming/missed call banners with caller contact names on Mac, supports answering (speaker/handset on phone) and declining calls when `ANSWER_PHONE_CALLS` is granted, and offers instant SMS quick-replies from Mac.
-3. **Apple Proprietary Handoff / AirDrop**:
-   - *Restriction*: Apple's BLE/AWDL AirDrop and iCloud Handoff protocols are private to Apple devices.
-   - *DroidLink Solution*: Uses Bonjour (`_droidlink._tcp`) + native Finder Share Extension (`com.apple.share-services`) + local `NSUserActivity` (`isEligibleForHandoff = false`) + built-in Google **Quick Share** (`_FC9F5ED42C8A._tcp`) receiver on macOS!
+- **In-App Onboarding & License Credits:** Native **"What's New in DroidLink v2.0.0"** sheet on Android & macOS (`last_seen_version == "2.0.0"`), reopenable anytime from **Settings → What's New**, plus a dedicated **License & Credits** section.
+- **Protocol v2 (`protocol/protocol-spec-v2.json`):** Typed JSON control envelopes (`ProtocolV2.swift` / `ProtocolV2.kt`) across 9 synchronized continuity modules.
+- **Fast CameraX + ML Kit QR Pairing (`dl2://`):** Sub-second center-crop barcode scanning with haptic feedback and atomic SHA-256 certificate pin updates on re-pair.
+- **Dual-Engine Auto-Reconnect:** Seamless USB ADB (`127.0.0.1:47931/47932`) + Wi-Fi 5GHz (`47921/47922`) failover with `2s → 4s → 8s` backoff and instant network/Bonjour triggers.
+- **Web Companion (`:47980`):** Zero-install local browser portal on macOS for iPhone, iPad, Windows, or Linux file & clipboard sharing.
+- **Virtual A/V Bridge, Slide Remote & Find My Phone:** Stream 1080p hardware H.264 video + 48 kHz PCM audio, drive Keynote/PowerPoint presentations, and ring silent Android phones with full-screen lockscreen alert + LED torch strobe.
 
 ---
 
-## Project Layout
+## Zero-Cloud Mutual-TLS 1.3 Architecture
 
-- [protocol/protocol-spec.json](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/protocol/protocol-spec.json) — Canonical wire protocol specification, ports, limits, and framing.
-- [macos/](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/macos) — Complete SwiftUI + AppKit macOS Menu Bar app, Continuity Dashboard, and Finder Share Extension (`DroidLinkShareExtension.appex`).
-- [android/](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/android) — Complete Kotlin + Jetpack Compose + Material 3 Android 13+ companion app.
-- [dist/DroidLink-v1.2.1-debug.apk](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/dist/DroidLink-v1.2.1-debug.apk) — Compiled & tested Android v1.2.1 APK artifact.
-- [INSTALL.md](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/INSTALL.md) — Step-by-step installation, pairing, and permission guide.
-- [SECURITY.md](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/SECURITY.md) — Mutual TLS, Keychain/Keystore, path validation, and threat model documentation.
-- [THIRD-PARTY-NOTICES.md](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/THIRD-PARTY-NOTICES.md) — Open-source attribution and license compliance notices.
-- [TESTING_REPORT.md](file:///data/user/0/ai.antigem/files/home/projects/DroidLink/TESTING_REPORT.md) — Phase-by-phase build, unit test, mutual-TLS integration test, and verification results.
+![Mutual-TLS 1.3 Architecture](docs/images/02-architecture-tls.png)
+
+Every byte exchanged between Mac and Android stays inside your local Wi-Fi LAN or USB cable:
+
+1. **Hardware-Backed ECDSA P-256 Identity:**
+   - **Android:** Generates an ECDSA P-256 keypair inside `AndroidKeyStore` (`IdentityStore.kt`) and exports its self-signed X.509 certificate + SHA-256 fingerprint.
+   - **macOS:** Stores the local identity and pinned Android certificates in the macOS Keychain (`DroidLinkKeychain.swift` + `DeviceTrustStore.swift`).
+2. **Strict Mutual-TLS 1.3 Certificate Pinning:**
+   - Both endpoints enforce client and server X.509 certificates (`needClientAuth = true`) on Control Plane WebSockets (`47921` / `47931`) and Data Plane TCP streams (`47922` / `47932`).
+   - Unknown or mismatched SHA-256 certificate fingerprints are rejected immediately before any payload is processed.
+3. **Ephemeral Forward-Secret Payload Sealing & Path Guards:**
+   - Sensitive clipboard updates are sealed via `SessionCipher` (AES-GCM), and all incoming file offers validate relative paths against traversal (`..`, symlinks, null bytes) and verify `SHA-256` digests before committing to disk.
 
 ---
 
-## Quick Build
+## Feature-by-Feature Breakdown (Android & macOS)
+
+### 1. macOS Translucent Menu Bar & Continuity Dashboard
+
+![macOS Menu Bar & Continuity Dashboard](docs/images/03-macos-menubar.png)
+
+- **macOS (`MenuBarPopoverView.swift`, `DashboardWindow.swift`, `DroidLinkApp.swift`):** Built with SwiftUI and `NSVisualEffectView` (`.ultraThinMaterial`). Features a multi-device switcher, live circular battery ring, USB/Wi-Fi latency pill, drag-and-drop AirDrop target, and 1-click tiles for Screen Mirroring, Files, Clipboard, Virtual Cam, Slide Remote, and Find My Phone.
+- **Native Finder Integration:** Drag files onto `DroidLink.app`, use **Finder → Quick Actions / Services → Send to Android with DroidLink**, or drag Android files straight out of the dashboard via file promises.
+
+---
+
+### 2. Android Material 3 Dashboard & Quick Actions
+
+![Android Material 3 Dashboard](docs/images/04-android-dashboard.png)
+
+- **Android (`DashboardScreen.kt`, `Theme.kt`, `WhatsNewSheet.kt`):** Adaptive Material 3 & Pure Obsidian AMOLED UI with live mTLS tunnel telemetry, one-tap **Send Files / Folders**, **Send Clipboard**, **Latest Screenshot**, **Slide & Media Remote**, **Permission Health**, and **What's New in v2.0.0**.
+- **Zero-Open Share Sheet & Quick Tile:** Share directly from Gallery/Files (`InstantShareActivity`) or push selected text (`ClipboardSyncActivity`) and Quick Settings Tile (`MacConnectTileService` / `DroidLinkClipboardTileService`).
+
+---
+
+### 3. Fast CameraX QR Pairing & Dual-Engine Auto-Reconnect
+
+![Fast CameraX QR & Dual-Engine Reconnect](docs/images/05-qr-dual-reconnect.png)
+
+- **Android (`FastQRScannerModule.kt`, `AutoReconnectEngine.kt`, `PeerSessionManager.kt`):** CameraX `720p` analysis paired with ML Kit Barcode Scanning reads compact `dl2://` QR URIs in milliseconds. `AutoReconnectEngine` listens on `NsdManager` (`_droidlink._tcp.`) + UDP subnet beacon (`47923`) + `ConnectivityManager` callbacks.
+- **macOS (`QRPairingModule.swift`, `AutoReconnectEngine.swift`, `DeviceTrustStore.swift`):** Generates crisp `dl2://` QR cards and automatically prioritizes `adb forward` (`127.0.0.1:47931/47932`) over Wi-Fi, failing over seamlessly with `2s → 4s → 8s` backoff and atomic pin replacement when a device is reinstalled.
+
+---
+
+### 4. High-Speed TCP File, Folder Sync & Auto Photo Backup
+
+![File & Folder Sync](docs/images/06-file-folder-sync.png)
+
+- **Android (`FileAndFolderSyncModule.kt`, `TransferCoordinator.kt`):** Streams files and recursive SAF directory trees in 128 KB chunks over mTLS TCP (`47922`/`47932`) with live `MB/s` + ETA notifications and a `MediaStore` observer for automatic Wi-Fi Photo Backup.
+- **macOS (`FileAndFolderSyncModule.swift`, `DroidLinkTransferEngine.swift`):** Verifies SHA-256 checksums, writes collision-safe filenames to `~/Downloads/DroidLink` and `~/Pictures/DroidLink Backup`, and performs delta folder manifest diffing.
+
+---
+
+### 5. Universal Clipboard History
+
+![Universal Clipboard](docs/images/07-universal-clipboard.png)
+
+- **macOS (`ClipboardHistoryModule.swift`, `ClipboardSyncManager.swift`):** Monitors `NSPasteboard` changes, maintains a 25-item searchable history, and respects `org.nspasteboard.ConcealedType` so password-manager secrets never leave your Mac.
+- **Android (`ClipboardHistoryModule.kt`, `ClipboardBridge.kt`):** Writes incoming clipboard updates silently in the background, syncs outbound on focus/resume, Quick Settings Tile, or `ACTION_PROCESS_TEXT`, and skips `EXTRA_IS_SENSITIVE` OTP/password clips.
+
+---
+
+### 6. Live Notification Mirroring, SMS Threads & Call Alerts
+
+![Notifications, SMS & Calls](docs/images/08-notifications-calls.png)
+
+- **Android (`NotificationSyncModule.kt`, `SmsAndCallModule.kt`, `MacConnectNotificationListener.kt`):** Captures active notifications and executes `RemoteInput` `PendingIntent` inline replies directly from Mac; reads/sends SMS via `SmsManager` + `ContactsContract` and monitors calls via `TelephonyCallback` + `TelecomManager`.
+- **macOS (`NotificationSyncModule.swift`, `SmsAndCallModule.swift`):** Surfaces native `UNUserNotificationCenter` banners with **Reply** & **Dismiss**, full multi-thread SMS/MMS inbox UI, and incoming call Answer/Decline controls.
+
+---
+
+### 7. Presentation Slide Remote, Media Controls & Virtual Camera/Mic Bridge
+
+![Media Remote & Virtual A/V Bridge](docs/images/09-media-av-bridge.png)
+
+- **Slide & Media Remote (`MediaAndRemoteModule.kt` / `.swift`):** Control Keynote, PowerPoint, or PDF slides (Next/Previous/Start/End + trackpad laser pointer), sync Now Playing metadata, and adjust macOS playback & volume from Android.
+- **Virtual Camera & Mic (`VirtualAvBridge.kt` / `.swift`):** Captures Android Camera2 hardware H.264 1080p video (with front/rear switch & LED torch) and 48 kHz 16-bit PCM microphone audio, streaming to macOS preview and virtual audio/video sinks (such as BlackHole).
+
+---
+
+### 8. Find My Phone & Local Web Companion
+
+![Find My Phone & Web Companion](docs/images/10-find-phone-web.png)
+
+- **Find My Phone (`FindMyPhoneModule.kt` / `.swift`):** Rings your Android phone at maximum `STREAM_ALARM` volume even in Silent/DND mode, launches `FindMyPhoneAlertActivity` over the lockscreen, and strobes the rear CameraX LED flashlight.
+- **Web Companion (`LocalWebCompanionServer.swift`, `web-companion/index.html`):** Serves a lightweight, session-token-authenticated portal on local port `47980` so iPhone, iPad, Linux, or Windows browsers can upload/download files and exchange clipboard snippets with your Mac via QR scan.
+
+---
+
+## Installation & Setup Guide
+
+### Option A: Android Companion APK (`v2.0.0`)
+
+1. Download or copy [`dist/DroidLink-v2.0.0-debug.apk`](dist/DroidLink-v2.0.0-debug.apk) to your Android 12+ phone (or build from source below).
+2. Enable **Install unknown apps** for your file manager and install `DroidLink-v2.0.0-debug.apk`.
+3. Open **DroidLink** → review **What's New in v2.0.0** → open **Settings** to grant:
+   - **Notification Access** *(for Android 13+ sideloaded apps, tap **App Info → ⋮ → Allow restricted settings** first)*
+   - **Camera** *(for fast QR pairing & Virtual Cam)*
+   - **Phone / Contacts / SMS / Photos** *(optional, for Call/SMS continuity & Auto Photo Backup)*
+
+### Option B: macOS App & `.dmg` (`Apple Silicon macOS 14+`)
+
+1. Build on Apple Silicon Mac (requires Xcode / Swift 5.10+):
+   ```bash
+   cd macos
+   swift test
+   ./build.sh
+   ```
+2. Copy the built `DroidLink.app` to `/Applications/DroidLink.app` (or package a drag-and-drop `.dmg` via `hdiutil create` from your build staging folder).
+3. Launch **DroidLink** from `/Applications`, click **Pair Phone** to show the `dl2://` QR code, and scan it with DroidLink on Android.
+
+### Option C: USB ADB High-Speed Tunnel Setup
+
+1. On Android: **Settings → About phone → tap Build number 7 times → Developer options → enable USB debugging**.
+2. Connect your phone via USB-C cable and accept the **Allow USB debugging** RSA prompt.
+3. DroidLink on macOS automatically runs `adb forward` on ports `47931` (Control WSS) and `47932` (Data TCP), prioritizing wired gigabit-class transfers with automatic Wi-Fi failover when unplugged.
+
+### Building Android from Source
 
 ```bash
-# macOS (Apple Silicon)
-cd macos && swift test && ./build.sh
-
-# Android
-cd android && ./gradlew testDebugUnitTest assembleDebug
+cd android
+./gradlew testDebugUnitTest assembleDebug
 ```
+*(On Termux ARM64, run `./android/build-termux.sh`.)*
+
+---
+
+## Keyboard Shortcuts & Ports Reference
+
+### macOS Shortcuts (Continuity Dashboard & Slide Remote)
+
+| Shortcut / Action | Context | Function |
+|---|---|---|
+| `⌘,` / Settings Tab | Dashboard Window | Open Settings, What's New & License Credits |
+| `Esc` | Pairing / What's New Sheet | Dismiss active modal sheet |
+| `→` / `Space` / `PageDown` | Presentation Remote | Advance slide in Keynote / PowerPoint / PDF |
+| `←` / `PageUp` | Presentation Remote | Previous slide |
+| `F5` / `Esc` (via Remote) | Presentation Remote | Start / End slideshow |
+
+### Network Ports & Service Discovery
+
+| Port / Service | Protocol | Plane | Purpose |
+|---|---|---|---|
+| `_droidlink._tcp` | Bonjour / NSD (mDNS) | Discovery | Zero-config LAN device discovery |
+| `47921` | Mutual-TLS 1.3 WebSocket | Control (Wi-Fi) | Envelopes: auth, notifs, SMS, calls, media, clipboard, AV signaling |
+| `47922` | Mutual-TLS 1.3 TCP | Data (Wi-Fi) | Chunked SHA-256 verified file & folder streams |
+| `47923` | UDP Broadcast | Discovery | Subnet discovery fallback when mDNS multicast is filtered |
+| `47931` | Mutual-TLS 1.3 WebSocket | Control (USB ADB) | Loopback `127.0.0.1:47931` forwarded control plane |
+| `47932` | Mutual-TLS 1.3 TCP | Data (USB ADB) | Loopback `127.0.0.1:47932` forwarded high-speed file transfers |
+| `47980` | Local HTTP + Token | Web Companion | Browser-based QR file & clipboard sharing (LAN only) |
+
+---
+
+## Troubleshooting
+
+| Symptom | Likely Cause | Fix |
+|---|---|---|
+| **Phone & Mac don't see each other on Wi-Fi** | Guest Wi-Fi / AP client isolation or VPN blocking LAN | Connect both to the same non-isolated Wi-Fi SSID, or plug in USB-C with USB Debugging enabled |
+| **Android 13+ blocks Notification Access toggle** | Android sideloaded "Restricted Settings" policy | Open Android **Settings → Apps → DroidLink → ⋮ (top right) → Allow restricted settings**, then re-enable Notification Access |
+| **Reinstalled app shows certificate mismatch** | Old pinned X.509 fingerprint cached after reinstall | Tap **Reset & Re-Pair** in Settings (or scan the new `dl2://` QR code to atomically overwrite the pin) |
+| **Android → Mac clipboard doesn't trigger in background** | Android 10+ restricts background `ClipboardManager` reads | Open DroidLink briefly, tap the **Sync Clipboard** Quick Settings Tile, or highlight text → **Send to Mac Clipboard** |
+| **USB mode not activating** | USB Debugging disabled or RSA prompt unaccepted | Re-toggle **USB debugging** in Developer Options and tap **Always allow from this computer** |
+| **Web Companion (`:47980`) unreachable from iPhone** | macOS Firewall blocking incoming local connections | Allow `DroidLink.app` in **System Settings → Network → Firewall** |
+
+---
+
+## Contributing & Community
+
+Contributions, bug reports, protocol tests, and UI enhancements are always welcome!
+Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. By contributing to this repository, you agree that your submissions are governed by the same dual-license terms in [LICENSE](LICENSE).
+
+---
+
+## License, Attribution & Commercial Royalty Terms
+
+**DroidLink v2.0.0** is created and maintained by **Vaibhav Tripathi** and released under the **[DroidLink Source-Available Dual License (v1.0)](LICENSE)**:
+
+- **Free Personal, Educational & Non-Commercial Use:**
+  You may freely view, fork, build, modify, and use DroidLink for personal, educational, academic research, and non-commercial purposes — provided you retain copyright notices and display `"Built with DroidLink by Vaibhav Tripathi"` in source files and UI credits.
+- **Commercial Use & Royalty Licensing:**
+  Any commercial distribution, paid/freemium app store release, SaaS/enterprise deployment, or OEM integration requires a separate Commercial License Agreement with **Vaibhav Tripathi**, including an agreed revenue-share/royalty and mandatory visible attribution (`"Powered by DroidLink — Created by Vaibhav Tripathi"`) in the derivative app's About/Credits screen and store listing. See [COMMERCIAL_LICENSE.md](COMMERCIAL_LICENSE.md) for details.
+- **Third-Party Notices:** Standalone third-party open-source tools and adapted components retain their respective licenses in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

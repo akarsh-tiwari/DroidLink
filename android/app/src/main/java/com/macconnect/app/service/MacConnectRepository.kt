@@ -123,6 +123,9 @@ class MacConnectRepository(context: Context) {
     private val _transferJobs = MutableStateFlow<List<TransferJob>>(emptyList())
     val transferJobs: StateFlow<List<TransferJob>> = _transferJobs.asStateFlow()
 
+    private val _showWhatsNew = MutableStateFlow(prefs.getString(KEY_LAST_SEEN_VERSION, null) != CURRENT_RELEASE_VERSION)
+    val showWhatsNew: StateFlow<Boolean> = _showWhatsNew.asStateFlow()
+
     private val _batteryStatus = MutableStateFlow<BatteryStatusPayload?>(null)
     val batteryStatus: StateFlow<BatteryStatusPayload?> = _batteryStatus.asStateFlow()
 
@@ -814,5 +817,19 @@ class MacConnectRepository(context: Context) {
             .putBoolean("battery_sync", s.batterySyncEnabled)
             .putString("theme_pref", s.themePreference.name)
             .apply()
+    }
+
+    fun openWhatsNew() {
+        _showWhatsNew.value = true
+    }
+
+    fun dismissWhatsNew() {
+        prefs.edit().putString(KEY_LAST_SEEN_VERSION, CURRENT_RELEASE_VERSION).apply()
+        _showWhatsNew.value = false
+    }
+
+    companion object {
+        private const val KEY_LAST_SEEN_VERSION = "last_seen_version"
+        private const val CURRENT_RELEASE_VERSION = "2.0.0"
     }
 }

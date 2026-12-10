@@ -1,0 +1,181 @@
+import Foundation
+import SwiftUI
+
+public enum WhatsNewVersionStore {
+    public static let currentVersion = "2.0.0"
+    private static let key = "last_seen_version"
+
+    public static func shouldShowOnLaunch(defaults: UserDefaults = .standard) -> Bool {
+        defaults.string(forKey: key) != currentVersion
+    }
+
+    public static func markSeen(defaults: UserDefaults = .standard) {
+        defaults.set(currentVersion, forKey: key)
+    }
+}
+
+private struct WhatsNewFeatureItem: Identifiable {
+    let id = UUID()
+    let symbol: String
+    let title: String
+    let subtitle: String
+}
+
+private let v2Features: [WhatsNewFeatureItem] = [
+    WhatsNewFeatureItem(
+        symbol: "qrcode.viewfinder",
+        title: "Mutual-TLS 1.3 & Fast CameraX QR Pairing",
+        subtitle: "Compact dl2:// QR code with ECDSA P-256 certificate pinning and zero cloud accounts."
+    ),
+    WhatsNewFeatureItem(
+        symbol: "arrow.triangle.2.circlepath",
+        title: "Dual-Engine Auto-Reconnect",
+        subtitle: "Automatic USB ADB (47931/47932) + Wi-Fi 5GHz (47921/47922) failover with 2s→4s→8s recovery."
+    ),
+    WhatsNewFeatureItem(
+        symbol: "bell.badge.fill",
+        title: "Notification & SMS/Call Sync",
+        subtitle: "Live Android notification mirroring, inline SMS threads & replies, and incoming call banners."
+    ),
+    WhatsNewFeatureItem(
+        symbol: "doc.on.clipboard.fill",
+        title: "Universal Clipboard History",
+        subtitle: "Encrypted bidirectional clipboard sync with multi-item searchable history across Mac and Android."
+    ),
+    WhatsNewFeatureItem(
+        symbol: "folder.fill",
+        title: "High-Speed TCP File & Folder Sync",
+        subtitle: "Chunked SHA-256 verified AirDrop-style file/folder transfers plus Wi-Fi Auto Photo Backup."
+    ),
+    WhatsNewFeatureItem(
+        symbol: "play.tv.fill",
+        title: "Slide & Media Remote",
+        subtitle: "Control Keynote/PowerPoint slides, Now Playing tracks, and Mac system volume from Android."
+    ),
+    WhatsNewFeatureItem(
+        symbol: "video.fill",
+        title: "Virtual Camera & Mic Bridge",
+        subtitle: "Stream Android hardware H.264 video and low-latency PCM mic audio directly to macOS."
+    ),
+    WhatsNewFeatureItem(
+        symbol: "iphone.radiowaves.left.and.right",
+        title: "Find My Phone",
+        subtitle: "Ring your phone at maximum volume with lockscreen alert & LED strobe even in silent mode."
+    ),
+    WhatsNewFeatureItem(
+        symbol: "globe",
+        title: "Web Companion",
+        subtitle: "Local browser hub (port 47980) for instant QR file & clipboard sharing from iPhone or any browser."
+    )
+]
+
+public struct WhatsNewModalView: View {
+    public let onDismiss: () -> Void
+    private let cobalt = Color(red: 0.15, green: 0.39, blue: 0.92)
+
+    public init(onDismiss: @escaping () -> Void) {
+        self.onDismiss = onDismiss
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                Image(systemName: "sparkles.rectangle.stack.fill")
+                    .font(.system(size: 30))
+                    .foregroundStyle(cobalt)
+                    .frame(width: 48, height: 48)
+                    .background(cobalt.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("What's New in DroidLink v2.0.0")
+                        .font(.title2.bold())
+                    Text("Zero-Cloud Continuity Ecosystem • Mutual-TLS 1.3")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding(20)
+
+            Divider()
+
+            ScrollView {
+                LazyVStack(spacing: 10) {
+                    ForEach(v2Features) { item in
+                        HStack(alignment: .top, spacing: 12) {
+                            Image(systemName: item.symbol)
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(cobalt)
+                                .frame(width: 32, height: 32)
+                                .background(cobalt.opacity(0.12), in: Circle())
+
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title)
+                                    .font(.headline)
+                                Text(item.subtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(12)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+                        )
+                    }
+                }
+                .padding(18)
+            }
+            .frame(maxHeight: 380)
+
+            Divider()
+
+            HStack {
+                Text("Built with DroidLink by Vaibhav Tripathi")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Continue to DroidLink v2.0.0") {
+                    onDismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(cobalt)
+                .keyboardShortcut(.defaultAction)
+            }
+            .padding(16)
+        }
+        .frame(width: 560)
+    }
+}
+
+public struct LicenseAndCreditsView: View {
+    private let cobalt = Color(red: 0.15, green: 0.39, blue: 0.92)
+
+    public init() {}
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.seal.fill")
+                    .foregroundStyle(cobalt)
+                Text("License & Credits")
+                    .font(.headline)
+            }
+            Text("DroidLink v2.0.0 — Created by Vaibhav Tripathi. Source-Available Dual License: Free for personal & non-commercial use with attribution; commercial use requires a royalty license.")
+                .font(.subheadline)
+                .foregroundStyle(.primary)
+            Text("Attribution: \"Built with DroidLink by Vaibhav Tripathi\" (Personal/Non-Commercial) • \"Powered by DroidLink — Created by Vaibhav Tripathi\" (Commercial).")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .stroke(Color.primary.opacity(0.08), lineWidth: 0.5)
+        )
+    }
+}

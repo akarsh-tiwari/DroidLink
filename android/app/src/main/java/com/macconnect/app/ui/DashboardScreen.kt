@@ -85,6 +85,7 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     val transferJobs by repository.transferJobs.collectAsState()
     val batteryStatus by repository.batteryStatus.collectAsState()
     val settings by repository.settings.collectAsState()
+    val showWhatsNew by repository.showWhatsNew.collectAsState()
 
     var currentTab by remember { mutableStateOf(NavSection.CONTINUITY) }
     var showQrScanner by remember { mutableStateOf(false) }
@@ -293,7 +294,8 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     settings = settings,
                     onUpdateSettings = { repository.updateSettings(it) },
                     onRequestRuntimePermissions = { perms -> multiPermLauncher.launch(perms) },
-                    onRequestResetTrust = { showResetConfirmDialog = true }
+                    onRequestResetTrust = { showResetConfirmDialog = true },
+                    onOpenWhatsNew = { repository.openWhatsNew() }
                 )
 
                 NavSection.SECURITY -> SecurityAndDevicesTab(
@@ -314,6 +316,10 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                 )
             }
         }
+    }
+
+    if (showWhatsNew) {
+        WhatsNewSheet(onDismiss = { repository.dismissWhatsNew() })
     }
 
     if (showQrScanner) {
@@ -1537,7 +1543,8 @@ private fun SettingsAndPermissionsTab(
     settings: AppSettings,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onRequestRuntimePermissions: (Array<String>) -> Unit,
-    onRequestResetTrust: () -> Unit
+    onRequestResetTrust: () -> Unit,
+    onOpenWhatsNew: () -> Unit
 ) {
     val notifListenerEnabled = remember(refreshKey) {
         NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
@@ -1732,6 +1739,37 @@ private fun SettingsAndPermissionsTab(
                     )
                 }
             )
+        }
+
+        item {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("What's New in v2.0.0", style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            "Explore Mutual-TLS 1.3 QR pairing, Dual-Engine Reconnect, Virtual A/V Bridge, and Web Companion.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    FilledTonalButton(onClick = onOpenWhatsNew) {
+                        Text("What's New")
+                    }
+                }
+            }
+        }
+
+        item {
+            LicenseAndCreditsCard()
         }
 
         item {

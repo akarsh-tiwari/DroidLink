@@ -39,6 +39,7 @@ public struct DashboardWindowView: View {
 
     @State private var selectedSection: DashboardSection = .overview
     @State private var showPairingSheet: Bool = false
+    @State private var showWhatsNewSheet: Bool = false
     @State private var isRadarDropTargeted: Bool = false
 
     private let emerald = Color(red: 0.06, green: 0.73, blue: 0.51)
@@ -114,6 +115,17 @@ public struct DashboardWindowView: View {
                 }
             }
             .frame(width: 420)
+        }
+        .sheet(isPresented: $showWhatsNewSheet) {
+            WhatsNewModalView {
+                WhatsNewVersionStore.markSeen()
+                showWhatsNewSheet = false
+            }
+        }
+        .onAppear {
+            if WhatsNewVersionStore.shouldShowOnLaunch() {
+                showWhatsNewSheet = true
+            }
         }
         .frame(minWidth: 920, minHeight: 620)
     }
@@ -356,6 +368,19 @@ public struct DashboardWindowView: View {
                     Text("Photo Backup Folder: ~/Pictures/DroidLink Backup")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+
+                    HStack {
+                        Button("What's New in v2.0.0") {
+                            showWhatsNewSheet = true
+                        }
+                        .buttonStyle(.bordered)
+                        Spacer()
+                    }
+                    .padding(.top, 4)
+
+                    LicenseAndCreditsView()
+                        .padding(.top, 6)
+
                     Text("DroidLink v2.0.0 • Protocol v\(DroidLinkPorts.protocolVersion) • Mutual TLS 1.3")
                         .font(.caption)
                         .foregroundStyle(.tertiary)

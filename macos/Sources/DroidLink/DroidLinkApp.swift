@@ -27,7 +27,7 @@ final class MenuPopoverController: ObservableObject {
     @Published var dropTargeted = false
 }
 
-/// Native macOS Menu Bar + Continuity Ecosystem Application (`DroidLink` v1.2.1).
+/// Native macOS Menu Bar + Continuity Ecosystem Application (`DroidLink` v2.0.0).
 @main
 struct DroidLinkApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
@@ -102,6 +102,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct MenuPopoverView: View {
     @ObservedObject var popover: MenuPopoverController
     @EnvironmentObject private var state: AppState
+    @State private var showWhatsNewSheet = false
+    @State private var showCreditsSheet = false
 
     private let cobaltAccent = Color(red: 0.15, green: 0.39, blue: 0.92)
     private let emeraldAccent = Color(red: 0.06, green: 0.72, blue: 0.50)
@@ -206,6 +208,30 @@ struct MenuPopoverView: View {
         .padding(14)
         .frame(width: 344)
         .background(ContinuityVibrancyBackground(material: .popover, blendingMode: .behindWindow))
+        .onAppear {
+            if WhatsNewVersionStore.shouldShowOnLaunch() {
+                showWhatsNewSheet = true
+            }
+        }
+        .sheet(isPresented: $showWhatsNewSheet) {
+            WhatsNewModalView {
+                WhatsNewVersionStore.markSeen()
+                showWhatsNewSheet = false
+            }
+        }
+        .sheet(isPresented: $showCreditsSheet) {
+            VStack(spacing: 14) {
+                LicenseAndCreditsView()
+                HStack {
+                    Spacer()
+                    Button("Done") { showCreditsSheet = false }
+                        .buttonStyle(.borderedProminent)
+                        .tint(cobaltAccent)
+                }
+            }
+            .padding(20)
+            .frame(width: 460)
+        }
     }
 
     // MARK: Top Device Status Pill (Phone Name, Live Battery Ring, Transport Badge, RTT, Connection Toggle)
@@ -466,6 +492,20 @@ struct MenuPopoverView: View {
             Text("·").foregroundStyle(.quaternary)
 
             Button("Pair QR") { state.showPairing() }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            Text("·").foregroundStyle(.quaternary)
+
+            Button("What's New") { showWhatsNewSheet = true }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            Text("·").foregroundStyle(.quaternary)
+
+            Button("Credits") { showCreditsSheet = true }
                 .buttonStyle(.plain)
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(.secondary)
