@@ -65,6 +65,13 @@ class MacConnectService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_QUIT -> {
+                repo.stopEngine()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                android.os.Process.killProcess(android.os.Process.myPid())
+                return START_NOT_STICKY
+            }
         }
         return START_STICKY
     }
@@ -125,6 +132,13 @@ class MacConnectService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val quitPi = PendingIntent.getService(
+            this,
+            103,
+            Intent(this, MacConnectService::class.java).apply { action = ACTION_QUIT },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_tile_link)
             .setContentTitle("DroidLink")
@@ -134,6 +148,7 @@ class MacConnectService : Service() {
             .setContentIntent(openPi)
             .addAction(0, "Push Clipboard", clipPi)
             .addAction(0, "Sleep", stopPi)
+            .addAction(0, "Quit", quitPi)
             .build()
     }
 
@@ -144,6 +159,7 @@ class MacConnectService : Service() {
         const val ACTION_DISCONNECT = "com.macconnect.app.ACTION_DISCONNECT"
         const val ACTION_CANCEL_TRANSFER = "com.macconnect.app.ACTION_CANCEL_TRANSFER"
         const val ACTION_STOP = "com.macconnect.app.ACTION_STOP"
+        const val ACTION_QUIT = "com.macconnect.app.ACTION_QUIT"
         const val EXTRA_SESSION_ID = "session_id"
 
         fun wakeForEvent(context: Context) {
