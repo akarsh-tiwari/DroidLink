@@ -105,7 +105,7 @@ struct HelloPayload: Codable, Equatable {
     var capabilities: [String]
 }
 
-struct PairRequestPayload: Codable, Equatable {
+struct V1PairRequestPayload: Codable, Equatable {
     var deviceName: String
     var model: String
     var platform: String
@@ -114,7 +114,7 @@ struct PairRequestPayload: Codable, Equatable {
     var transferPort: Int
 }
 
-struct PairResponsePayload: Codable, Equatable {
+struct V1PairResponsePayload: Codable, Equatable {
     var accepted: Bool
     var deviceName: String
     var model: String
@@ -131,7 +131,7 @@ struct PingPongPayload: Codable, Equatable {
     var sentAtMs: Int64
 }
 
-struct BatteryStatusPayload: Codable, Equatable {
+struct V1BatteryStatusPayload: Codable, Equatable {
     var percent: Int
     var isCharging: Bool
     var isFull: Bool
@@ -147,7 +147,7 @@ struct ClipboardUpdatePayload: Codable, Equatable {
     var imageBase64: String?
 }
 
-struct NotificationPostPayload: Codable, Equatable, Identifiable {
+struct V1NotificationPostPayload: Codable, Equatable, Identifiable {
     var notifKey: String
     var packageName: String
     var appName: String
@@ -161,11 +161,11 @@ struct NotificationPostPayload: Codable, Equatable, Identifiable {
     var id: String { notifKey }
 }
 
-struct NotificationDismissPayload: Codable, Equatable {
+struct V1NotificationDismissPayload: Codable, Equatable {
     var notifKey: String
 }
 
-struct NotificationReplyPayload: Codable, Equatable {
+struct V1NotificationReplyPayload: Codable, Equatable {
     var notifKey: String
     var replyText: String
 }

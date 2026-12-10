@@ -52,7 +52,7 @@ final class AppState: ObservableObject {
     @Published var continuityStatusError: String?
     @Published var handoffFeedbackMessage: String?
 
-    @Published var mirroredNotifications: [NotificationPostPayload] = []
+    @Published var mirroredNotifications: [V1NotificationPostPayload] = []
     @Published var activeCall: CallEventPayload?
     @Published var recentCalls: [CallEventPayload] = []
     @Published var recentSms: [SmsEventPayload] = []

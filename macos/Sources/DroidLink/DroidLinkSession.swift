@@ -41,9 +41,9 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         var onPairingPrompt: (PendingPairingRequest) -> Void = { _ in }
         var onPairingFailed: (String) -> Void = { _ in }
         var onLatencyMs: (Int) -> Void = { _ in }
-        var onBattery: (BatteryStatusPayload) -> Void = { _ in }
+        var onBattery: (V1BatteryStatusPayload) -> Void = { _ in }
         var onClipboard: (ClipboardUpdatePayload) -> Void = { _ in }
-        var onNotificationPost: (NotificationPostPayload) -> Void = { _ in }
+        var onNotificationPost: (V1NotificationPostPayload) -> Void = { _ in }
         var onNotificationDismiss: (String) -> Void = { _ in }
         var onCallEvent: (CallEventPayload) -> Void = { _ in }
         var onSmsEvent: (SmsEventPayload) -> Void = { _ in }
@@ -681,7 +681,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             promoteToActive(conn, device: updated)
 
         case .pairRequest:
-            guard let env = try? JSONDecoder().decode(DroidLinkEnvelope<PairRequestPayload>.self, from: data),
+            guard let env = try? JSONDecoder().decode(DroidLinkEnvelope<V1PairRequestPayload>.self, from: data),
                   env.payload.certFingerprint.uppercased() == actualPeerFp else {
                 conn.close()
                 return
@@ -689,7 +689,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             handlePairRequest(env, actualPeerFp: actualPeerFp, on: conn)
 
         case .pairResponse:
-            guard let env = try? JSONDecoder().decode(DroidLinkEnvelope<PairResponsePayload>.self, from: data),
+            guard let env = try? JSONDecoder().decode(DroidLinkEnvelope<V1PairResponsePayload>.self, from: data),
                   env.payload.certFingerprint.uppercased() == actualPeerFp else {
                 conn.close()
                 return
@@ -723,7 +723,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         }
     }
 
-    private func handlePairRequest(_ env: DroidLinkEnvelope<PairRequestPayload>, actualPeerFp: String, on conn: PeerConnection) {
+    private func handlePairRequest(_ env: DroidLinkEnvelope<V1PairRequestPayload>, actualPeerFp: String, on conn: PeerConnection) {
         let expectedQRProof = DroidLinkProtocol.qrPairingProof(
             token: activeQRToken,
             clientFingerprint: actualPeerFp,
@@ -737,7 +737,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
 
         let completeDecision: (Bool) -> Void = { [weak self, weak conn] accepted in
             guard let self, let conn, conn.isOpen else { return }
-            let resp = PairResponsePayload(
+            let resp = V1PairResponsePayload(
                 accepted: accepted,
                 deviceName: QuickShareReceiver.macName(),
                 model: MacNetwork.computerModel(),
@@ -811,7 +811,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             }
             conn.close()
         case .batteryStatus:
-            if let env = try? decoder.decode(DroidLinkEnvelope<BatteryStatusPayload>.self, from: raw) {
+            if let env = try? decoder.decode(DroidLinkEnvelope<V1BatteryStatusPayload>.self, from: raw) {
                 DispatchQueue.main.async { self.callbacks.onBattery(env.payload) }
             }
         case .clipboardUpdate:
@@ -819,11 +819,11 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                 DispatchQueue.main.async { self.callbacks.onClipboard(env.payload) }
             }
         case .notificationPost:
-            if let env = try? decoder.decode(DroidLinkEnvelope<NotificationPostPayload>.self, from: raw) {
+            if let env = try? decoder.decode(DroidLinkEnvelope<V1NotificationPostPayload>.self, from: raw) {
                 DispatchQueue.main.async { self.callbacks.onNotificationPost(env.payload) }
             }
         case .notificationDismiss:
-            if let env = try? decoder.decode(DroidLinkEnvelope<NotificationDismissPayload>.self, from: raw) {
+            if let env = try? decoder.decode(DroidLinkEnvelope<V1NotificationDismissPayload>.self, from: raw) {
                 DispatchQueue.main.async { self.callbacks.onNotificationDismiss(env.payload.notifKey) }
             }
         case .callEvent:
@@ -915,7 +915,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
     }
 
     private func sendPairRequest(on conn: PeerConnection) {
-        let payload = PairRequestPayload(
+        let payload = V1PairRequestPayload(
             deviceName: QuickShareReceiver.macName(),
             model: MacNetwork.computerModel(),
             platform: "macos",

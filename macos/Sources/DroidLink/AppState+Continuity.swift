@@ -649,14 +649,14 @@ extension AppState {
     func replyToNotification(notifKey: String, text: String) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, continuityConnected else { return }
-        sessionManager.send(type: .notificationReply, payload: NotificationReplyPayload(notifKey: notifKey, replyText: clean))
+        sessionManager.send(type: .notificationReply, payload: V1NotificationReplyPayload(notifKey: notifKey, replyText: clean))
     }
 
     func dismissNotification(notifKey: String) {
         mirroredNotifications.removeAll { $0.notifKey == notifKey }
         notificationManager.removeAndroidNotification(notifKey: notifKey)
         guard continuityConnected else { return }
-        sessionManager.send(type: .notificationDismiss, payload: NotificationDismissPayload(notifKey: notifKey))
+        sessionManager.send(type: .notificationDismiss, payload: V1NotificationDismissPayload(notifKey: notifKey))
     }
 
     func performCallAction(callId: String, action: CallActionPayload.Action) {

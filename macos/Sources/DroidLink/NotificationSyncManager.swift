@@ -109,7 +109,7 @@ final class NotificationSyncManager: NSObject, UNUserNotificationCenterDelegate,
 
     // MARK: Posting Notifications on Mac
 
-    func postAndroidNotification(_ item: NotificationPostPayload) {
+    func postAndroidNotification(_ item: V1NotificationPostPayload) {
         guard let center = notificationCenterIfBundled else { return }
         let content = UNMutableNotificationContent()
         content.title = item.title.isEmpty ? item.appName : "\(item.appName) — \(item.title)"
