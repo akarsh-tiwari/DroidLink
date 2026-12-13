@@ -11,34 +11,47 @@ public struct MirroredNotificationRecord: Identifiable, Equatable, Sendable {
 }
 
 /// Mirrors Android notifications to macOS Notification Center with app name, app icon attachment,
-/// inline reply (`UNTextInputNotificationAction` -> Android `RemoteInput`), and two-way dismissal.
+/// rich Notification.Action buttons (inline reply, Mark as Read, Archive, Delete, custom actions),
+/// two-way dismissal, and bidirectional per-app notification filtering.
 @MainActor
 public final class NotificationSyncModule: NSObject, ObservableObject, DroidLinkFeatureModule, UNUserNotificationCenterDelegate {
     @Published public private(set) var activeNotifications: [MirroredNotificationRecord] = []
+    @Published public private(set) var installedAppsByDevice: [String: [InstalledAppInfo]] = [:]
+    @Published public private(set) var filterRulesByPackage: [String: NotificationFilterRule] = [:]
 
     public let handledTypes: Set<MessageType> = [
         .notificationPost,
         .notificationUpdate,
-        .notificationDismiss
+        .notificationDismiss,
+        .installedAppsResponse,
+        .notificationFilterSync
     ]
 
     private weak var router: DroidLinkTransportRouter?
     private let iconCacheDir: URL
+    private let filterStoreURL: URL
     private let hasValidBundle: Bool
+    private var registeredCategories: [String: UNNotificationCategory] = [:]
 
     private static let categoryReplyable = "DROIDLINK_NOTIF_REPLYABLE"
     private static let categoryStandard = "DROIDLINK_NOTIF_STANDARD"
     private static let actionReply = "DROIDLINK_ACTION_REPLY"
     private static let actionDismiss = "DROIDLINK_ACTION_DISMISS"
+    private static let dynamicActionPrefix = "DROIDLINK_RICH_ACTION::"
 
-    public init(router: DroidLinkTransportRouter? = nil) {
+    public init(router: DroidLinkTransportRouter? = nil, directory: URL? = nil) {
         self.router = router
+        let baseDir = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+            .first!.appendingPathComponent("DroidLink", isDirectory: true)
+        try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
         self.iconCacheDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("DroidLinkNotificationIcons", isDirectory: true)
-        self.hasValidBundle = Bundle.main.bundleIdentifier != nil
+        self.filterStoreURL = baseDir.appendingPathComponent("notification-filters-v2.json")
+        self.hasValidBundle = Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app"
         super.init()
 
         try? FileManager.default.createDirectory(at: iconCacheDir, withIntermediateDirectories: true)
+        loadFilterRules()
         configureUserNotificationCenter()
     }
 
@@ -56,18 +69,113 @@ public final class NotificationSyncModule: NSObject, ObservableObject, DroidLink
         }
     }
 
+    public func requestInstalledApps(fromDeviceId deviceId: String? = nil, includeIcons: Bool = true) {
+        Task {
+            try? await router?.send(
+                type: .installedAppsRequest,
+                payload: InstalledAppsRequestPayload(includeIcons: includeIcons),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func isPackageAllowed(_ packageName: String) -> Bool {
+        filterRulesByPackage[packageName]?.allowed ?? true
+    }
+
+    public func setAppAllowed(
+        deviceId: String? = nil,
+        packageName: String,
+        allowed: Bool,
+        updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) {
+        let rule = NotificationFilterRule(packageName: packageName, allowed: allowed, updatedAtMs: updatedAtMs)
+        filterRulesByPackage[packageName] = rule
+        applyFilterRuleToInstalledApps(rule)
+        if !allowed {
+            activeNotifications.removeAll { $0.payload.packageName == packageName }
+        }
+        persistFilterRules()
+
+        Task {
+            try? await router?.send(
+                type: .notificationFilterSync,
+                payload: NotificationFilterSyncPayload(rules: [rule], replaceAll: false),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func pushAllFilterRules(toDeviceId deviceId: String? = nil) {
+        let allRules = Array(filterRulesByPackage.values)
+        guard !allRules.isEmpty else { return }
+        Task {
+            try? await router?.send(
+                type: .notificationFilterSync,
+                payload: NotificationFilterSyncPayload(rules: allRules, replaceAll: false),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
     // MARK: - DroidLinkFeatureModule
 
     public func handle(envelope: RawWireEnvelope) async {
         switch envelope.type {
         case .notificationPost, .notificationUpdate:
             guard let post = try? envelope.decodePayload(NotificationPostPayload.self) else { return }
+            guard isPackageAllowed(post.packageName) else { return }
             let isUpdate = (envelope.type == .notificationUpdate)
             upsertMirroredNotification(deviceId: envelope.deviceId, payload: post, silentUpdate: isUpdate)
 
         case .notificationDismiss:
             guard let dismiss = try? envelope.decodePayload(NotificationDismissPayload.self) else { return }
             removeLocalNotification(deviceId: envelope.deviceId, key: dismiss.key)
+
+        case .installedAppsResponse:
+            guard let resp = try? envelope.decodePayload(InstalledAppsResponsePayload.self) else { return }
+            var mergedApps: [InstalledAppInfo] = []
+            for var app in resp.apps {
+                if let localRule = filterRulesByPackage[app.packageName] {
+                    if localRule.updatedAtMs >= app.updatedAtMs {
+                        app.allowed = localRule.allowed
+                    } else {
+                        filterRulesByPackage[app.packageName] = NotificationFilterRule(
+                            packageName: app.packageName,
+                            allowed: app.allowed,
+                            updatedAtMs: app.updatedAtMs
+                        )
+                    }
+                } else {
+                    filterRulesByPackage[app.packageName] = NotificationFilterRule(
+                        packageName: app.packageName,
+                        allowed: app.allowed,
+                        updatedAtMs: app.updatedAtMs
+                    )
+                }
+                mergedApps.append(app)
+            }
+            installedAppsByDevice[envelope.deviceId] = mergedApps.sorted {
+                $0.appName.localizedCaseInsensitiveCompare($1.appName) == .orderedAscending
+            }
+            persistFilterRules()
+
+        case .notificationFilterSync:
+            guard let sync = try? envelope.decodePayload(NotificationFilterSyncPayload.self) else { return }
+            if sync.replaceAll {
+                filterRulesByPackage.removeAll()
+            }
+            for rule in sync.rules {
+                let existing = filterRulesByPackage[rule.packageName]
+                if existing == nil || rule.updatedAtMs >= (existing?.updatedAtMs ?? 0) {
+                    filterRulesByPackage[rule.packageName] = rule
+                    applyFilterRuleToInstalledApps(rule)
+                    if !rule.allowed {
+                        activeNotifications.removeAll { $0.payload.packageName == rule.packageName }
+                    }
+                }
+            }
+            persistFilterRules()
 
         default:
             break
@@ -119,6 +227,63 @@ public final class NotificationSyncModule: NSObject, ObservableObject, DroidLink
         }
     }
 
+    /// Builds a deterministic macOS UNNotificationCategory descriptor for a notification's actions.
+    public static func buildCategoryIdentifier(for actions: [NotificationActionItem], canReply: Bool) -> String {
+        guard !actions.isEmpty else {
+            return canReply ? categoryReplyable : categoryStandard
+        }
+        let signature = actions.prefix(4).map { "\($0.id):\($0.isReply ? "r" : ($0.semanticAction ?? "c"))" }.joined(separator: "|")
+        return "DROIDLINK_DYN_\(abs(signature.hashValue))"
+    }
+
+    public static func buildUNActions(for actions: [NotificationActionItem], canReply: Bool) -> [UNNotificationAction] {
+        var result: [UNNotificationAction] = []
+        var hasReplyAction = false
+        for item in actions.prefix(4) {
+            if item.isReply {
+                hasReplyAction = true
+                result.append(
+                    UNTextInputNotificationAction(
+                        identifier: "\(dynamicActionPrefix)\(item.id)",
+                        title: item.title.isEmpty ? "Reply" : item.title,
+                        options: [],
+                        textInputButtonTitle: "Send",
+                        textInputPlaceholder: "Type reply…"
+                    )
+                )
+            } else {
+                let options: UNNotificationActionOptions = (item.semanticAction == "delete") ? [.destructive] : []
+                result.append(
+                    UNNotificationAction(
+                        identifier: "\(dynamicActionPrefix)\(item.id)",
+                        title: item.title,
+                        options: options
+                    )
+                )
+            }
+        }
+        if canReply && !hasReplyAction {
+            result.insert(
+                UNTextInputNotificationAction(
+                    identifier: Self.actionReply,
+                    title: "Reply",
+                    options: [],
+                    textInputButtonTitle: "Send",
+                    textInputPlaceholder: "Type reply…"
+                ),
+                at: 0
+            )
+        }
+        result.append(
+            UNNotificationAction(
+                identifier: Self.actionDismiss,
+                title: "Dismiss on Phone",
+                options: [.destructive]
+            )
+        )
+        return result
+    }
+
     // MARK: - Local Notification Center Presentation
 
     private func configureUserNotificationCenter() {
@@ -152,8 +317,36 @@ public final class NotificationSyncModule: NSObject, ObservableObject, DroidLink
             options: [.customDismissAction]
         )
 
-        center.setNotificationCategories([replyableCategory, standardCategory])
+        registeredCategories[Self.categoryReplyable] = replyableCategory
+        registeredCategories[Self.categoryStandard] = standardCategory
+        center.setNotificationCategories(Set(registeredCategories.values))
         center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+
+    private func ensureCategoryRegistered(for payload: NotificationPostPayload) -> String {
+        let catId = Self.buildCategoryIdentifier(for: payload.actions, canReply: payload.canReply)
+        guard hasValidBundle else { return catId }
+        if registeredCategories[catId] == nil {
+            let unActions = Self.buildUNActions(for: payload.actions, canReply: payload.canReply)
+            let category = UNNotificationCategory(
+                identifier: catId,
+                actions: unActions,
+                intentIdentifiers: [],
+                options: [.customDismissAction]
+            )
+            registeredCategories[catId] = category
+            // Cap dynamic categories so UNUserNotificationCenter stays lightweight.
+            if registeredCategories.count > 48 {
+                let removable = registeredCategories.keys.filter {
+                    $0 != Self.categoryReplyable && $0 != Self.categoryStandard && $0 != catId
+                }
+                if let oldest = removable.first {
+                    registeredCategories.removeValue(forKey: oldest)
+                }
+            }
+            UNUserNotificationCenter.current().setNotificationCategories(Set(registeredCategories.values))
+        }
+        return catId
     }
 
     private func upsertMirroredNotification(
@@ -174,13 +367,14 @@ public final class NotificationSyncModule: NSObject, ObservableObject, DroidLink
 
         guard hasValidBundle else { return }
 
+        let categoryId = ensureCategoryRegistered(for: payload)
         let content = UNMutableNotificationContent()
         content.title = payload.title.isEmpty ? payload.appName : "\(payload.appName) • \(payload.title)"
         content.subtitle = payload.subText ?? ""
         content.body = payload.bigText ?? payload.text
         content.sound = silentUpdate ? nil : .default
         content.threadIdentifier = "\(deviceId)::\(payload.packageName)"
-        content.categoryIdentifier = payload.canReply ? Self.categoryReplyable : Self.categoryStandard
+        content.categoryIdentifier = categoryId
         content.userInfo = [
             "deviceId": deviceId,
             "notificationKey": payload.key,
@@ -207,6 +401,30 @@ public final class NotificationSyncModule: NSObject, ObservableObject, DroidLink
         guard hasValidBundle else { return }
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [compositeId])
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [compositeId])
+    }
+
+    private func applyFilterRuleToInstalledApps(_ rule: NotificationFilterRule) {
+        for (devId, var apps) in installedAppsByDevice {
+            if let idx = apps.firstIndex(where: { $0.packageName == rule.packageName }) {
+                apps[idx].allowed = rule.allowed
+                installedAppsByDevice[devId] = apps
+            }
+        }
+    }
+
+    private func loadFilterRules() {
+        guard let data = try? Data(contentsOf: filterStoreURL),
+              let rules = try? ProtocolCodec.decoder.decode([NotificationFilterRule].self, from: data) else {
+            return
+        }
+        filterRulesByPackage = Dictionary(uniqueKeysWithValues: rules.map { ($0.packageName, $0) })
+    }
+
+    private func persistFilterRules() {
+        let list = Array(filterRulesByPackage.values)
+        if let data = try? ProtocolCodec.encoder.encode(list) {
+            try? data.write(to: filterStoreURL, options: [.atomic])
+        }
     }
 
     private func createIconAttachment(base64Png: String, identifier: String) -> UNNotificationAttachment? {
@@ -243,7 +461,27 @@ public final class NotificationSyncModule: NSObject, ObservableObject, DroidLink
         let replyActionId = (info["replyActionId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
 
         await MainActor.run {
-            switch response.actionIdentifier {
+            let actionId = response.actionIdentifier
+            if actionId.hasPrefix(Self.dynamicActionPrefix) {
+                let rawId = String(actionId.dropFirst(Self.dynamicActionPrefix.count))
+                if let textResp = response as? UNTextInputNotificationResponse {
+                    self.sendInlineReply(
+                        deviceId: deviceId,
+                        notificationKey: key,
+                        actionId: rawId,
+                        replyText: textResp.userText
+                    )
+                } else {
+                    self.triggerNotificationAction(
+                        deviceId: deviceId,
+                        notificationKey: key,
+                        actionId: rawId
+                    )
+                }
+                return
+            }
+
+            switch actionId {
             case Self.actionReply:
                 if let textResp = response as? UNTextInputNotificationResponse {
                     self.sendInlineReply(
@@ -337,6 +575,28 @@ public struct NotificationFeedView: View {
 
                 Spacer()
 
+                Menu {
+                    Button("Mute \(item.payload.appName)") {
+                        module.setAppAllowed(
+                            deviceId: item.deviceId,
+                            packageName: item.payload.packageName,
+                            allowed: false
+                        )
+                    }
+                    Button("Dismiss on Phone", role: .destructive) {
+                        module.dismissNotification(
+                            deviceId: item.deviceId,
+                            notificationKey: item.payload.key,
+                            packageName: item.payload.packageName
+                        )
+                    }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                        .foregroundStyle(.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+
                 Button {
                     module.dismissNotification(
                         deviceId: item.deviceId,
@@ -348,6 +608,26 @@ public struct NotificationFeedView: View {
                         .foregroundStyle(.secondary)
                 }
                 .buttonStyle(.plain)
+            }
+
+            let nonReplyActions = item.payload.actions.filter { !$0.isReply }
+            if !nonReplyActions.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(nonReplyActions.prefix(4)) { action in
+                        Button {
+                            module.triggerNotificationAction(
+                                deviceId: item.deviceId,
+                                notificationKey: item.payload.key,
+                                actionId: action.id
+                            )
+                        } label: {
+                            Label(action.title, systemImage: symbol(for: action.semanticAction))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .tint(action.semanticAction == "delete" ? .red : .accentColor)
+                    }
+                }
             }
 
             if item.payload.canReply {
@@ -374,6 +654,15 @@ public struct NotificationFeedView: View {
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .controlBackgroundColor)))
+    }
+
+    private func symbol(for semantic: String?) -> String {
+        switch semantic {
+        case "mark_read": return "checkmark.circle"
+        case "archive": return "archivebox"
+        case "delete": return "trash"
+        default: return "bolt.fill"
+        }
     }
 
     private func submitReply(for item: MirroredNotificationRecord) {

@@ -3,16 +3,19 @@ package com.macconnect.app.service
 import android.content.Context
 import android.os.Build
 import com.droidlink.app.audio.ReverseAudioPlayer
+import com.droidlink.app.backup.ScheduledBackupModule
 import com.droidlink.app.communication.NotificationSyncModule
 import com.droidlink.app.communication.SmsAndCallModule
 import com.droidlink.app.connection.AndroidConnectionState
 import com.droidlink.app.connection.AutoReconnectEngine
+import com.droidlink.app.control.FindMyMacModule
 import com.droidlink.app.control.FindMyPhoneModule
 import com.droidlink.app.control.MediaAndRemoteModule
 import com.droidlink.app.input.WirelessTrackpadClient
 import com.droidlink.app.pairing.DeviceTrustStore
 import com.droidlink.app.pairing.NearbyMacDiscoveryManager
 import com.droidlink.app.pairing.PairedMacRecord
+import com.droidlink.app.productivity.QuickNotesModule
 import com.droidlink.app.protocol.CompactQRPayload
 import com.droidlink.app.protocol.DroidLinkFeatureModule
 import com.droidlink.app.protocol.HostProfileSyncPayload
@@ -28,6 +31,7 @@ import com.droidlink.app.system.VirtualAvBridge
 import com.droidlink.app.transfer.ClipboardHistoryModule
 import com.droidlink.app.transfer.FileAndFolderSyncModule
 import com.droidlink.app.transfer.ParallelChunkedTransferEngine
+import com.droidlink.app.transfer.ScreenshotAutoPushModule
 import com.droidlink.app.transfer.db.TransferDatabase
 import com.droidlink.app.transfer.db.TransferHistoryRepository
 import com.macconnect.app.network.PeerSessionManager
@@ -180,11 +184,52 @@ class DroidLinkV2Bridge(
         }
     )
 
+    val findMyMac = FindMyMacModule(router = router)
+    val screenshotAutoPush = ScreenshotAutoPushModule(
+        context = appContext,
+        router = router,
+        onPushFullScreenshotFile = { file, mimeType ->
+            val peer = sessionManager.activeMac
+            val sender = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android Phone" }
+            parallelChunkedTransfer.startOutboundFile(
+                file = file,
+                mimeType = mimeType,
+                peerDeviceId = peer?.deviceId.orEmpty(),
+                peerName = peer?.displayLabel ?: "Mac",
+                senderName = sender
+            )
+        }
+    )
+    val quickNotes = QuickNotesModule(context = appContext, router = router)
+    val scheduledBackup = ScheduledBackupModule(
+        context = appContext,
+        router = router,
+        uploadViaChunkedEngine = { file, mimeType, relativePath ->
+            val host = resolveMacHost()
+            if (host.isNullOrBlank()) {
+                false
+            } else {
+                val peer = sessionManager.activeMac
+                val sender = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android Phone" }
+                parallelChunkedTransfer.startOutboundFile(
+                    file = file,
+                    mimeType = mimeType,
+                    peerDeviceId = peer?.deviceId.orEmpty(),
+                    peerName = peer?.displayLabel ?: "Mac",
+                    senderName = sender,
+                    relativePath = relativePath
+                )
+                true
+            }
+        }
+    )
+
     private val modules: List<DroidLinkFeatureModule> = listOf(
         notificationSync,
         smsAndCall,
         mediaAndRemote,
         findMyPhone,
+        findMyMac,
         clipboardHistory,
         fileAndFolderSync,
         systemSync,
@@ -193,7 +238,10 @@ class DroidLinkV2Bridge(
         parallelChunkedTransfer,
         trackpadClient,
         reverseAudioPlayer,
-        proximityAutoLock
+        proximityAutoLock,
+        screenshotAutoPush,
+        quickNotes,
+        scheduledBackup
     )
 
     @Volatile
@@ -203,6 +251,18 @@ class DroidLinkV2Bridge(
         modules.forEach { reconnectEngine.registerModule(it) }
         bleProximity.onVerifiedPeerRssi = { _, rssiDbm, _ ->
             proximityAutoLock.onLocalBleRssiSample(rssiDbm)
+        }
+        clipboardHistory.onServeLocalFileHandle = { file, handle, transferId ->
+            val peer = sessionManager.activeMac
+            val sender = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android Phone" }
+            parallelChunkedTransfer.startOutboundFile(
+                file = file,
+                mimeType = handle.mimeType,
+                peerDeviceId = peer?.deviceId.orEmpty(),
+                peerName = peer?.displayLabel ?: "Mac",
+                senderName = sender,
+                existingTransferId = transferId
+            )
         }
         syncTrustedFromIdentityStore()
     }
@@ -217,6 +277,7 @@ class DroidLinkV2Bridge(
         clipboardHistory.startMonitoring()
         fileAndFolderSync.startAutoPhotoBackupObserver()
         systemSync.startMonitoring()
+        screenshotAutoPush.startMonitoring()
         parallelChunkedTransfer.startServer()
         bleProximity.start()
     }
@@ -229,6 +290,7 @@ class DroidLinkV2Bridge(
         clipboardHistory.stopMonitoring()
         fileAndFolderSync.stopAutoPhotoBackupObserver()
         systemSync.stopMonitoring()
+        screenshotAutoPush.stopMonitoring()
         virtualAvBridge.stopStreaming(notifyMac = false)
         trackpadClient.stopSession(notifyMac = false)
         reverseAudioPlayer.stopStreaming(notifyMac = false)

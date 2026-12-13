@@ -41,6 +41,16 @@ object WireProtocol {
         const val REVERSE_AUDIO_V2 = "reverse_audio_v2"
         const val NATIVE_VIRTUAL_MIC_V2 = "native_virtual_mic_v2"
         const val BLE_PROXIMITY_AUTOLOCK_V2 = "ble_proximity_autolock_v2"
+        const val APP_NOTIFICATION_FILTER_V2 = "app_notification_filter_v2"
+        const val RICH_NOTIFICATION_ACTIONS_V2 = "rich_notification_actions_v2"
+        const val CALL_HISTORY_DIALER_V2 = "call_history_dialer_v2"
+        const val DND_BIDIRECTIONAL_V2 = "dnd_bidirectional_v2"
+        const val STORAGE_DASHBOARD_V2 = "storage_dashboard_v2"
+        const val CLIPBOARD_PINNED_FILE_V2 = "clipboard_pinned_file_v2"
+        const val FIND_MY_MAC_V2 = "find_my_mac_v2"
+        const val SCREENSHOT_AUTOPUSH_V2 = "screenshot_autopush_v2"
+        const val QUICK_NOTES_V2 = "quick_notes_v2"
+        const val SCHEDULED_BACKUP_V2 = "scheduled_backup_v2"
 
         val defaultV2: List<String> = listOf(
             FILES, RESUME, FOLDERS, THUMBNAILS, CLIPBOARD_E2EE,
@@ -48,7 +58,12 @@ object WireProtocol {
             VIRTUAL_WEBCAM_V2, BLE_PROXIMITY_CHIPKAO_V2,
             PARALLEL_CHUNKED_TRANSFER_V2, MULTI_HOST_PAIRING_V2,
             WIRELESS_TRACKPAD_V2, REVERSE_AUDIO_V2,
-            NATIVE_VIRTUAL_MIC_V2, BLE_PROXIMITY_AUTOLOCK_V2
+            NATIVE_VIRTUAL_MIC_V2, BLE_PROXIMITY_AUTOLOCK_V2,
+            APP_NOTIFICATION_FILTER_V2, RICH_NOTIFICATION_ACTIONS_V2,
+            CALL_HISTORY_DIALER_V2, DND_BIDIRECTIONAL_V2,
+            STORAGE_DASHBOARD_V2, CLIPBOARD_PINNED_FILE_V2,
+            FIND_MY_MAC_V2, SCREENSHOT_AUTOPUSH_V2,
+            QUICK_NOTES_V2, SCHEDULED_BACKUP_V2
         )
     }
 

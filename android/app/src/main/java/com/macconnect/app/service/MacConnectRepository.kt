@@ -9,16 +9,28 @@ import android.os.Build
 import android.provider.MediaStore
 import com.droidlink.app.audio.AudioOutputRoute
 import com.droidlink.app.audio.ReverseAudioUiState
+import com.droidlink.app.backup.ScheduledBackupStatus
+import com.droidlink.app.control.FindMacState
 import com.droidlink.app.input.WirelessTrackpadClient
+import com.droidlink.app.protocol.ClipboardFileHandlePayload
+import com.droidlink.app.protocol.InstalledAppInfo
+import com.droidlink.app.protocol.PinnedSnippetItem
+import com.droidlink.app.protocol.QuickNoteItem
+import com.droidlink.app.protocol.ScheduledBackupConfigPayload
+import com.droidlink.app.protocol.ScreenshotConfigPayload
+import com.droidlink.app.protocol.StorageStatusPayload
 import com.droidlink.app.proximity.ProximityAutoLockUiState
 import com.droidlink.app.proximity.ProximityHandoffPayloadDescriptor
 import com.droidlink.app.proximity.ProximityLockPolicy
 import com.droidlink.app.proximity.ProximityOverlayState
+import com.droidlink.app.system.DndSyncDirection
 import com.droidlink.app.system.WebcamResolutionPreset
 import com.droidlink.app.system.WebcamStreamUiState
 import com.droidlink.app.transfer.ChunkTransferPlanner
 import com.droidlink.app.transfer.TransferTelemetry
 import com.droidlink.app.transfer.db.TransferRecordEntity
+import com.droidlink.app.widget.DroidLinkWidgetSnapshot
+import com.droidlink.app.widget.DroidLinkWidgetStateStore
 import com.macconnect.app.network.ConnectionLifecycleState
 import com.macconnect.app.network.DiscoveredMacPeer
 import com.macconnect.app.network.DiscoveryMonitor
@@ -153,6 +165,115 @@ class MacConnectRepository(context: Context) {
 
     fun denyProximityUnlock(reason: String) =
         v2Bridge.proximityAutoLock.denyPendingChallenge(reason)
+
+    // Phase 3 StateFlows & Actions
+    val findMacState: StateFlow<FindMacState> get() = v2Bridge.findMyMac.state
+    val quickNotes: StateFlow<List<QuickNoteItem>> get() = v2Bridge.quickNotes.notes
+    val pinnedSnippets: StateFlow<List<PinnedSnippetItem>> get() = v2Bridge.clipboardHistory.pinnedSnippets
+    val remoteClipboardFileHandle: StateFlow<ClipboardFileHandlePayload?> get() = v2Bridge.clipboardHistory.remoteFileHandle
+    val appNotificationFilters: StateFlow<List<InstalledAppInfo>> get() = v2Bridge.notificationSync.appFilters
+    val dndSyncDirection: StateFlow<DndSyncDirection> get() = v2Bridge.systemSync.dndSyncDirection
+    val lowBatteryThreshold: StateFlow<Int> get() = v2Bridge.systemSync.lowBatteryThreshold
+    val storageStatus: StateFlow<StorageStatusPayload?> get() = v2Bridge.systemSync.storageStatus
+    val screenshotConfig: StateFlow<ScreenshotConfigPayload> get() = v2Bridge.screenshotAutoPush.config
+    val scheduledBackupStatus: StateFlow<ScheduledBackupStatus> get() = v2Bridge.scheduledBackup.status
+    val requireDialConfirmation: StateFlow<Boolean> get() = v2Bridge.smsAndCall.requireDialConfirmation
+    val pendingDialRequest: StateFlow<String?> get() = v2Bridge.smsAndCall.pendingDialRequest
+
+    private val _pendingWidgetAction = MutableStateFlow<String?>(null)
+    val pendingWidgetAction: StateFlow<String?> = _pendingWidgetAction.asStateFlow()
+
+    fun dispatchWidgetAction(action: String) {
+        _pendingWidgetAction.value = action
+    }
+
+    fun consumeWidgetAction() {
+        _pendingWidgetAction.value = null
+    }
+
+    fun pushClipboardNow() {
+        clipboardBridge.readAndSendCurrentClipboard(force = true)
+        v2Bridge.clipboardHistory.pushCurrentClipboardToMac()
+    }
+
+    fun ringPairedMac() = v2Bridge.findMyMac.ringMac()
+    fun stopRingingPairedMac() = v2Bridge.findMyMac.stopRingingMac()
+
+    fun upsertQuickNote(noteId: String?, title: String, bodyMarkdown: String, isPinned: Boolean) {
+        scope.launch {
+            if (noteId == null) {
+                v2Bridge.quickNotes.upsertLocalNote(title = title, bodyMarkdown = bodyMarkdown, isPinned = isPinned)
+            } else {
+                v2Bridge.quickNotes.upsertLocalNote(noteId = noteId, title = title, bodyMarkdown = bodyMarkdown, isPinned = isPinned)
+            }
+        }
+    }
+
+    fun deleteQuickNote(noteId: String) {
+        scope.launch { v2Bridge.quickNotes.deleteLocalNote(noteId) }
+    }
+
+    fun requestQuickNotesSync() {
+        scope.launch { v2Bridge.quickNotes.requestFullSync() }
+    }
+
+    fun pinClipboardSnippet(title: String, text: String) {
+        scope.launch { v2Bridge.clipboardHistory.pinSnippet(title, text) }
+    }
+
+    fun unpinClipboardSnippet(snippetId: String) {
+        scope.launch { v2Bridge.clipboardHistory.unpinSnippet(snippetId) }
+    }
+
+    fun copyPinnedSnippet(item: PinnedSnippetItem) = v2Bridge.clipboardHistory.copyPinnedSnippet(item, alsoPushToMac = true)
+
+    fun pullRemoteClipboardFile(handle: ClipboardFileHandlePayload) {
+        scope.launch { v2Bridge.clipboardHistory.requestPullRemoteFile(handle) }
+    }
+
+    fun setAppNotificationAllowed(packageName: String, allowed: Boolean) =
+        v2Bridge.notificationSync.setAppAllowed(packageName, allowed, syncToPeer = true)
+
+    fun refreshInstalledApps() {
+        scope.launch { v2Bridge.notificationSync.refreshInstalledApps(includeIcons = false) }
+    }
+
+    fun setDndSyncDirection(direction: DndSyncDirection) = v2Bridge.systemSync.setDndSyncDirection(direction, syncToPeer = true)
+    fun setLowBatteryThreshold(percent: Int) = v2Bridge.systemSync.setLowBatteryThreshold(percent)
+    fun refreshStorageStatus() = v2Bridge.systemSync.refreshAndPushStorageStatus(includeMediaEstimate = true)
+
+    fun updateScreenshotConfig(enabled: Boolean, autoCopyToClipboard: Boolean) =
+        v2Bridge.screenshotAutoPush.updateConfig(enabled, autoCopyToClipboard, syncToPeer = true)
+
+    fun updateScheduledBackupConfig(config: ScheduledBackupConfigPayload) =
+        v2Bridge.scheduledBackup.updateConfig(config, syncToPeer = true)
+
+    fun runScheduledBackupNow() {
+        scope.launch { v2Bridge.scheduledBackup.runIncrementalBackupNow() }
+    }
+
+    fun setRequireDialConfirmation(enabled: Boolean) = v2Bridge.smsAndCall.setRequireDialConfirmation(enabled)
+    fun confirmPendingDial() = v2Bridge.smsAndCall.confirmPendingDial()
+    fun cancelPendingDial() = v2Bridge.smsAndCall.cancelPendingDial()
+
+    fun refreshGlanceWidgetSnapshot() {
+        val conn = _connectionState.value
+        val macBat = v2Bridge.systemSync.macBattery.value
+        val macName = conn.activeMac?.displayLabel ?: _trustedMacs.value.firstOrNull()?.displayLabel ?: "No Mac Paired"
+        scope.launch {
+            DroidLinkWidgetStateStore.updateAndRefreshWidgets(
+                appContext,
+                DroidLinkWidgetSnapshot(
+                    macName = macName,
+                    isConnected = conn.isConnected,
+                    transportLabel = conn.transportLabel,
+                    macBatteryPercent = macBat?.levelPercent,
+                    macBatteryCharging = macBat?.isCharging == true,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            )
+        }
+    }
 
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -315,6 +436,12 @@ class MacConnectRepository(context: Context) {
                     if (_settings.value.batterySyncEnabled) {
                         sessionManager.send(WireProtocol.MessageType.BATTERY_STATUS, bat)
                     }
+                }
+                refreshGlanceWidgetSnapshot()
+                scope.launch {
+                    v2Bridge.quickNotes.requestFullSync(mac.deviceId)
+                    v2Bridge.clipboardHistory.syncAllPinnedSnippets(mac.deviceId)
+                    v2Bridge.systemSync.refreshAndPushStorageStatus(includeMediaEstimate = true, targetDeviceId = mac.deviceId)
                 }
                 flushPendingZeroOpenShares()
             }

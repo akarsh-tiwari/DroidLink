@@ -4,4 +4,18 @@
     <string name="send_via_mac_connect">Send via DroidLink</string>
     <string name="send_to_mac_clipboard">Send to Mac Clipboard</string>
     <string name="tile_mac_connect">Sync Mac Clipboard</string>
+    <string name="widget_title_droidlink">DroidLink Quick Actions</string>
+    <string name="widget_description_droidlink">1-tap file transfer, clipboard sync, Find My Mac, and live Mac connection status.</string>
+    <string name="widget_action_send_file">Send File</string>
+    <string name="widget_action_push_clipboard">Push Clip</string>
+    <string name="widget_action_find_mac">Find Mac</string>
+    <string name="phase3_find_mac_title">Find My Mac</string>
+    <string name="phase3_quick_notes_title">Shared Quick Notes</string>
+    <string name="phase3_pinned_snippets_title">Pinned Clipboard &amp; File Paste</string>
+    <string name="phase3_screenshot_autopush_title">Screenshot Auto-Push</string>
+    <string name="phase3_scheduled_backup_title">Scheduled Nightly Backup</string>
+    <string name="phase3_dnd_sync_title">DND &amp; Focus Mode Sync</string>
+    <string name="phase3_notification_filters_title">Per-App Notification Filter</string>
+    <string name="phase3_storage_battery_title">Storage &amp; Battery Alert</string>
+    <string name="phase3_dialer_permissions_title">Mac Dialer &amp; Call History</string>
 </resources>

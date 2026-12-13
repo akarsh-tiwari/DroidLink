@@ -150,6 +150,48 @@ object MessageTypes {
     const val PROXIMITY_UNLOCK_CHALLENGE = "proximity_unlock_challenge"
     const val PROXIMITY_UNLOCK_RESPONSE = "proximity_unlock_response"
 
+    // Phase 3 (#4 & #14): Per-App Notification Filter & Rich Notification Actions
+    const val INSTALLED_APPS_REQUEST = "installed_apps_request"
+    const val INSTALLED_APPS_RESPONSE = "installed_apps_response"
+    const val NOTIFICATION_FILTER_SYNC = "notification_filter_sync"
+
+    // Phase 3 (#5): Mac Dialer & Synced Call History
+    const val CALL_HISTORY_REQUEST = "call_history_request"
+    const val CALL_HISTORY_RESPONSE = "call_history_response"
+    const val CALL_DIAL_RESULT = "call_dial_result"
+
+    // Phase 3 (#8): Bidirectional DND / Focus Mode Sync
+    const val DND_SYNC_CONFIG = "dnd_sync_config"
+
+    // Phase 3 (#11): Low-Battery Alert & Storage Dashboard
+    const val STORAGE_STATUS_REQUEST = "storage_status_request"
+    const val STORAGE_STATUS_RESPONSE = "storage_status_response"
+    const val LOW_BATTERY_ALERT = "low_battery_alert"
+
+    // Phase 3 (#12): Pinned Clipboard Snippets & Cross-Device File Copy-Paste
+    const val CLIPBOARD_PINNED_SYNC = "clipboard_pinned_sync"
+    const val CLIPBOARD_FILE_HANDLE = "clipboard_file_handle"
+    const val CLIPBOARD_FILE_PULL = "clipboard_file_pull"
+
+    // Phase 3 (#13): Find My Mac
+    const val FIND_MAC_RING = "find_mac_ring"
+    const val FIND_MAC_STOP = "find_mac_stop"
+    const val FIND_MAC_ACK = "find_mac_ack"
+
+    // Phase 3 (#16): Screenshot Auto-Push
+    const val SCREENSHOT_PUSH = "screenshot_push"
+    const val SCREENSHOT_CONFIG = "screenshot_config"
+
+    // Phase 3 (#18): Shared Quick Notes
+    const val NOTES_SYNC_REQUEST = "notes_sync_request"
+    const val NOTES_SYNC_RESPONSE = "notes_sync_response"
+    const val NOTE_UPSERT = "note_upsert"
+    const val NOTE_DELETE = "note_delete"
+
+    // Phase 3 (#19): Scheduled Auto-Backup
+    const val SCHEDULED_BACKUP_CONFIG = "scheduled_backup_config"
+    const val SCHEDULED_BACKUP_MANIFEST_SYNC = "scheduled_backup_manifest_sync"
+
     // Error
     const val ERROR = "error"
 }
@@ -331,7 +373,8 @@ data class DeviceInfoPayload(
 data class NotificationActionItem(
     val id: String,
     val title: String,
-    val isReply: Boolean
+    val isReply: Boolean,
+    val semanticAction: String? = null // "reply", "mark_read", "archive", "delete", "custom"
 )
 
 @Serializable
@@ -462,7 +505,8 @@ data class CallStatePayload(
 @Serializable
 data class CallDialPayload(
     val phoneNumber: String,
-    val simSlot: Int? = null
+    val simSlot: Int? = null,
+    val confirmed: Boolean = true
 )
 
 @Serializable
@@ -996,6 +1040,245 @@ data class ProximityUnlockResponsePayload(
     val hmacSignatureHex: String = "",
     val respondedAtMs: Long = System.currentTimeMillis(),
     val reason: String? = null
+)
+
+// MARK: - Phase 3 Payloads (Productivity & Sync)
+
+@Serializable
+data class InstalledAppInfo(
+    val packageName: String,
+    val appName: String,
+    val allowed: Boolean = true,
+    val iconBase64: String? = null,
+    val updatedAtMs: Long = 0L
+)
+
+@Serializable
+data class InstalledAppsRequestPayload(
+    val includeIcons: Boolean = true
+)
+
+@Serializable
+data class InstalledAppsResponsePayload(
+    val apps: List<InstalledAppInfo>
+)
+
+@Serializable
+data class NotificationFilterRule(
+    val packageName: String,
+    val allowed: Boolean,
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class NotificationFilterSyncPayload(
+    val rules: List<NotificationFilterRule>,
+    val replaceAll: Boolean = false
+)
+
+@Serializable
+data class CallHistoryRequestPayload(
+    val limit: Int = 50,
+    val offset: Int = 0
+)
+
+@Serializable
+data class CallHistoryEntry(
+    val callId: String,
+    val phoneNumber: String,
+    val contactName: String? = null,
+    val callType: String, // "incoming", "outgoing", "missed", "rejected"
+    val timestamp: Long,
+    val durationSeconds: Long = 0L
+)
+
+@Serializable
+data class CallHistoryResponsePayload(
+    val entries: List<CallHistoryEntry>,
+    val offset: Int = 0,
+    val limit: Int = 50,
+    val hasMore: Boolean = false,
+    val permissionGranted: Boolean = true
+)
+
+@Serializable
+data class CallDialResultPayload(
+    val phoneNumber: String,
+    val accepted: Boolean,
+    val awaitingConfirmation: Boolean = false,
+    val permissionMissing: Boolean = false,
+    val message: String? = null
+)
+
+@Serializable
+data class DndSyncConfigPayload(
+    val direction: String = "bidirectional" // "bidirectional", "phone_to_mac", "mac_to_phone", "off"
+)
+
+@Serializable
+data class StorageStatusRequestPayload(
+    val includeMediaEstimate: Boolean = true
+)
+
+@Serializable
+data class StorageStatusPayload(
+    val internalTotalBytes: Long,
+    val internalUsedBytes: Long,
+    val internalFreeBytes: Long,
+    val externalTotalBytes: Long = 0L,
+    val externalUsedBytes: Long = 0L,
+    val externalFreeBytes: Long = 0L,
+    val photosMediaBytes: Long = 0L,
+    val batteryLevelPercent: Int = 100,
+    val isCharging: Boolean = false,
+    val batteryHealth: String = "good",
+    val temperatureC: Double? = null,
+    val lowBatteryThresholdPercent: Int = 15,
+    val sampledAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class LowBatteryAlertPayload(
+    val levelPercent: Int,
+    val thresholdPercent: Int = 15,
+    val isCharging: Boolean = false,
+    val temperatureC: Double? = null,
+    val cycleId: String,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class PinnedSnippetItem(
+    val snippetId: String,
+    val title: String,
+    val text: String,
+    val updatedAtMs: Long,
+    val isDeleted: Boolean = false
+)
+
+@Serializable
+data class ClipboardPinnedSyncPayload(
+    val snippets: List<PinnedSnippetItem>,
+    val fullSync: Boolean = false
+)
+
+@Serializable
+data class ClipboardFileHandlePayload(
+    val handleId: String,
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val sha256: String,
+    val sourcePlatform: String, // "macos" or "android"
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class ClipboardFilePullPayload(
+    val handleId: String,
+    val transferId: String? = null
+)
+
+@Serializable
+data class FindMacRingPayload(
+    val durationSeconds: Int = 45,
+    val overrideMute: Boolean = true,
+    val message: String? = "Find My Mac triggered from Android"
+)
+
+@Serializable
+data class FindMacStopPayload(
+    val reason: String? = null
+)
+
+@Serializable
+data class FindMacAckPayload(
+    val ringing: Boolean,
+    val previousVolumePercent: Int? = null,
+    val wasMuted: Boolean? = null
+)
+
+@Serializable
+data class ScreenshotPushPayload(
+    val screenshotId: String,
+    val fileName: String,
+    val mimeType: String = "image/png",
+    val sizeBytes: Long,
+    val timestampMs: Long,
+    val previewBase64: String? = null,
+    val imageBase64: String? = null,
+    val transferId: String? = null,
+    val autoCopyToClipboard: Boolean = true
+)
+
+@Serializable
+data class ScreenshotConfigPayload(
+    val enabled: Boolean = true,
+    val autoCopyToClipboard: Boolean = true
+)
+
+@Serializable
+data class QuickNoteItem(
+    val noteId: String,
+    val title: String,
+    val bodyMarkdown: String,
+    val updatedAtMs: Long,
+    val createdAtMs: Long = updatedAtMs,
+    val isPinned: Boolean = false,
+    val isDeleted: Boolean = false,
+    val authorDeviceId: String = ""
+)
+
+@Serializable
+data class NotesSyncRequestPayload(
+    val sinceTimestampMs: Long? = null
+)
+
+@Serializable
+data class NotesSyncResponsePayload(
+    val notes: List<QuickNoteItem>
+)
+
+@Serializable
+data class NoteUpsertPayload(
+    val note: QuickNoteItem
+)
+
+@Serializable
+data class NoteDeletePayload(
+    val noteId: String,
+    val deletedAtMs: Long = System.currentTimeMillis()
+)
+
+@Serializable
+data class ScheduledBackupConfigPayload(
+    val enabled: Boolean = false,
+    val windowStartHour: Int = 23,
+    val windowStartMinute: Int = 0,
+    val windowEndHour: Int = 6,
+    val windowEndMinute: Int = 0,
+    val wifiOnly: Boolean = true,
+    val requiresCharging: Boolean = true,
+    val includePhotos: Boolean = true,
+    val includeFolders: Boolean = true
+)
+
+@Serializable
+data class BackupManifestEntryPayload(
+    val mediaKey: String,
+    val fileName: String,
+    val relativePath: String,
+    val sha256: String,
+    val sizeBytes: Long,
+    val modifiedMs: Long,
+    val backedUpAtMs: Long
+)
+
+@Serializable
+data class ScheduledBackupManifestSyncPayload(
+    val entries: List<BackupManifestEntryPayload>,
+    val totalBackedUpCount: Int = entries.size,
+    val lastRunTimestampMs: Long? = null
 )
 
 @Serializable

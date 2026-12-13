@@ -37,6 +37,16 @@ enum DroidLinkProtocol {
         static let reverseAudioV2 = "reverse_audio_v2"
         static let nativeVirtualMicV2 = "native_virtual_mic_v2"
         static let bleProximityAutoLockV2 = "ble_proximity_autolock_v2"
+        static let appNotificationFilterV2 = "app_notification_filter_v2"
+        static let richNotificationActionsV2 = "rich_notification_actions_v2"
+        static let callHistoryDialerV2 = "call_history_dialer_v2"
+        static let dndBidirectionalV2 = "dnd_bidirectional_v2"
+        static let storageDashboardV2 = "storage_dashboard_v2"
+        static let clipboardPinnedFileV2 = "clipboard_pinned_file_v2"
+        static let findMyMacV2 = "find_my_mac_v2"
+        static let screenshotAutoPushV2 = "screenshot_autopush_v2"
+        static let quickNotesV2 = "quick_notes_v2"
+        static let scheduledBackupV2 = "scheduled_backup_v2"
 
         static let defaultV2: [String] = [
             files, resume, folders, thumbnails, clipboardE2EE,
@@ -44,7 +54,12 @@ enum DroidLinkProtocol {
             virtualWebcamV2, bleProximityChipkaoV2,
             parallelChunkedTransferV2, multiHostPairingV2,
             wirelessTrackpadV2, reverseAudioV2,
-            nativeVirtualMicV2, bleProximityAutoLockV2
+            nativeVirtualMicV2, bleProximityAutoLockV2,
+            appNotificationFilterV2, richNotificationActionsV2,
+            callHistoryDialerV2, dndBidirectionalV2,
+            storageDashboardV2, clipboardPinnedFileV2,
+            findMyMacV2, screenshotAutoPushV2,
+            quickNotesV2, scheduledBackupV2
         ]
     }
 

@@ -52,6 +52,11 @@ class MainActivity : ComponentActivity() {
 
     private fun handleDeepLink(intent: Intent?) {
         val incoming = intent ?: return
+        val widgetAction = incoming.getStringExtra(com.droidlink.app.widget.DroidLinkWidgetStateStore.EXTRA_WIDGET_ACTION)
+        if (!widgetAction.isNullOrBlank()) {
+            MacConnectApplication.repository(this).dispatchWidgetAction(widgetAction)
+            incoming.removeExtra(com.droidlink.app.widget.DroidLinkWidgetStateStore.EXTRA_WIDGET_ACTION)
+        }
         if (incoming.action == Intent.ACTION_VIEW) {
             val dataStr = incoming.dataString ?: return
             if (dataStr.startsWith("droidlink://pair", ignoreCase = true) ||

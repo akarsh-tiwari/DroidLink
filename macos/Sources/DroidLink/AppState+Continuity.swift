@@ -33,6 +33,21 @@ extension AppState {
                 )
             }
         }
+        clipboardV2.onServeLocalFileHandle = { [weak self] fileURL, peerDeviceId, transferId in
+            Task { @MainActor in
+                guard let self else { return }
+                let host = self.continuityTransport == .usb ? "127.0.0.1" : self.continuityPeerHost
+                if !host.isEmpty {
+                    _ = self.parallelChunkedTransfer.sendFile(
+                        url: fileURL,
+                        peerDeviceId: peerDeviceId,
+                        peerName: self.activeContinuityPeerName ?? "Android",
+                        peerHost: host,
+                        existingTransferId: transferId
+                    )
+                }
+            }
+        }
 
         refreshPairingQR()
         updateShareExtensionSnapshot()
@@ -345,6 +360,30 @@ extension AppState {
                 }
                 if s.proximityAutoLockManager.handledTypes.contains(envelope.type) {
                     await s.proximityAutoLockManager.handle(envelope: envelope)
+                }
+                if s.notificationSyncV2.handledTypes.contains(envelope.type) {
+                    await s.notificationSyncV2.handle(envelope: envelope)
+                }
+                if s.smsAndCallV2.handledTypes.contains(envelope.type) {
+                    await s.smsAndCallV2.handle(envelope: envelope)
+                }
+                if s.systemSyncV2.handledTypes.contains(envelope.type) {
+                    await s.systemSyncV2.handle(envelope: envelope)
+                }
+                if s.clipboardV2.handledTypes.contains(envelope.type) {
+                    await s.clipboardV2.handle(envelope: envelope)
+                }
+                if s.findMyMac.handledTypes.contains(envelope.type) {
+                    await s.findMyMac.handle(envelope: envelope)
+                }
+                if s.screenshotAutoPush.handledTypes.contains(envelope.type) {
+                    await s.screenshotAutoPush.handle(envelope: envelope)
+                }
+                if s.quickNotes.handledTypes.contains(envelope.type) {
+                    await s.quickNotes.handle(envelope: envelope)
+                }
+                if s.scheduledBackup.handledTypes.contains(envelope.type) {
+                    await s.scheduledBackup.handle(envelope: envelope)
                 }
             }
         }

@@ -483,10 +483,15 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
         case .chunkedTransferOffer:
             if let offer = try? ProtocolCodec.decodePayload(envelope, as: ChunkedTransferOfferPayload.self) {
                 if listener == nil { startServer() }
-                try? FileManager.default.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
-                let safeName = offer.fileName.replacingOccurrences(of: "/", with: "_")
-                let partURL = downloadsDirectory.appendingPathComponent(".\(offer.transferId).part")
-                let finalURL = downloadsDirectory.appendingPathComponent(safeName)
+                let finalURL = Self.resolveDestinationURL(
+                    baseDirectory: downloadsDirectory,
+                    fileName: offer.fileName,
+                    relativePath: offer.relativePath
+                )
+                let parentDir = finalURL.deletingLastPathComponent()
+                try? FileManager.default.createDirectory(at: parentDir, withIntermediateDirectories: true)
+                let safeName = finalURL.lastPathComponent
+                let partURL = parentDir.appendingPathComponent(".\(offer.transferId).part")
                 if !FileManager.default.fileExists(atPath: partURL.path) {
                     FileManager.default.createFile(atPath: partURL.path, contents: nil)
                     if let fh = try? FileHandle(forWritingTo: partURL) {
@@ -719,6 +724,43 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
             buffer.append(chunk)
         }
         return buffer
+    }
+
+    /// Resolves an inbound file path safely, honoring sanitized `YYYY/MM/...` relative paths
+    /// (for Scheduled Auto-Backup) while preventing path traversal (`..` or leading `/`).
+    public nonisolated static func resolveDestinationURL(
+        baseDirectory: URL,
+        fileName: String,
+        relativePath: String?
+    ) -> URL {
+        let safeFileName = fileName
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "\\", with: "_")
+            .replacingOccurrences(of: "..", with: "_")
+
+        guard let rawRel = relativePath?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawRel.isEmpty else {
+            return baseDirectory.appendingPathComponent(safeFileName)
+        }
+
+        let normalized = rawRel.replacingOccurrences(of: "\\", with: "/")
+        let components = normalized
+            .split(separator: "/")
+            .map(String.init)
+            .filter { !$0.isEmpty && $0 != "." && $0 != ".." }
+
+        guard !components.isEmpty else {
+            return baseDirectory.appendingPathComponent(safeFileName)
+        }
+
+        var targetDir = baseDirectory
+        let hasFileSuffix = components.last == safeFileName || components.last?.contains(".") == true
+        let folderSegments = hasFileSuffix ? Array(components.dropLast()) : components
+        for seg in folderSegments {
+            targetDir = targetDir.appendingPathComponent(seg, isDirectory: true)
+        }
+        let finalFileName = hasFileSuffix ? (components.last ?? safeFileName) : safeFileName
+        return targetDir.appendingPathComponent(finalFileName)
     }
 }
 

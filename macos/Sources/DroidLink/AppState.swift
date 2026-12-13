@@ -191,6 +191,14 @@ final class AppState: ObservableObject {
         keychain: keychain,
         router: v2TransportRouter
     )
+    lazy var notificationSyncV2 = NotificationSyncModule(router: v2TransportRouter)
+    lazy var smsAndCallV2 = SmsAndCallModule(router: v2TransportRouter)
+    lazy var systemSyncV2 = SystemSyncModule(router: v2TransportRouter)
+    lazy var clipboardV2 = ClipboardHistoryModule(router: v2TransportRouter)
+    lazy var findMyMac = FindMyMacModule(router: v2TransportRouter)
+    lazy var screenshotAutoPush = ScreenshotAutoPushModule(router: v2TransportRouter)
+    lazy var quickNotes = QuickNotesModule(router: v2TransportRouter)
+    lazy var scheduledBackup = ScheduledBackupModule(router: v2TransportRouter)
     lazy var discovery = DroidLinkDiscovery(localDeviceId: keychain.localDeviceId)
 
     var mirroredSerial: String?

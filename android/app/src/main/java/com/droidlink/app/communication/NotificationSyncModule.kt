@@ -15,12 +15,20 @@ import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Base64
 import android.util.LruCache
+import com.droidlink.app.productivity.db.DroidLinkProductivityDatabase
+import com.droidlink.app.productivity.db.NotificationFilterDao
+import com.droidlink.app.productivity.db.NotificationFilterEntity
 import com.droidlink.app.protocol.DroidLinkFeatureModule
 import com.droidlink.app.protocol.DroidLinkTransportRouter
+import com.droidlink.app.protocol.InstalledAppInfo
+import com.droidlink.app.protocol.InstalledAppsRequestPayload
+import com.droidlink.app.protocol.InstalledAppsResponsePayload
 import com.droidlink.app.protocol.MessageTypes
 import com.droidlink.app.protocol.NotificationActionItem
 import com.droidlink.app.protocol.NotificationActionPayload
 import com.droidlink.app.protocol.NotificationDismissPayload
+import com.droidlink.app.protocol.NotificationFilterRule
+import com.droidlink.app.protocol.NotificationFilterSyncPayload
 import com.droidlink.app.protocol.NotificationPostPayload
 import com.droidlink.app.protocol.NotificationReplyPayload
 import com.droidlink.app.protocol.NotificationSyncRequestPayload
@@ -29,6 +37,9 @@ import com.droidlink.app.protocol.RawWireEnvelope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
@@ -36,17 +47,44 @@ import java.util.concurrent.ConcurrentHashMap
 private data class CachedReplyAction(
     val actionId: String,
     val title: String,
+    val semanticAction: String,
     val pendingIntent: PendingIntent,
     val remoteInput: RemoteInput?
 )
 
 /**
+ * Classifies Android Notification.Action labels and RemoteInputs into canonical semantic actions
+ * so macOS renders native UNNotificationAction buttons ("Reply", "Mark as Read", "Archive", "Delete").
+ */
+object NotificationActionClassifier {
+    const val SEMANTIC_REPLY = "reply"
+    const val SEMANTIC_MARK_READ = "mark_read"
+    const val SEMANTIC_ARCHIVE = "archive"
+    const val SEMANTIC_DELETE = "delete"
+    const val SEMANTIC_CUSTOM = "custom"
+
+    fun classify(title: String, hasRemoteInput: Boolean): String {
+        if (hasRemoteInput) return SEMANTIC_REPLY
+        val normalized = title.trim().lowercase()
+        return when {
+            normalized.contains("mark as read") || normalized.contains("mark read") || normalized == "read" -> SEMANTIC_MARK_READ
+            normalized.contains("archive") -> SEMANTIC_ARCHIVE
+            normalized.contains("delete") || normalized.contains("trash") || normalized.contains("remove") -> SEMANTIC_DELETE
+            normalized.contains("reply") -> SEMANTIC_REPLY
+            else -> SEMANTIC_CUSTOM
+        }
+    }
+}
+
+/**
  * Coordinates Android <-> Mac notification mirroring, RemoteInput inline replies,
- * action execution, and two-way dismissal.
+ * rich Notification.Action execution (Mark as Read, Archive, Delete, custom),
+ * two-way dismissal, and Phase 3 Per-App Notification Allow/Block Filters (#4 & #14).
  */
 class NotificationSyncModule(
     context: Context,
-    private val router: DroidLinkTransportRouter
+    private val router: DroidLinkTransportRouter,
+    private val filterDao: NotificationFilterDao = DroidLinkProductivityDatabase.getInstance(context).notificationFilterDao()
 ) : DroidLinkFeatureModule {
 
     private val appContext = context.applicationContext
@@ -56,21 +94,180 @@ class NotificationSyncModule(
         MessageTypes.NOTIFICATION_REPLY,
         MessageTypes.NOTIFICATION_DISMISS,
         MessageTypes.NOTIFICATION_ACTION,
-        MessageTypes.NOTIFICATION_SYNC_REQUEST
+        MessageTypes.NOTIFICATION_SYNC_REQUEST,
+        MessageTypes.INSTALLED_APPS_REQUEST,
+        MessageTypes.NOTIFICATION_FILTER_SYNC
     )
 
-    private val iconBase64Cache = LruCache<String, String>(64)
+    private val iconBase64Cache = LruCache<String, String>(96)
     private val cachedActionsByKey = ConcurrentHashMap<String, List<CachedReplyAction>>()
+    private val filterRulesByPackage = ConcurrentHashMap<String, Boolean>()
+
+    private val _appFilters = MutableStateFlow<List<InstalledAppInfo>>(emptyList())
+    val appFilters: StateFlow<List<InstalledAppInfo>> = _appFilters.asStateFlow()
 
     @Volatile
     private var listenerService: DroidLinkNotificationListenerService? = null
 
     init {
         NotificationSyncBridge.attachModule(this)
+        scope.launch {
+            loadPersistedFilters()
+            refreshInstalledApps(includeIcons = false)
+        }
     }
 
     internal fun attachService(service: DroidLinkNotificationListenerService?) {
         listenerService = service
+    }
+
+    fun isPackageAllowed(packageName: String): Boolean {
+        if (packageName == appContext.packageName) return false
+        return filterRulesByPackage[packageName] ?: true
+    }
+
+    suspend fun loadPersistedFilters() {
+        val persisted = runCatching { filterDao.getAll() }.getOrDefault(emptyList())
+        persisted.forEach { entity ->
+            filterRulesByPackage[entity.packageName] = entity.allowed
+        }
+        if (persisted.isNotEmpty() && _appFilters.value.isEmpty()) {
+            _appFilters.value = persisted.map {
+                InstalledAppInfo(
+                    packageName = it.packageName,
+                    appName = it.appName,
+                    allowed = it.allowed,
+                    iconBase64 = it.iconBase64,
+                    updatedAtMs = it.updatedAtMs
+                )
+            }
+        }
+    }
+
+    fun setAppAllowed(packageName: String, allowed: Boolean, syncToPeer: Boolean = true) {
+        val now = System.currentTimeMillis()
+        filterRulesByPackage[packageName] = allowed
+        val currentList = _appFilters.value
+        val existing = currentList.firstOrNull { it.packageName == packageName }
+        val appName = existing?.appName ?: resolveAppName(packageName)
+        val icon = existing?.iconBase64 ?: iconBase64Cache.get(packageName)
+
+        val updatedList = if (existing != null) {
+            currentList.map {
+                if (it.packageName == packageName) it.copy(allowed = allowed, updatedAtMs = now) else it
+            }
+        } else {
+            (currentList + InstalledAppInfo(packageName, appName, allowed, icon, now))
+                .sortedBy { it.appName.lowercase() }
+        }
+        _appFilters.value = updatedList
+
+        scope.launch {
+            runCatching {
+                filterDao.upsert(
+                    NotificationFilterEntity(
+                        packageName = packageName,
+                        appName = appName,
+                        allowed = allowed,
+                        iconBase64 = icon,
+                        updatedAtMs = now
+                    )
+                )
+            }
+            if (syncToPeer) {
+                router.send(
+                    type = MessageTypes.NOTIFICATION_FILTER_SYNC,
+                    payload = NotificationFilterSyncPayload(
+                        rules = listOf(NotificationFilterRule(packageName = packageName, allowed = allowed, updatedAtMs = now)),
+                        replaceAll = false
+                    ),
+                    serializer = NotificationFilterSyncPayload.serializer()
+                )
+            }
+        }
+    }
+
+    fun refreshInstalledApps(includeIcons: Boolean = true): List<InstalledAppInfo> {
+        val pm = appContext.packageManager
+        val launchIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val resolved = runCatching {
+            pm.queryIntentActivities(launchIntent, 0)
+        }.getOrDefault(emptyList())
+
+        val seen = LinkedHashSet<String>()
+        val list = mutableListOf<InstalledAppInfo>()
+        for (ri in resolved) {
+            val pkg = ri.activityInfo?.packageName ?: continue
+            if (pkg == appContext.packageName || !seen.add(pkg)) continue
+            val label = runCatching { ri.loadLabel(pm).toString() }.getOrDefault(pkg)
+            val icon = if (includeIcons) loadAppIconBase64(pkg, pm) else iconBase64Cache.get(pkg)
+            val allowed = filterRulesByPackage[pkg] ?: true
+            list.add(
+                InstalledAppInfo(
+                    packageName = pkg,
+                    appName = label,
+                    allowed = allowed,
+                    iconBase64 = icon,
+                    updatedAtMs = System.currentTimeMillis()
+                )
+            )
+        }
+
+        // Preserve any persisted custom rules for non-launcher packages
+        for ((pkg, allowed) in filterRulesByPackage) {
+            if (seen.add(pkg)) {
+                list.add(
+                    InstalledAppInfo(
+                        packageName = pkg,
+                        appName = resolveAppName(pkg),
+                        allowed = allowed,
+                        iconBase64 = if (includeIcons) loadAppIconBase64(pkg, pm) else iconBase64Cache.get(pkg),
+                        updatedAtMs = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+
+        val sorted = list.sortedBy { it.appName.lowercase() }
+        _appFilters.value = sorted
+        return sorted
+    }
+
+    suspend fun applyRemoteFilterSync(sync: NotificationFilterSyncPayload) {
+        if (sync.replaceAll) {
+            filterRulesByPackage.clear()
+        }
+        val entities = mutableListOf<NotificationFilterEntity>()
+        for (rule in sync.rules) {
+            val existing = runCatching { filterDao.getByPackage(rule.packageName) }.getOrNull()
+            if (existing == null || rule.updatedAtMs >= existing.updatedAtMs) {
+                filterRulesByPackage[rule.packageName] = rule.allowed
+                entities.add(
+                    NotificationFilterEntity(
+                        packageName = rule.packageName,
+                        appName = existing?.appName ?: resolveAppName(rule.packageName),
+                        allowed = rule.allowed,
+                        iconBase64 = existing?.iconBase64 ?: iconBase64Cache.get(rule.packageName),
+                        updatedAtMs = rule.updatedAtMs
+                    )
+                )
+            }
+        }
+        if (entities.isNotEmpty()) {
+            runCatching { filterDao.upsertAll(entities) }
+        }
+        val currentMap = _appFilters.value.associateBy { it.packageName }.toMutableMap()
+        for (entity in entities) {
+            val prev = currentMap[entity.packageName]
+            currentMap[entity.packageName] = InstalledAppInfo(
+                packageName = entity.packageName,
+                appName = prev?.appName ?: entity.appName,
+                allowed = entity.allowed,
+                iconBase64 = prev?.iconBase64 ?: entity.iconBase64,
+                updatedAtMs = entity.updatedAtMs
+            )
+        }
+        _appFilters.value = currentMap.values.sortedBy { it.appName.lowercase() }
     }
 
     override suspend fun handle(envelope: RawWireEnvelope) {
@@ -92,6 +289,21 @@ class NotificationSyncModule(
                 val req = ProtocolCodec.decodePayload(envelope, NotificationSyncRequestPayload.serializer())
                 pushAllActiveNotifications(includeIcons = req.includeIcons)
             }
+            MessageTypes.INSTALLED_APPS_REQUEST -> {
+                val req = ProtocolCodec.decodePayload(envelope, InstalledAppsRequestPayload.serializer())
+                loadPersistedFilters()
+                val apps = refreshInstalledApps(includeIcons = req.includeIcons)
+                router.send(
+                    type = MessageTypes.INSTALLED_APPS_RESPONSE,
+                    payload = InstalledAppsResponsePayload(apps = apps),
+                    serializer = InstalledAppsResponsePayload.serializer(),
+                    targetDeviceId = envelope.deviceId
+                )
+            }
+            MessageTypes.NOTIFICATION_FILTER_SYNC -> {
+                val sync = ProtocolCodec.decodePayload(envelope, NotificationFilterSyncPayload.serializer())
+                applyRemoteFilterSync(sync)
+            }
         }
     }
 
@@ -110,6 +322,7 @@ class NotificationSyncModule(
 
     internal fun onNotificationRemoved(sbn: StatusBarNotification) {
         cachedActionsByKey.remove(sbn.key)
+        if (!isPackageAllowed(sbn.packageName)) return
         scope.launch {
             router.send(
                 type = MessageTypes.NOTIFICATION_DISMISS,
@@ -134,8 +347,8 @@ class NotificationSyncModule(
         }
     }
 
-    private fun shouldIgnore(sbn: StatusBarNotification): Boolean {
-        if (sbn.packageName == appContext.packageName) return true
+    internal fun shouldIgnore(sbn: StatusBarNotification): Boolean {
+        if (!isPackageAllowed(sbn.packageName)) return true
         val notif = sbn.notification ?: return true
         if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return true
         if ((notif.flags and Notification.FLAG_ONGOING_EVENT) != 0 && notif.category != Notification.CATEGORY_CALL) {
@@ -156,10 +369,7 @@ class NotificationSyncModule(
         if (title.isBlank() && text.isBlank() && bigText.isNullOrBlank()) return null
 
         val pm = appContext.packageManager
-        val appName = runCatching {
-            val appInfo = pm.getApplicationInfo(sbn.packageName, 0)
-            pm.getApplicationLabel(appInfo).toString()
-        }.getOrDefault(sbn.packageName)
+        val appName = resolveAppName(sbn.packageName)
 
         val cachedActions = mutableListOf<CachedReplyAction>()
         val wireActions = mutableListOf<NotificationActionItem>()
@@ -168,9 +378,10 @@ class NotificationSyncModule(
 
         notif.actions?.forEachIndexed { idx, action ->
             val actionId = "act_$idx"
-            val actionTitle = action.title?.toString() ?: "Action"
+            val actionTitle = action.title?.toString()?.trim().orEmpty().ifEmpty { "Action" }
             val remoteInput = action.remoteInputs?.firstOrNull()
             val isReply = remoteInput != null
+            val semantic = NotificationActionClassifier.classify(actionTitle, hasRemoteInput = isReply)
             if (isReply && !canReply) {
                 canReply = true
                 replyLabel = actionTitle
@@ -180,11 +391,19 @@ class NotificationSyncModule(
                     CachedReplyAction(
                         actionId = actionId,
                         title = actionTitle,
+                        semanticAction = semantic,
                         pendingIntent = action.actionIntent,
                         remoteInput = remoteInput
                     )
                 )
-                wireActions.add(NotificationActionItem(id = actionId, title = actionTitle, isReply = isReply))
+                wireActions.add(
+                    NotificationActionItem(
+                        id = actionId,
+                        title = actionTitle,
+                        isReply = isReply,
+                        semanticAction = semantic
+                    )
+                )
             }
         }
 
@@ -213,6 +432,14 @@ class NotificationSyncModule(
         )
     }
 
+    private fun resolveAppName(packageName: String): String {
+        val pm = appContext.packageManager
+        return runCatching {
+            val appInfo = pm.getApplicationInfo(packageName, 0)
+            pm.getApplicationLabel(appInfo).toString()
+        }.getOrDefault(packageName)
+    }
+
     private fun executeRemoteInputReply(reply: NotificationReplyPayload) {
         val actions = cachedActionsByKey[reply.key] ?: return
         val target = if (!reply.actionId.isNullOrBlank()) {
@@ -234,7 +461,9 @@ class NotificationSyncModule(
 
     private fun executeAction(actionReq: NotificationActionPayload) {
         val actions = cachedActionsByKey[actionReq.key] ?: return
-        val target = actions.firstOrNull { it.actionId == actionReq.actionId } ?: return
+        val target = actions.firstOrNull { it.actionId == actionReq.actionId }
+            ?: actions.firstOrNull { it.semanticAction == actionReq.actionId }
+            ?: return
         runCatching {
             target.pendingIntent.send()
         }
@@ -281,6 +510,9 @@ object NotificationSyncBridge {
         service = s
         module?.attachService(s)
     }
+
+    fun isPackageAllowed(packageName: String): Boolean =
+        module?.isPackageAllowed(packageName) ?: true
 
     fun onPosted(sbn: StatusBarNotification) {
         module?.onNotificationPosted(sbn, isUpdate = false)

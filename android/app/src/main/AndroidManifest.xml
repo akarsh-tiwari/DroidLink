@@ -65,6 +65,14 @@
     <!-- Do Not Disturb Sync -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
 
+    <!-- Play-compliant visibility for user-installed launcher apps (Per-App Notification Filter) -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:name=".MacConnectApplication"
         android:allowBackup="false"
@@ -209,6 +217,19 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
+        </receiver>
+
+        <!-- Phase 3 (#7): Material You Home-Screen Widget (Jetpack Glance) -->
+        <receiver
+            android:name="com.droidlink.app.widget.DroidLinkGlanceWidgetReceiver"
+            android:exported="true"
+            android:label="@string/widget_title_droidlink">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/droidlink_widget_info" />
         </receiver>
 
         <provider

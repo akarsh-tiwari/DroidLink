@@ -37,6 +37,7 @@ class MacConnectNotificationListener : NotificationListenerService() {
         if (!repo.settings.value.notificationSyncEnabled) return
 
         if (statusNotif.packageName == packageName) return
+        if (!com.droidlink.app.communication.NotificationSyncBridge.isPackageAllowed(statusNotif.packageName)) return
         val notif = statusNotif.notification ?: return
         if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         if (statusNotif.isOngoing) return

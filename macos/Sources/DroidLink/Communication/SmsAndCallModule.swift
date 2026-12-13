@@ -9,7 +9,8 @@ public struct PendingSmsStatus: Equatable, Sendable {
 }
 
 /// Manages multi-device SMS/MMS conversations, sending SMS replies from Mac,
-/// dialing/answering/declining/ending/muting calls, and displaying missed call alerts.
+/// paginated Android Call History sync, dialing/answering/declining/ending/muting calls,
+/// and displaying missed call alerts.
 @MainActor
 public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
     @Published public private(set) var threadsByDevice: [String: [SmsThreadItem]] = [:]
@@ -17,6 +18,11 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
     @Published public private(set) var activeCallByDevice: [String: CallStatePayload] = [:]
     @Published public private(set) var missedCalls: [(deviceId: String, alert: CallMissedAlertPayload)] = []
     @Published public private(set) var lastSendResult: PendingSmsStatus?
+    @Published public private(set) var callHistoryByDevice: [String: [CallHistoryEntry]] = [:]
+    @Published public private(set) var hasMoreCallHistoryByDevice: [String: Bool] = [:]
+    @Published public private(set) var callLogPermissionGrantedByDevice: [String: Bool] = [:]
+    @Published public private(set) var lastDialResult: CallDialResultPayload?
+    @Published public var confirmBeforeDial: Bool = false
 
     public let handledTypes: Set<MessageType> = [
         .smsThreadsResponse,
@@ -24,7 +30,9 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
         .smsSendResult,
         .smsReceived,
         .callState,
-        .callMissedAlert
+        .callMissedAlert,
+        .callHistoryResponse,
+        .callDialResult
     ]
 
     private weak var router: DroidLinkTransportRouter?
@@ -32,7 +40,7 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
 
     public init(router: DroidLinkTransportRouter? = nil) {
         self.router = router
-        self.hasValidBundle = Bundle.main.bundleIdentifier != nil
+        self.hasValidBundle = Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app"
     }
 
     public func attach(router: DroidLinkTransportRouter) {
@@ -88,15 +96,31 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
         }
     }
 
-    // MARK: - Call Actions
+    // MARK: - Call History & Dialer Actions
 
-    public func dial(deviceId: String? = nil, phoneNumber: String, simSlot: Int? = nil) {
+    public func requestCallHistory(deviceId: String? = nil, limit: Int = 40, offset: Int = 0) {
+        Task {
+            try? await router?.send(
+                type: .callHistoryRequest,
+                payload: CallHistoryRequestPayload(limit: limit, offset: offset),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func loadMoreCallHistory(deviceId: String, pageSize: Int = 40) {
+        let currentCount = callHistoryByDevice[deviceId]?.count ?? 0
+        requestCallHistory(deviceId: deviceId, limit: pageSize, offset: currentCount)
+    }
+
+    public func dial(deviceId: String? = nil, phoneNumber: String, simSlot: Int? = nil, confirmed: Bool? = nil) {
         let cleaned = phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
+        let isConfirmed = confirmed ?? !confirmBeforeDial
         Task {
             try? await router?.send(
                 type: .callDial,
-                payload: CallDialPayload(phoneNumber: cleaned, simSlot: simSlot),
+                payload: CallDialPayload(phoneNumber: cleaned, simSlot: simSlot, confirmed: isConfirmed),
                 toDeviceId: deviceId
             )
         }
@@ -212,6 +236,25 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
                 title: "Missed Call",
                 body: missed.contactName.map { "\($0) (\(missed.phoneNumber))" } ?? missed.phoneNumber
             )
+
+        case .callHistoryResponse:
+            guard let resp = try? envelope.decodePayload(CallHistoryResponsePayload.self) else { return }
+            callLogPermissionGrantedByDevice[devId] = resp.permissionGranted
+            hasMoreCallHistoryByDevice[devId] = resp.hasMore
+            if resp.offset == 0 {
+                callHistoryByDevice[devId] = resp.entries.sorted { $0.timestamp > $1.timestamp }
+            } else {
+                var existing = callHistoryByDevice[devId] ?? []
+                let seenIds = Set(existing.map(\.callId))
+                for entry in resp.entries where !seenIds.contains(entry.callId) {
+                    existing.append(entry)
+                }
+                callHistoryByDevice[devId] = existing.sorted { $0.timestamp > $1.timestamp }
+            }
+
+        case .callDialResult:
+            guard let res = try? envelope.decodePayload(CallDialResultPayload.self) else { return }
+            lastDialResult = res
 
         default:
             break

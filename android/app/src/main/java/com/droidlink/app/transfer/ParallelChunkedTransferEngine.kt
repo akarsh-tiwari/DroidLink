@@ -250,7 +250,8 @@ class ParallelChunkedTransferEngine(
         explicitPeerHost: String? = null,
         explicitDataPort: Int? = null,
         forcedChunkSizeBytes: Int? = null,
-        forcedStreams: Int? = null
+        forcedStreams: Int? = null,
+        relativePath: String? = null
     ): String {
         val transferId = existingTransferId ?: UUID.randomUUID().toString()
         val pauseFlag = pausedFlags.computeIfAbsent(transferId) { AtomicBoolean(false) }
@@ -268,7 +269,8 @@ class ParallelChunkedTransferEngine(
                 explicitDataPort = explicitDataPort,
                 forcedChunkSizeBytes = forcedChunkSizeBytes,
                 forcedStreams = forcedStreams,
-                pauseFlag = pauseFlag
+                pauseFlag = pauseFlag,
+                relativePath = relativePath
             )
         }
         activeJobs[transferId] = job
@@ -385,7 +387,8 @@ class ParallelChunkedTransferEngine(
         explicitDataPort: Int?,
         forcedChunkSizeBytes: Int?,
         forcedStreams: Int?,
-        pauseFlag: AtomicBoolean
+        pauseFlag: AtomicBoolean,
+        relativePath: String? = null
     ) {
         if (!file.exists() || !file.isFile) {
             return
@@ -456,7 +459,8 @@ class ParallelChunkedTransferEngine(
                         parallelStreams = plan.parallelStreams,
                         fileSha256 = fileSha,
                         dataPort = boundDataPort,
-                        senderName = senderName
+                        senderName = senderName,
+                        relativePath = relativePath
                     ),
                     serializer = ChunkedTransferOfferPayload.serializer(),
                     targetDeviceId = peerDeviceId.ifBlank { null }

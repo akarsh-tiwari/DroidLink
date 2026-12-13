@@ -99,9 +99,23 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     val proximityAutoLockState by repository.proximityAutoLockState.collectAsState()
     val proximityOverlayState by repository.proximityOverlayState.collectAsState()
     val chunkedTelemetry by repository.chunkedTelemetry.collectAsState()
+    val findMacState by repository.findMacState.collectAsState()
+    val quickNotes by repository.quickNotes.collectAsState()
+    val pinnedSnippets by repository.pinnedSnippets.collectAsState()
+    val remoteClipboardFile by repository.remoteClipboardFileHandle.collectAsState()
+    val appFilters by repository.appNotificationFilters.collectAsState()
+    val dndDirection by repository.dndSyncDirection.collectAsState()
+    val lowBatteryThreshold by repository.lowBatteryThreshold.collectAsState()
+    val storageStatus by repository.storageStatus.collectAsState()
+    val screenshotConfig by repository.screenshotConfig.collectAsState()
+    val scheduledBackupStatus by repository.scheduledBackupStatus.collectAsState()
+    val requireDialConfirmation by repository.requireDialConfirmation.collectAsState()
+    val pendingDialRequest by repository.pendingDialRequest.collectAsState()
+    val pendingWidgetAction by repository.pendingWidgetAction.collectAsState()
 
     var currentTab by remember { mutableStateOf(NavSection.CONTINUITY) }
     var showTrackpadScreen by remember { mutableStateOf(false) }
+    var showQuickNotesScreen by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
     var showManualCodeDialog by remember { mutableStateOf(false) }
     var showQuickShareSheet by remember { mutableStateOf(false) }
@@ -224,11 +238,29 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
         }
     }
 
+    LaunchedEffect(pendingWidgetAction) {
+        if (pendingWidgetAction == com.droidlink.app.widget.DroidLinkWidgetStateStore.ACTION_SEND_FILE) {
+            repository.consumeWidgetAction()
+            filePicker.launch(arrayOf("*/*"))
+        }
+    }
+
     if (showTrackpadScreen) {
         WirelessTrackpadScreen(
             client = repository.trackpadClient,
             macName = connectionState.activeMac?.displayLabel ?: "Mac",
             onBack = { showTrackpadScreen = false }
+        )
+        return
+    }
+
+    if (showQuickNotesScreen) {
+        QuickNotesScreen(
+            notes = quickNotes,
+            onUpsertNote = { id, title, body, pinned -> repository.upsertQuickNote(id, title, body, pinned) },
+            onDeleteNote = { repository.deleteQuickNote(it) },
+            onRequestSync = { repository.requestQuickNotesSync() },
+            onBack = { showQuickNotesScreen = false }
         )
         return
     }
@@ -343,7 +375,53 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     onReverseAudioVolume = { repository.setReverseAudioVolume(it) },
                     onReverseAudioMute = { repository.toggleReverseAudioMute() },
                     onReverseAudioRoute = { repository.selectReverseAudioRoute(it) },
-                    onUpdateProximityLockPolicy = { repository.updateProximityLockPolicy(it) }
+                    onUpdateProximityLockPolicy = { repository.updateProximityLockPolicy(it) },
+                    phase3Content = {
+                        pendingDialRequest?.let { dialNum ->
+                            PendingMacDialConfirmationBanner(
+                                phoneNumber = dialNum,
+                                onConfirm = { repository.confirmPendingDial() },
+                                onCancel = { repository.cancelPendingDial() }
+                            )
+                        }
+                        FindMyMacAndNotesCard(
+                            findMacState = findMacState,
+                            notesCount = quickNotes.size,
+                            isMacConnected = connectionState.isConnected,
+                            onRingMac = { repository.ringPairedMac() },
+                            onStopRingMac = { repository.stopRingingPairedMac() },
+                            onOpenQuickNotes = { showQuickNotesScreen = true }
+                        )
+                        PinnedClipboardAndFilePasteCard(
+                            context = context,
+                            snippets = pinnedSnippets,
+                            remoteFileHandle = remoteClipboardFile,
+                            onAddSnippet = { t, body -> repository.pinClipboardSnippet(t, body) },
+                            onCopySnippet = { repository.copyPinnedSnippet(it) },
+                            onDeleteSnippet = { repository.unpinClipboardSnippet(it) },
+                            onPasteRemoteFile = { repository.pullRemoteClipboardFile(it) }
+                        )
+                        Phase3ProductivityControlsCard(
+                            context = context,
+                            dndDirection = dndDirection,
+                            onSelectDndDirection = { repository.setDndSyncDirection(it) },
+                            lowBatteryThreshold = lowBatteryThreshold,
+                            onSetLowBatteryThreshold = { repository.setLowBatteryThreshold(it) },
+                            storageStatus = storageStatus,
+                            onRefreshStorage = { repository.refreshStorageStatus() },
+                            screenshotEnabled = screenshotConfig.enabled,
+                            screenshotAutoCopy = screenshotConfig.autoCopyToClipboard,
+                            onUpdateScreenshotConfig = { en, copy -> repository.updateScreenshotConfig(en, copy) },
+                            backupStatus = scheduledBackupStatus,
+                            onUpdateBackupConfig = { repository.updateScheduledBackupConfig(it) },
+                            onRunBackupNow = { repository.runScheduledBackupNow() },
+                            onRequestMediaPermission = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    multiPermLauncher.launch(arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO))
+                                }
+                            }
+                        )
+                    }
                 )
 
                 NavSection.AIRDROP -> AirDropTabContent(
@@ -384,7 +462,26 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     onUpdateSettings = { repository.updateSettings(it) },
                     onRequestRuntimePermissions = { perms -> multiPermLauncher.launch(perms) },
                     onRequestResetTrust = { showResetConfirmDialog = true },
-                    onOpenWhatsNew = { repository.openWhatsNew() }
+                    onOpenWhatsNew = { repository.openWhatsNew() },
+                    phase3SettingsContent = {
+                        PerAppNotificationFilterAndDialerCard(
+                            context = context,
+                            apps = appFilters,
+                            requireDialConfirmation = requireDialConfirmation,
+                            onToggleAppAllowed = { pkg, allowed -> repository.setAppNotificationAllowed(pkg, allowed) },
+                            onRefreshApps = { repository.refreshInstalledApps() },
+                            onToggleRequireDialConfirmation = { repository.setRequireDialConfirmation(it) },
+                            onRequestCallPermissions = {
+                                multiPermLauncher.launch(
+                                    arrayOf(
+                                        Manifest.permission.READ_CALL_LOG,
+                                        Manifest.permission.CALL_PHONE,
+                                        Manifest.permission.READ_CONTACTS
+                                    )
+                                )
+                            }
+                        )
+                    }
                 )
 
                 NavSection.SECURITY -> SecurityAndDevicesTab(
@@ -566,7 +663,8 @@ private fun ContinuityHubContent(
     onReverseAudioVolume: (Float) -> Unit,
     onReverseAudioMute: () -> Unit,
     onReverseAudioRoute: (AudioOutputRoute) -> Unit,
-    onUpdateProximityLockPolicy: ((ProximityLockPolicy) -> ProximityLockPolicy) -> Unit
+    onUpdateProximityLockPolicy: ((ProximityLockPolicy) -> ProximityLockPolicy) -> Unit,
+    phase3Content: @Composable ColumnScope.() -> Unit = {}
 ) {
     val notifEnabled = remember(refreshKey) {
         NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
@@ -765,6 +863,12 @@ private fun ContinuityHubContent(
                 state = proximityAutoLockState,
                 onUpdatePolicy = onUpdateProximityLockPolicy
             )
+        }
+
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                phase3Content()
+            }
         }
 
         if (!notifEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1744,7 +1848,8 @@ private fun SettingsAndPermissionsTab(
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onRequestRuntimePermissions: (Array<String>) -> Unit,
     onRequestResetTrust: () -> Unit,
-    onOpenWhatsNew: () -> Unit
+    onOpenWhatsNew: () -> Unit,
+    phase3SettingsContent: @Composable () -> Unit = {}
 ) {
     val notifListenerEnabled = remember(refreshKey) {
         NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
@@ -1842,6 +1947,10 @@ private fun SettingsAndPermissionsTab(
                     }
                 }
             }
+        }
+
+        item {
+            phase3SettingsContent()
         }
 
         // Reset & Re-Pair Card

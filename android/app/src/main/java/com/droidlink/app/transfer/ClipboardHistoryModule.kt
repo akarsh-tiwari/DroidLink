@@ -11,12 +11,20 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.util.Base64
+import com.droidlink.app.productivity.db.DroidLinkProductivityDatabase
+import com.droidlink.app.productivity.db.LwwSyncMerger
+import com.droidlink.app.productivity.db.PinnedSnippetDao
+import com.droidlink.app.productivity.db.PinnedSnippetEntity
+import com.droidlink.app.protocol.ClipboardFileHandlePayload
+import com.droidlink.app.protocol.ClipboardFilePullPayload
 import com.droidlink.app.protocol.ClipboardHistoryResponsePayload
+import com.droidlink.app.protocol.ClipboardPinnedSyncPayload
 import com.droidlink.app.protocol.ClipboardPushPayload
 import com.droidlink.app.protocol.ClipboardSyncRequestPayload
 import com.droidlink.app.protocol.DroidLinkFeatureModule
 import com.droidlink.app.protocol.DroidLinkTransportRouter
 import com.droidlink.app.protocol.MessageTypes
+import com.droidlink.app.protocol.PinnedSnippetItem
 import com.droidlink.app.protocol.ProtocolCodec
 import com.droidlink.app.protocol.RawWireEnvelope
 import kotlinx.coroutines.CoroutineScope
@@ -28,19 +36,24 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.builtins.ListSerializer
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Bidirectional Android <-> Mac Clipboard Sync:
+ * Bidirectional Android <-> Mac Universal Clipboard Sync:
  * - Text, URL, and image sync with SHA-256 loop prevention
  * - Sensitive / password-manager exclusion via ClipDescription.EXTRA_IS_SENSITIVE
  * - Persistent 20-item searchable Clipboard History
- * - Quick Settings Tile trigger for instant manual push even when app is backgrounded
+ * - Phase 3 (#12): Persistent synced Pinned Snippets (Room-backed, searchable, 1-tap copy)
+ * - Phase 3 (#12): Cross-device File Copy-Paste via lightweight metadata handles + Phase 1 chunked pull
  */
 class ClipboardHistoryModule(
     context: Context,
-    private val router: DroidLinkTransportRouter
+    private val router: DroidLinkTransportRouter,
+    private val pinnedDao: PinnedSnippetDao = DroidLinkProductivityDatabase.getInstance(context).pinnedSnippetDao(),
+    var onServeLocalFileHandle: (suspend (File, ClipboardFileHandlePayload, String?) -> Unit)? = null
 ) : DroidLinkFeatureModule {
 
     private val appContext = context.applicationContext
@@ -51,11 +64,25 @@ class ClipboardHistoryModule(
     override val handledTypes: Set<String> = setOf(
         MessageTypes.CLIPBOARD_PUSH,
         MessageTypes.CLIPBOARD_SYNC_REQUEST,
-        MessageTypes.CLIPBOARD_HISTORY_RESPONSE
+        MessageTypes.CLIPBOARD_HISTORY_RESPONSE,
+        MessageTypes.CLIPBOARD_PINNED_SYNC,
+        MessageTypes.CLIPBOARD_FILE_HANDLE,
+        MessageTypes.CLIPBOARD_FILE_PULL
     )
 
     private val _history = MutableStateFlow<List<ClipboardPushPayload>>(emptyList())
     val history: StateFlow<List<ClipboardPushPayload>> = _history.asStateFlow()
+
+    private val _pinnedSnippets = MutableStateFlow<List<PinnedSnippetItem>>(emptyList())
+    val pinnedSnippets: StateFlow<List<PinnedSnippetItem>> = _pinnedSnippets.asStateFlow()
+
+    private val _remoteFileHandle = MutableStateFlow<ClipboardFileHandlePayload?>(null)
+    val remoteFileHandle: StateFlow<ClipboardFileHandlePayload?> = _remoteFileHandle.asStateFlow()
+
+    private val _localFileHandle = MutableStateFlow<ClipboardFileHandlePayload?>(null)
+    val localFileHandle: StateFlow<ClipboardFileHandlePayload?> = _localFileHandle.asStateFlow()
+
+    private val stagedLocalFiles = ConcurrentHashMap<String, Pair<ClipboardFileHandlePayload, File>>()
 
     @Volatile
     var autoSyncEnabled: Boolean = true
@@ -75,6 +102,11 @@ class ClipboardHistoryModule(
     init {
         loadHistory()
         ClipboardTileBridge.attach(this)
+        scope.launch {
+            pinnedDao.observeActiveSnippets().collect { entities ->
+                _pinnedSnippets.value = entities.map { it.toWire() }
+            }
+        }
     }
 
     fun startMonitoring() {
@@ -93,6 +125,114 @@ class ClipboardHistoryModule(
                 item.sourceApp?.lowercase()?.contains(q) == true ||
                 item.mimeType.lowercase().contains(q)
         }
+    }
+
+    fun searchPinnedSnippets(query: String): List<PinnedSnippetItem> {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return _pinnedSnippets.value
+        return _pinnedSnippets.value.filter { item ->
+            item.title.lowercase().contains(q) || item.text.lowercase().contains(q)
+        }
+    }
+
+    suspend fun pinSnippet(title: String, text: String, snippetId: String = UUID.randomUUID().toString()): PinnedSnippetItem {
+        val cleanText = text.trim()
+        val cleanTitle = title.trim().ifEmpty { cleanText.lines().firstOrNull()?.take(36).orEmpty().ifEmpty { "Snippet" } }
+        val item = PinnedSnippetItem(
+            snippetId = snippetId,
+            title = cleanTitle,
+            text = cleanText,
+            updatedAtMs = System.currentTimeMillis(),
+            isDeleted = false
+        )
+        pinnedDao.upsert(PinnedSnippetEntity.fromWire(item))
+        router.send(
+            type = MessageTypes.CLIPBOARD_PINNED_SYNC,
+            payload = ClipboardPinnedSyncPayload(snippets = listOf(item), fullSync = false),
+            serializer = ClipboardPinnedSyncPayload.serializer()
+        )
+        return item
+    }
+
+    suspend fun unpinSnippet(snippetId: String) {
+        val existing = pinnedDao.getById(snippetId) ?: return
+        val tombstone = existing.copy(isDeleted = true, updatedAtMs = System.currentTimeMillis())
+        pinnedDao.upsert(tombstone)
+        router.send(
+            type = MessageTypes.CLIPBOARD_PINNED_SYNC,
+            payload = ClipboardPinnedSyncPayload(snippets = listOf(tombstone.toWire()), fullSync = false),
+            serializer = ClipboardPinnedSyncPayload.serializer()
+        )
+    }
+
+    fun copyPinnedSnippet(item: PinnedSnippetItem, alsoPushToMac: Boolean = true) {
+        val payload = ClipboardPushPayload(
+            entryId = UUID.randomUUID().toString(),
+            mimeType = "text/plain",
+            text = item.text,
+            imageBase64 = null,
+            timestamp = System.currentTimeMillis(),
+            sourceApp = "DroidLink Pinned"
+        )
+        applyToAndroidClipboard(payload)
+        recordEntry(payload)
+        if (alsoPushToMac) {
+            scope.launch {
+                router.send(
+                    type = MessageTypes.CLIPBOARD_PUSH,
+                    payload = payload,
+                    serializer = ClipboardPushPayload.serializer()
+                )
+            }
+        }
+    }
+
+    suspend fun syncAllPinnedSnippets(targetDeviceId: String? = null) {
+        val all = pinnedDao.getAllIncludingDeleted().map { it.toWire() }
+        router.send(
+            type = MessageTypes.CLIPBOARD_PINNED_SYNC,
+            payload = ClipboardPinnedSyncPayload(snippets = all, fullSync = true),
+            serializer = ClipboardPinnedSyncPayload.serializer(),
+            targetDeviceId = targetDeviceId
+        )
+    }
+
+    /**
+     * Stages a local Android file as a cross-device clipboard file handle so macOS can pull it on paste.
+     */
+    suspend fun stageLocalFileHandle(file: File, mimeType: String = "application/octet-stream"): ClipboardFileHandlePayload {
+        val sha = sha256FileHex(file)
+        val handle = ClipboardFileHandlePayload(
+            handleId = UUID.randomUUID().toString(),
+            fileName = file.name,
+            mimeType = mimeType,
+            sizeBytes = file.length(),
+            sha256 = sha,
+            sourcePlatform = "android",
+            createdAtMs = System.currentTimeMillis()
+        )
+        stagedLocalFiles[handle.handleId] = handle to file
+        _localFileHandle.value = handle
+        router.send(
+            type = MessageTypes.CLIPBOARD_FILE_HANDLE,
+            payload = handle,
+            serializer = ClipboardFileHandlePayload.serializer()
+        )
+        return handle
+    }
+
+    /**
+     * Requests macOS to transmit the currently copied file over the Phase 1 chunked transfer engine.
+     */
+    suspend fun requestPullRemoteFile(handle: ClipboardFileHandlePayload? = _remoteFileHandle.value): String? {
+        val target = handle ?: return null
+        val transferId = UUID.randomUUID().toString()
+        router.send(
+            type = MessageTypes.CLIPBOARD_FILE_PULL,
+            payload = ClipboardFilePullPayload(handleId = target.handleId, transferId = transferId),
+            serializer = ClipboardFilePullPayload.serializer()
+        )
+        return transferId
     }
 
     fun pushCurrentClipboardToMac() {
@@ -188,11 +328,34 @@ class ClipboardHistoryModule(
                     serializer = ClipboardHistoryResponsePayload.serializer(),
                     targetDeviceId = envelope.deviceId
                 )
+                syncAllPinnedSnippets(targetDeviceId = envelope.deviceId)
             }
 
             MessageTypes.CLIPBOARD_HISTORY_RESPONSE -> {
                 val resp = ProtocolCodec.decodePayload(envelope, ClipboardHistoryResponsePayload.serializer())
                 resp.entries.reversed().forEach { recordEntry(it) }
+            }
+
+            MessageTypes.CLIPBOARD_PINNED_SYNC -> {
+                val sync = ProtocolCodec.decodePayload(envelope, ClipboardPinnedSyncPayload.serializer())
+                for (remote in sync.snippets) {
+                    val local = pinnedDao.getById(remote.snippetId)
+                    val merged = LwwSyncMerger.mergeSnippet(local, PinnedSnippetEntity.fromWire(remote))
+                    pinnedDao.upsert(merged)
+                }
+            }
+
+            MessageTypes.CLIPBOARD_FILE_HANDLE -> {
+                val handle = ProtocolCodec.decodePayload(envelope, ClipboardFileHandlePayload.serializer())
+                _remoteFileHandle.value = handle
+            }
+
+            MessageTypes.CLIPBOARD_FILE_PULL -> {
+                val req = ProtocolCodec.decodePayload(envelope, ClipboardFilePullPayload.serializer())
+                val staged = stagedLocalFiles[req.handleId]
+                if (staged != null && staged.second.exists()) {
+                    onServeLocalFileHandle?.invoke(staged.second, staged.first, req.transferId)
+                }
             }
         }
     }
@@ -263,6 +426,19 @@ class ClipboardHistoryModule(
     private fun sha256Hex(value: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun sha256FileHex(file: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(16 * 1024)
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                md.update(buf, 0, read)
+            }
+        }
+        return md.digest().joinToString("") { "%02x".format(it) }
     }
 
     companion object {

@@ -684,6 +684,102 @@
         "connectionPriority": "integer"
       }
     },
+    "installed_apps_request": {
+      "direction": "mac->android",
+      "payload": { "includeIcons": "boolean" }
+    },
+    "installed_apps_response": {
+      "direction": "android->mac",
+      "payload": { "apps": "array<{ packageName: string, appName: string, allowed: boolean, iconBase64: string | null, updatedAtMs: integer }>" }
+    },
+    "notification_filter_sync": {
+      "direction": "bidirectional",
+      "payload": { "rules": "array<{ packageName: string, allowed: boolean, updatedAtMs: integer }>", "replaceAll": "boolean" }
+    },
+    "call_history_request": {
+      "direction": "mac->android",
+      "payload": { "limit": "integer", "offset": "integer" }
+    },
+    "call_history_response": {
+      "direction": "android->mac",
+      "payload": { "entries": "array<{ callId: string, phoneNumber: string, contactName: string | null, callType: string, timestamp: integer, durationSeconds: integer }>", "offset": "integer", "limit": "integer", "hasMore": "boolean", "permissionGranted": "boolean" }
+    },
+    "call_dial_result": {
+      "direction": "android->mac",
+      "payload": { "phoneNumber": "string", "accepted": "boolean", "awaitingConfirmation": "boolean", "permissionMissing": "boolean", "message": "string | null" }
+    },
+    "dnd_sync_config": {
+      "direction": "bidirectional",
+      "payload": { "direction": "bidirectional | phone_to_mac | mac_to_phone | off" }
+    },
+    "storage_status_request": {
+      "direction": "mac->android",
+      "payload": { "includeMediaEstimate": "boolean" }
+    },
+    "storage_status_response": {
+      "direction": "android->mac",
+      "payload": { "internalTotalBytes": "integer", "internalUsedBytes": "integer", "internalFreeBytes": "integer", "externalTotalBytes": "integer", "externalUsedBytes": "integer", "externalFreeBytes": "integer", "photosMediaBytes": "integer", "batteryLevelPercent": "integer", "isCharging": "boolean", "batteryHealth": "string", "temperatureC": "number | null", "lowBatteryThresholdPercent": "integer", "sampledAtMs": "integer" }
+    },
+    "low_battery_alert": {
+      "direction": "android->mac",
+      "payload": { "levelPercent": "integer", "thresholdPercent": "integer", "isCharging": "boolean", "temperatureC": "number | null", "cycleId": "string", "timestampMs": "integer" }
+    },
+    "clipboard_pinned_sync": {
+      "direction": "bidirectional",
+      "payload": { "snippets": "array<{ snippetId: string, title: string, text: string, updatedAtMs: integer, isDeleted: boolean }>", "fullSync": "boolean" }
+    },
+    "clipboard_file_handle": {
+      "direction": "bidirectional",
+      "payload": { "handleId": "string", "fileName": "string", "mimeType": "string", "sizeBytes": "integer", "sha256": "string", "sourcePlatform": "macos | android", "createdAtMs": "integer" }
+    },
+    "clipboard_file_pull": {
+      "direction": "bidirectional",
+      "payload": { "handleId": "string", "transferId": "string | null" }
+    },
+    "find_mac_ring": {
+      "direction": "android->mac",
+      "payload": { "durationSeconds": "integer", "overrideMute": "boolean", "message": "string | null" }
+    },
+    "find_mac_stop": {
+      "direction": "bidirectional",
+      "payload": { "reason": "string | null" }
+    },
+    "find_mac_ack": {
+      "direction": "mac->android",
+      "payload": { "ringing": "boolean", "previousVolumePercent": "integer | null", "wasMuted": "boolean | null" }
+    },
+    "screenshot_push": {
+      "direction": "android->mac",
+      "payload": { "screenshotId": "string", "fileName": "string", "mimeType": "string", "sizeBytes": "integer", "timestampMs": "integer", "previewBase64": "string | null", "imageBase64": "string | null", "transferId": "string | null", "autoCopyToClipboard": "boolean" }
+    },
+    "screenshot_config": {
+      "direction": "bidirectional",
+      "payload": { "enabled": "boolean", "autoCopyToClipboard": "boolean" }
+    },
+    "notes_sync_request": {
+      "direction": "bidirectional",
+      "payload": { "sinceTimestampMs": "integer | null" }
+    },
+    "notes_sync_response": {
+      "direction": "bidirectional",
+      "payload": { "notes": "array<{ noteId: string, title: string, bodyMarkdown: string, updatedAtMs: integer, createdAtMs: integer, isPinned: boolean, isDeleted: boolean, authorDeviceId: string }>" }
+    },
+    "note_upsert": {
+      "direction": "bidirectional",
+      "payload": { "note": "QuickNoteItem" }
+    },
+    "note_delete": {
+      "direction": "bidirectional",
+      "payload": { "noteId": "string", "deletedAtMs": "integer" }
+    },
+    "scheduled_backup_config": {
+      "direction": "bidirectional",
+      "payload": { "enabled": "boolean", "windowStartHour": "integer", "windowStartMinute": "integer", "windowEndHour": "integer", "windowEndMinute": "integer", "wifiOnly": "boolean", "requiresCharging": "boolean", "includePhotos": "boolean", "includeFolders": "boolean" }
+    },
+    "scheduled_backup_manifest_sync": {
+      "direction": "bidirectional",
+      "payload": { "entries": "array<{ mediaKey: string, fileName: string, relativePath: string, sha256: string, sizeBytes: integer, modifiedMs: integer, backedUpAtMs: integer }>", "totalBackedUpCount": "integer", "lastRunTimestampMs": "integer | null" }
+    },
     "error": {
       "direction": "bidirectional",
       "payload": {

@@ -6,8 +6,11 @@ import UniformTypeIdentifiers
 public enum DashboardSection: String, CaseIterable, Identifiable, Hashable {
     case overview = "Overview & Radar"
     case messages = "Messages (SMS)"
+    case dialer = "Dialer & Call History"
     case notifications = "Notifications & Calls"
-    case clipboard = "Clipboard History"
+    case clipboard = "Clipboard & Snippets"
+    case quickNotes = "Shared Quick Notes"
+    case storage = "Storage & Battery"
     case files = "Files & Auto-Backup"
     case mediaAndRemote = "Media & Remote"
     case iphoneWebShare = "iPhone Web Share"
@@ -19,8 +22,11 @@ public enum DashboardSection: String, CaseIterable, Identifiable, Hashable {
         switch self {
         case .overview: return "dot.radiowaves.left.and.right"
         case .messages: return "message.fill"
+        case .dialer: return "phone.fill"
         case .notifications: return "bell.badge.fill"
         case .clipboard: return "doc.on.clipboard.fill"
+        case .quickNotes: return "note.text"
+        case .storage: return "internaldrive.fill"
         case .files: return "folder.fill"
         case .mediaAndRemote: return "play.tv.fill"
         case .iphoneWebShare: return "qrcode"
@@ -147,6 +153,13 @@ public struct DashboardWindowView: View {
                 SmsAndCallView(module: appState.smsAndCall, deviceId: deviceId)
             }
 
+        case .dialer:
+            if deviceId.isEmpty {
+                emptyPairPrompt
+            } else {
+                MacDialerAndCallHistoryView(module: appState.smsAndCall, deviceId: deviceId)
+            }
+
         case .notifications:
             VStack(spacing: 12) {
                 if !deviceId.isEmpty {
@@ -158,7 +171,20 @@ public struct DashboardWindowView: View {
             }
 
         case .clipboard:
-            ClipboardHistoryView(module: appState.clipboard)
+            VStack(spacing: 0) {
+                PinnedSnippetsAndFileClipboardView(module: appState.clipboard, deviceId: deviceId)
+                ClipboardHistoryView(module: appState.clipboard)
+            }
+
+        case .quickNotes:
+            SharedQuickNotesView(module: appState.quickNotes, deviceId: deviceId)
+
+        case .storage:
+            if deviceId.isEmpty {
+                emptyPairPrompt
+            } else {
+                StorageAndBatteryDashboardView(module: appState.systemSync, deviceId: deviceId)
+            }
 
         case .files:
             if deviceId.isEmpty {
@@ -369,7 +395,7 @@ public struct DashboardWindowView: View {
 
                 Divider()
 
-                VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 14) {
                     Text("Transfer & Continuity Preferences")
                         .font(.headline)
                     Toggle("Auto-Accept Files from Trusted Paired Devices", isOn: $appState.fileSync.autoAcceptTrustedDevices)
@@ -377,6 +403,18 @@ public struct DashboardWindowView: View {
                     Text("Photo Backup Folder: ~/Pictures/DroidLink Backup")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+
+                    AppNotificationFilterSettingsView(
+                        module: appState.notifications,
+                        deviceId: appState.effectiveDeviceId ?? ""
+                    )
+
+                    Phase3AutomationSettingsView(
+                        systemSync: appState.systemSync,
+                        screenshots: appState.screenshotAutoPush,
+                        scheduledBackup: appState.scheduledBackup,
+                        deviceId: appState.effectiveDeviceId ?? ""
+                    )
 
                     HStack {
                         Button("What's New in v2.5.0") {

@@ -23,6 +23,10 @@ public final class DroidLinkAppState: ObservableObject {
     public let avBridge: VirtualAvBridge
     public let bleProximity: BleProximityEngine
     public let parallelChunkedTransfer: ParallelChunkedTransferEngine
+    public let findMyMac: FindMyMacModule
+    public let screenshotAutoPush: ScreenshotAutoPushModule
+    public let quickNotes: QuickNotesModule
+    public let scheduledBackup: ScheduledBackupModule
     public let webCompanion: LocalWebCompanionServer
 
     public init(
@@ -63,6 +67,10 @@ public final class DroidLinkAppState: ObservableObject {
         self.avBridge = VirtualAvBridge(router: engine)
         self.bleProximity = BleProximityEngine(router: engine)
         self.parallelChunkedTransfer = ParallelChunkedTransferEngine(router: engine)
+        self.findMyMac = FindMyMacModule(router: engine)
+        self.screenshotAutoPush = ScreenshotAutoPushModule(router: engine)
+        self.quickNotes = QuickNotesModule(router: engine)
+        self.scheduledBackup = ScheduledBackupModule(router: engine)
 
         self.webCompanion = LocalWebCompanionServer(
             clipboardModule: clipboard,
@@ -71,6 +79,23 @@ public final class DroidLinkAppState: ObservableObject {
                 trustStore.pairedDevices.map(\.deviceId)
             }
         )
+
+        self.clipboard.onServeLocalFileHandle = { [weak self] fileURL, targetDeviceId, transferId in
+            guard let self else { return }
+            let peer = self.trustStore.device(for: targetDeviceId)
+            let host = peer?.lastKnownIp ?? ""
+            if !host.isEmpty {
+                _ = self.parallelChunkedTransfer.sendFile(
+                    url: fileURL,
+                    peerDeviceId: targetDeviceId,
+                    peerName: peer?.deviceName ?? "Android",
+                    peerHost: host,
+                    existingTransferId: transferId
+                )
+            } else {
+                self.fileSync.sendFiles([fileURL], toDeviceId: targetDeviceId)
+            }
+        }
 
         [
             notifications as DroidLinkFeatureModule,
@@ -82,7 +107,11 @@ public final class DroidLinkAppState: ObservableObject {
             systemSync,
             avBridge,
             bleProximity,
-            parallelChunkedTransfer
+            parallelChunkedTransfer,
+            findMyMac,
+            screenshotAutoPush,
+            quickNotes,
+            scheduledBackup
         ].forEach { engine.register(module: $0) }
 
         self.selectedDeviceId = trustStore.pairedDevices.first?.deviceId

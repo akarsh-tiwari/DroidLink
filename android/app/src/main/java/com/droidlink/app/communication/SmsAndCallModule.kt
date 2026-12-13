@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.provider.CallLog
 import android.provider.ContactsContract
 import android.provider.Telephony
 import android.telecom.TelecomManager
@@ -20,6 +21,10 @@ import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
 import com.droidlink.app.protocol.CallDialPayload
+import com.droidlink.app.protocol.CallDialResultPayload
+import com.droidlink.app.protocol.CallHistoryEntry
+import com.droidlink.app.protocol.CallHistoryRequestPayload
+import com.droidlink.app.protocol.CallHistoryResponsePayload
 import com.droidlink.app.protocol.CallMissedAlertPayload
 import com.droidlink.app.protocol.CallMutePayload
 import com.droidlink.app.protocol.CallStatePayload
@@ -39,6 +44,9 @@ import com.droidlink.app.protocol.SmsThreadsResponsePayload
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -70,8 +78,48 @@ class SmsAndCallModule(
         MessageTypes.CALL_ANSWER,
         MessageTypes.CALL_DECLINE,
         MessageTypes.CALL_END,
-        MessageTypes.CALL_MUTE
+        MessageTypes.CALL_MUTE,
+        MessageTypes.CALL_HISTORY_REQUEST
     )
+
+    private val _requireDialConfirmation = MutableStateFlow(false)
+    val requireDialConfirmation: StateFlow<Boolean> = _requireDialConfirmation.asStateFlow()
+
+    private val _pendingDialRequest = MutableStateFlow<String?>(null)
+    val pendingDialRequest: StateFlow<String?> = _pendingDialRequest.asStateFlow()
+
+    fun setRequireDialConfirmation(enabled: Boolean) {
+        _requireDialConfirmation.value = enabled
+    }
+
+    fun confirmPendingDial() {
+        val number = _pendingDialRequest.value ?: return
+        _pendingDialRequest.value = null
+        scope.launch {
+            val result = dialPhoneNumber(number, forceConfirmed = true)
+            router.send(
+                type = MessageTypes.CALL_DIAL_RESULT,
+                payload = result,
+                serializer = CallDialResultPayload.serializer()
+            )
+        }
+    }
+
+    fun cancelPendingDial() {
+        val number = _pendingDialRequest.value ?: return
+        _pendingDialRequest.value = null
+        scope.launch {
+            router.send(
+                type = MessageTypes.CALL_DIAL_RESULT,
+                payload = CallDialResultPayload(
+                    phoneNumber = number,
+                    accepted = false,
+                    message = "Call cancelled on Android"
+                ),
+                serializer = CallDialResultPayload.serializer()
+            )
+        }
+    }
 
     private val contactNameCache = ConcurrentHashMap<String, String>()
     private var smsReceivedReceiver: BroadcastReceiver? = null
@@ -146,7 +194,24 @@ class SmsAndCallModule(
 
             MessageTypes.CALL_DIAL -> {
                 val req = ProtocolCodec.decodePayload(envelope, CallDialPayload.serializer())
-                dialPhoneNumber(req.phoneNumber)
+                val result = dialPhoneNumber(req.phoneNumber, forceConfirmed = req.confirmed && !_requireDialConfirmation.value)
+                router.send(
+                    type = MessageTypes.CALL_DIAL_RESULT,
+                    payload = result,
+                    serializer = CallDialResultPayload.serializer(),
+                    targetDeviceId = envelope.deviceId
+                )
+            }
+
+            MessageTypes.CALL_HISTORY_REQUEST -> {
+                val req = ProtocolCodec.decodePayload(envelope, CallHistoryRequestPayload.serializer())
+                val resp = queryCallHistory(limit = req.limit, offset = req.offset)
+                router.send(
+                    type = MessageTypes.CALL_HISTORY_RESPONSE,
+                    payload = resp,
+                    serializer = CallHistoryResponsePayload.serializer(),
+                    targetDeviceId = envelope.deviceId
+                )
             }
 
             MessageTypes.CALL_ANSWER -> answerIncomingCall()
@@ -556,19 +621,148 @@ class SmsAndCallModule(
 
     // MARK: - Call Dial, Answer, Decline, End & Missed Call Detection
 
+    /**
+     * Phase 3 (#5): Queries Android CallLog.Calls with pagination (`limit`, `offset`) and contact lookup.
+     */
+    fun queryCallHistory(limit: Int = 50, offset: Int = 0): CallHistoryResponsePayload {
+        val safeLimit = limit.coerceIn(1, 200)
+        val safeOffset = offset.coerceAtLeast(0)
+        if (!hasPermission(Manifest.permission.READ_CALL_LOG)) {
+            return CallHistoryResponsePayload(
+                entries = emptyList(),
+                offset = safeOffset,
+                limit = safeLimit,
+                hasMore = false,
+                permissionGranted = false
+            )
+        }
+
+        val allEntries = mutableListOf<CallHistoryEntry>()
+        val projection = arrayOf(
+            CallLog.Calls._ID,
+            CallLog.Calls.NUMBER,
+            CallLog.Calls.CACHED_NAME,
+            CallLog.Calls.TYPE,
+            CallLog.Calls.DATE,
+            CallLog.Calls.DURATION
+        )
+
+        runCatching {
+            appContext.contentResolver.query(
+                CallLog.Calls.CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${CallLog.Calls.DATE} DESC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndex(CallLog.Calls._ID)
+                val numCol = cursor.getColumnIndex(CallLog.Calls.NUMBER)
+                val nameCol = cursor.getColumnIndex(CallLog.Calls.CACHED_NAME)
+                val typeCol = cursor.getColumnIndex(CallLog.Calls.TYPE)
+                val dateCol = cursor.getColumnIndex(CallLog.Calls.DATE)
+                val durCol = cursor.getColumnIndex(CallLog.Calls.DURATION)
+
+                var rowIndex = 0
+                val targetEnd = safeOffset + safeLimit + 1
+                while (cursor.moveToNext() && rowIndex < targetEnd) {
+                    if (rowIndex >= safeOffset) {
+                        val callId = if (idCol >= 0) cursor.getString(idCol) else rowIndex.toString()
+                        val number = if (numCol >= 0) cursor.getString(numCol).orEmpty() else ""
+                        val cachedName = if (nameCol >= 0) cursor.getString(nameCol)?.takeIf { it.isNotBlank() } else null
+                        val rawType = if (typeCol >= 0) cursor.getInt(typeCol) else CallLog.Calls.INCOMING_TYPE
+                        val date = if (dateCol >= 0) cursor.getLong(dateCol) else 0L
+                        val duration = if (durCol >= 0) cursor.getLong(durCol) else 0L
+
+                        allEntries.add(
+                            CallHistoryEntry(
+                                callId = callId,
+                                phoneNumber = number.ifBlank { "Unknown" },
+                                contactName = cachedName ?: resolveContactName(number),
+                                callType = mapCallLogType(rawType),
+                                timestamp = date,
+                                durationSeconds = duration.coerceAtLeast(0L)
+                            )
+                        )
+                    }
+                    rowIndex++
+                }
+            }
+        }
+
+        val hasMore = allEntries.size > safeLimit
+        val page = if (hasMore) allEntries.take(safeLimit) else allEntries
+        return CallHistoryResponsePayload(
+            entries = page,
+            offset = safeOffset,
+            limit = safeLimit,
+            hasMore = hasMore,
+            permissionGranted = true
+        )
+    }
+
     @SuppressLint("MissingPermission")
-    private fun dialPhoneNumber(phoneNumber: String) {
-        val uri = Uri.fromParts("tel", phoneNumber, null)
+    internal fun dialPhoneNumber(phoneNumber: String, forceConfirmed: Boolean = true): CallDialResultPayload {
+        val sanitized = phoneNumber.filter { it.isDigit() || it in "+*#-" }.trim()
+        if (sanitized.isEmpty()) {
+            return CallDialResultPayload(
+                phoneNumber = phoneNumber,
+                accepted = false,
+                message = "Invalid phone number"
+            )
+        }
+        if (_requireDialConfirmation.value && !forceConfirmed) {
+            _pendingDialRequest.value = sanitized
+            return CallDialResultPayload(
+                phoneNumber = sanitized,
+                accepted = false,
+                awaitingConfirmation = true,
+                message = "Waiting for confirmation on Android"
+            )
+        }
+        val uri = Uri.fromParts("tel", sanitized, null)
         if (hasPermission(Manifest.permission.CALL_PHONE)) {
-            runCatching {
+            val placed = runCatching {
                 telecomManager.placeCall(uri, null)
-                return
+                true
+            }.getOrDefault(false)
+            if (placed) {
+                return CallDialResultPayload(
+                    phoneNumber = sanitized,
+                    accepted = true,
+                    message = "Dialing $sanitized"
+                )
+            }
+            val callIntent = Intent(Intent.ACTION_CALL, uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val started = runCatching { appContext.startActivity(callIntent); true }.getOrDefault(false)
+            if (started) {
+                return CallDialResultPayload(
+                    phoneNumber = sanitized,
+                    accepted = true,
+                    message = "Dialing $sanitized"
+                )
             }
         }
         val dialIntent = Intent(Intent.ACTION_DIAL, uri).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { appContext.startActivity(dialIntent) }
+        return CallDialResultPayload(
+            phoneNumber = sanitized,
+            accepted = false,
+            permissionMissing = true,
+            message = "CALL_PHONE permission missing — opened Android dialer with $sanitized"
+        )
+    }
+
+    companion object {
+        fun mapCallLogType(rawType: Int): String = when (rawType) {
+            CallLog.Calls.OUTGOING_TYPE -> "outgoing"
+            CallLog.Calls.MISSED_TYPE -> "missed"
+            CallLog.Calls.REJECTED_TYPE, CallLog.Calls.BLOCKED_TYPE -> "rejected"
+            else -> "incoming"
+        }
     }
 
     @SuppressLint("MissingPermission")

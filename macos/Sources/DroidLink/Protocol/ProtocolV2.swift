@@ -137,6 +137,48 @@ public enum MessageType: String, Codable, CaseIterable, Sendable {
     case proximityUnlockChallenge = "proximity_unlock_challenge"
     case proximityUnlockResponse = "proximity_unlock_response"
 
+    // Phase 3 (#4 & #14): Per-App Notification Filter & Rich Notification Actions
+    case installedAppsRequest = "installed_apps_request"
+    case installedAppsResponse = "installed_apps_response"
+    case notificationFilterSync = "notification_filter_sync"
+
+    // Phase 3 (#5): Mac Dialer & Synced Call History
+    case callHistoryRequest = "call_history_request"
+    case callHistoryResponse = "call_history_response"
+    case callDialResult = "call_dial_result"
+
+    // Phase 3 (#8): Bidirectional DND / Focus Mode Sync
+    case dndSyncConfig = "dnd_sync_config"
+
+    // Phase 3 (#11): Low-Battery Alert & Storage Dashboard
+    case storageStatusRequest = "storage_status_request"
+    case storageStatusResponse = "storage_status_response"
+    case lowBatteryAlert = "low_battery_alert"
+
+    // Phase 3 (#12): Pinned Clipboard Snippets & Cross-Device File Copy-Paste
+    case clipboardPinnedSync = "clipboard_pinned_sync"
+    case clipboardFileHandle = "clipboard_file_handle"
+    case clipboardFilePull = "clipboard_file_pull"
+
+    // Phase 3 (#13): Find My Mac
+    case findMacRing = "find_mac_ring"
+    case findMacStop = "find_mac_stop"
+    case findMacAck = "find_mac_ack"
+
+    // Phase 3 (#16): Screenshot Auto-Push
+    case screenshotPush = "screenshot_push"
+    case screenshotConfig = "screenshot_config"
+
+    // Phase 3 (#18): Shared Quick Notes
+    case notesSyncRequest = "notes_sync_request"
+    case notesSyncResponse = "notes_sync_response"
+    case noteUpsert = "note_upsert"
+    case noteDelete = "note_delete"
+
+    // Phase 3 (#19): Scheduled Auto-Backup
+    case scheduledBackupConfig = "scheduled_backup_config"
+    case scheduledBackupManifestSync = "scheduled_backup_manifest_sync"
+
     // Error
     case error = "error"
 }
@@ -528,11 +570,21 @@ public struct NotificationActionItem: Codable, Equatable, Identifiable, Sendable
     public let id: String
     public let title: String
     public let isReply: Bool
+    public let semanticAction: String?
 
-    public init(id: String, title: String, isReply: Bool) {
+    public init(id: String, title: String, isReply: Bool, semanticAction: String? = nil) {
         self.id = id
         self.title = title
         self.isReply = isReply
+        self.semanticAction = semanticAction
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.isReply = try c.decode(Bool.self, forKey: .isReply)
+        self.semanticAction = try c.decodeIfPresent(String.self, forKey: .semanticAction)
     }
 }
 
@@ -695,10 +747,19 @@ public struct CallStatePayload: Codable, Equatable, Sendable {
 public struct CallDialPayload: Codable, Sendable {
     public let phoneNumber: String
     public let simSlot: Int?
+    public let confirmed: Bool
 
-    public init(phoneNumber: String, simSlot: Int? = nil) {
+    public init(phoneNumber: String, simSlot: Int? = nil, confirmed: Bool = true) {
         self.phoneNumber = phoneNumber
         self.simSlot = simSlot
+        self.confirmed = confirmed
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.phoneNumber = try c.decode(String.self, forKey: .phoneNumber)
+        self.simSlot = try c.decodeIfPresent(Int.self, forKey: .simSlot)
+        self.confirmed = try c.decodeIfPresent(Bool.self, forKey: .confirmed) ?? true
     }
 }
 
@@ -1120,6 +1181,7 @@ public struct ChunkedTransferOfferPayload: Codable, Sendable {
     public let fileSha256: String
     public let dataPort: Int
     public let senderName: String
+    public let relativePath: String?
 
     public init(
         transferId: String,
@@ -1131,7 +1193,8 @@ public struct ChunkedTransferOfferPayload: Codable, Sendable {
         parallelStreams: Int,
         fileSha256: String,
         dataPort: Int,
-        senderName: String
+        senderName: String,
+        relativePath: String? = nil
     ) {
         self.transferId = transferId
         self.fileName = fileName
@@ -1143,6 +1206,22 @@ public struct ChunkedTransferOfferPayload: Codable, Sendable {
         self.fileSha256 = fileSha256
         self.dataPort = dataPort
         self.senderName = senderName
+        self.relativePath = relativePath
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.transferId = try c.decode(String.self, forKey: .transferId)
+        self.fileName = try c.decode(String.self, forKey: .fileName)
+        self.mimeType = try c.decode(String.self, forKey: .mimeType)
+        self.totalBytes = try c.decode(Int64.self, forKey: .totalBytes)
+        self.chunkSizeBytes = try c.decode(Int.self, forKey: .chunkSizeBytes)
+        self.totalChunks = try c.decode(Int.self, forKey: .totalChunks)
+        self.parallelStreams = try c.decode(Int.self, forKey: .parallelStreams)
+        self.fileSha256 = try c.decode(String.self, forKey: .fileSha256)
+        self.dataPort = try c.decode(Int.self, forKey: .dataPort)
+        self.senderName = try c.decode(String.self, forKey: .senderName)
+        self.relativePath = try c.decodeIfPresent(String.self, forKey: .relativePath)
     }
 }
 
@@ -1517,6 +1596,502 @@ public struct ProximityUnlockResponsePayload: Codable, Sendable {
         self.hmacSignatureHex = hmacSignatureHex
         self.respondedAtMs = respondedAtMs
         self.reason = reason
+    }
+}
+
+// MARK: - Phase 3 Payloads (Productivity & Sync)
+
+public struct InstalledAppInfo: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { packageName }
+    public let packageName: String
+    public let appName: String
+    public var allowed: Bool
+    public let iconBase64: String?
+    public let updatedAtMs: Int64
+
+    public init(
+        packageName: String,
+        appName: String,
+        allowed: Bool = true,
+        iconBase64: String? = nil,
+        updatedAtMs: Int64 = 0
+    ) {
+        self.packageName = packageName
+        self.appName = appName
+        self.allowed = allowed
+        self.iconBase64 = iconBase64
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+public struct InstalledAppsRequestPayload: Codable, Sendable {
+    public let includeIcons: Bool
+    public init(includeIcons: Bool = true) { self.includeIcons = includeIcons }
+}
+
+public struct InstalledAppsResponsePayload: Codable, Sendable {
+    public let apps: [InstalledAppInfo]
+    public init(apps: [InstalledAppInfo]) { self.apps = apps }
+}
+
+public struct NotificationFilterRule: Codable, Equatable, Sendable {
+    public let packageName: String
+    public let allowed: Bool
+    public let updatedAtMs: Int64
+
+    public init(packageName: String, allowed: Bool, updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
+        self.packageName = packageName
+        self.allowed = allowed
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
+public struct NotificationFilterSyncPayload: Codable, Sendable {
+    public let rules: [NotificationFilterRule]
+    public let replaceAll: Bool
+
+    public init(rules: [NotificationFilterRule], replaceAll: Bool = false) {
+        self.rules = rules
+        self.replaceAll = replaceAll
+    }
+}
+
+public struct CallHistoryRequestPayload: Codable, Sendable {
+    public let limit: Int
+    public let offset: Int
+
+    public init(limit: Int = 50, offset: Int = 0) {
+        self.limit = limit
+        self.offset = offset
+    }
+}
+
+public struct CallHistoryEntry: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { callId }
+    public let callId: String
+    public let phoneNumber: String
+    public let contactName: String?
+    public let callType: String
+    public let timestamp: Int64
+    public let durationSeconds: Int64
+
+    public init(
+        callId: String,
+        phoneNumber: String,
+        contactName: String? = nil,
+        callType: String,
+        timestamp: Int64,
+        durationSeconds: Int64 = 0
+    ) {
+        self.callId = callId
+        self.phoneNumber = phoneNumber
+        self.contactName = contactName
+        self.callType = callType
+        self.timestamp = timestamp
+        self.durationSeconds = durationSeconds
+    }
+}
+
+public struct CallHistoryResponsePayload: Codable, Sendable {
+    public let entries: [CallHistoryEntry]
+    public let offset: Int
+    public let limit: Int
+    public let hasMore: Bool
+    public let permissionGranted: Bool
+
+    public init(
+        entries: [CallHistoryEntry],
+        offset: Int = 0,
+        limit: Int = 50,
+        hasMore: Bool = false,
+        permissionGranted: Bool = true
+    ) {
+        self.entries = entries
+        self.offset = offset
+        self.limit = limit
+        self.hasMore = hasMore
+        self.permissionGranted = permissionGranted
+    }
+}
+
+public struct CallDialResultPayload: Codable, Equatable, Sendable {
+    public let phoneNumber: String
+    public let accepted: Bool
+    public let awaitingConfirmation: Bool
+    public let permissionMissing: Bool
+    public let message: String?
+
+    public init(
+        phoneNumber: String,
+        accepted: Bool,
+        awaitingConfirmation: Bool = false,
+        permissionMissing: Bool = false,
+        message: String? = nil
+    ) {
+        self.phoneNumber = phoneNumber
+        self.accepted = accepted
+        self.awaitingConfirmation = awaitingConfirmation
+        self.permissionMissing = permissionMissing
+        self.message = message
+    }
+}
+
+public struct DndSyncConfigPayload: Codable, Equatable, Sendable {
+    public let direction: String // "bidirectional", "phone_to_mac", "mac_to_phone", "off"
+    public init(direction: String = "bidirectional") { self.direction = direction }
+}
+
+public struct StorageStatusRequestPayload: Codable, Sendable {
+    public let includeMediaEstimate: Bool
+    public init(includeMediaEstimate: Bool = true) { self.includeMediaEstimate = includeMediaEstimate }
+}
+
+public struct StorageStatusPayload: Codable, Equatable, Sendable {
+    public let internalTotalBytes: Int64
+    public let internalUsedBytes: Int64
+    public let internalFreeBytes: Int64
+    public let externalTotalBytes: Int64
+    public let externalUsedBytes: Int64
+    public let externalFreeBytes: Int64
+    public let photosMediaBytes: Int64
+    public let batteryLevelPercent: Int
+    public let isCharging: Bool
+    public let batteryHealth: String
+    public let temperatureC: Double?
+    public let lowBatteryThresholdPercent: Int
+    public let sampledAtMs: Int64
+
+    public init(
+        internalTotalBytes: Int64,
+        internalUsedBytes: Int64,
+        internalFreeBytes: Int64,
+        externalTotalBytes: Int64 = 0,
+        externalUsedBytes: Int64 = 0,
+        externalFreeBytes: Int64 = 0,
+        photosMediaBytes: Int64 = 0,
+        batteryLevelPercent: Int = 100,
+        isCharging: Bool = false,
+        batteryHealth: String = "good",
+        temperatureC: Double? = nil,
+        lowBatteryThresholdPercent: Int = 15,
+        sampledAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) {
+        self.internalTotalBytes = internalTotalBytes
+        self.internalUsedBytes = internalUsedBytes
+        self.internalFreeBytes = internalFreeBytes
+        self.externalTotalBytes = externalTotalBytes
+        self.externalUsedBytes = externalUsedBytes
+        self.externalFreeBytes = externalFreeBytes
+        self.photosMediaBytes = photosMediaBytes
+        self.batteryLevelPercent = batteryLevelPercent
+        self.isCharging = isCharging
+        self.batteryHealth = batteryHealth
+        self.temperatureC = temperatureC
+        self.lowBatteryThresholdPercent = lowBatteryThresholdPercent
+        self.sampledAtMs = sampledAtMs
+    }
+}
+
+public struct LowBatteryAlertPayload: Codable, Equatable, Sendable {
+    public let levelPercent: Int
+    public let thresholdPercent: Int
+    public let isCharging: Bool
+    public let temperatureC: Double?
+    public let cycleId: String
+    public let timestampMs: Int64
+
+    public init(
+        levelPercent: Int,
+        thresholdPercent: Int = 15,
+        isCharging: Bool = false,
+        temperatureC: Double? = nil,
+        cycleId: String,
+        timestampMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) {
+        self.levelPercent = levelPercent
+        self.thresholdPercent = thresholdPercent
+        self.isCharging = isCharging
+        self.temperatureC = temperatureC
+        self.cycleId = cycleId
+        self.timestampMs = timestampMs
+    }
+}
+
+public struct PinnedSnippetItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { snippetId }
+    public let snippetId: String
+    public let title: String
+    public let text: String
+    public let updatedAtMs: Int64
+    public let isDeleted: Bool
+
+    public init(
+        snippetId: String = UUID().uuidString,
+        title: String,
+        text: String,
+        updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        isDeleted: Bool = false
+    ) {
+        self.snippetId = snippetId
+        self.title = title
+        self.text = text
+        self.updatedAtMs = updatedAtMs
+        self.isDeleted = isDeleted
+    }
+}
+
+public struct ClipboardPinnedSyncPayload: Codable, Sendable {
+    public let snippets: [PinnedSnippetItem]
+    public let fullSync: Bool
+
+    public init(snippets: [PinnedSnippetItem], fullSync: Bool = false) {
+        self.snippets = snippets
+        self.fullSync = fullSync
+    }
+}
+
+public struct ClipboardFileHandlePayload: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { handleId }
+    public let handleId: String
+    public let fileName: String
+    public let mimeType: String
+    public let sizeBytes: Int64
+    public let sha256: String
+    public let sourcePlatform: String
+    public let createdAtMs: Int64
+
+    public init(
+        handleId: String = UUID().uuidString,
+        fileName: String,
+        mimeType: String,
+        sizeBytes: Int64,
+        sha256: String,
+        sourcePlatform: String,
+        createdAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) {
+        self.handleId = handleId
+        self.fileName = fileName
+        self.mimeType = mimeType
+        self.sizeBytes = sizeBytes
+        self.sha256 = sha256
+        self.sourcePlatform = sourcePlatform
+        self.createdAtMs = createdAtMs
+    }
+}
+
+public struct ClipboardFilePullPayload: Codable, Sendable {
+    public let handleId: String
+    public let transferId: String?
+
+    public init(handleId: String, transferId: String? = nil) {
+        self.handleId = handleId
+        self.transferId = transferId
+    }
+}
+
+public struct FindMacRingPayload: Codable, Sendable {
+    public let durationSeconds: Int
+    public let overrideMute: Bool
+    public let message: String?
+
+    public init(durationSeconds: Int = 45, overrideMute: Bool = true, message: String? = nil) {
+        self.durationSeconds = durationSeconds
+        self.overrideMute = overrideMute
+        self.message = message
+    }
+}
+
+public struct FindMacStopPayload: Codable, Sendable {
+    public let reason: String?
+    public init(reason: String? = nil) { self.reason = reason }
+}
+
+public struct FindMacAckPayload: Codable, Equatable, Sendable {
+    public let ringing: Bool
+    public let previousVolumePercent: Int?
+    public let wasMuted: Bool?
+
+    public init(ringing: Bool, previousVolumePercent: Int? = nil, wasMuted: Bool? = nil) {
+        self.ringing = ringing
+        self.previousVolumePercent = previousVolumePercent
+        self.wasMuted = wasMuted
+    }
+}
+
+public struct ScreenshotPushPayload: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { screenshotId }
+    public let screenshotId: String
+    public let fileName: String
+    public let mimeType: String
+    public let sizeBytes: Int64
+    public let timestampMs: Int64
+    public let previewBase64: String?
+    public let imageBase64: String?
+    public let transferId: String?
+    public let autoCopyToClipboard: Bool
+
+    public init(
+        screenshotId: String,
+        fileName: String,
+        mimeType: String = "image/png",
+        sizeBytes: Int64,
+        timestampMs: Int64,
+        previewBase64: String? = nil,
+        imageBase64: String? = nil,
+        transferId: String? = nil,
+        autoCopyToClipboard: Bool = true
+    ) {
+        self.screenshotId = screenshotId
+        self.fileName = fileName
+        self.mimeType = mimeType
+        self.sizeBytes = sizeBytes
+        self.timestampMs = timestampMs
+        self.previewBase64 = previewBase64
+        self.imageBase64 = imageBase64
+        self.transferId = transferId
+        self.autoCopyToClipboard = autoCopyToClipboard
+    }
+}
+
+public struct ScreenshotConfigPayload: Codable, Equatable, Sendable {
+    public let enabled: Bool
+    public let autoCopyToClipboard: Bool
+
+    public init(enabled: Bool = true, autoCopyToClipboard: Bool = true) {
+        self.enabled = enabled
+        self.autoCopyToClipboard = autoCopyToClipboard
+    }
+}
+
+public struct QuickNoteItem: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { noteId }
+    public let noteId: String
+    public var title: String
+    public var bodyMarkdown: String
+    public var updatedAtMs: Int64
+    public let createdAtMs: Int64
+    public var isPinned: Bool
+    public var isDeleted: Bool
+    public let authorDeviceId: String
+
+    public init(
+        noteId: String = UUID().uuidString,
+        title: String,
+        bodyMarkdown: String,
+        updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        createdAtMs: Int64? = nil,
+        isPinned: Bool = false,
+        isDeleted: Bool = false,
+        authorDeviceId: String = ""
+    ) {
+        self.noteId = noteId
+        self.title = title
+        self.bodyMarkdown = bodyMarkdown
+        self.updatedAtMs = updatedAtMs
+        self.createdAtMs = createdAtMs ?? updatedAtMs
+        self.isPinned = isPinned
+        self.isDeleted = isDeleted
+        self.authorDeviceId = authorDeviceId
+    }
+}
+
+public struct NotesSyncRequestPayload: Codable, Sendable {
+    public let sinceTimestampMs: Int64?
+    public init(sinceTimestampMs: Int64? = nil) { self.sinceTimestampMs = sinceTimestampMs }
+}
+
+public struct NotesSyncResponsePayload: Codable, Sendable {
+    public let notes: [QuickNoteItem]
+    public init(notes: [QuickNoteItem]) { self.notes = notes }
+}
+
+public struct NoteUpsertPayload: Codable, Sendable {
+    public let note: QuickNoteItem
+    public init(note: QuickNoteItem) { self.note = note }
+}
+
+public struct NoteDeletePayload: Codable, Sendable {
+    public let noteId: String
+    public let deletedAtMs: Int64
+
+    public init(noteId: String, deletedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)) {
+        self.noteId = noteId
+        self.deletedAtMs = deletedAtMs
+    }
+}
+
+public struct ScheduledBackupConfigPayload: Codable, Equatable, Sendable {
+    public let enabled: Bool
+    public let windowStartHour: Int
+    public let windowStartMinute: Int
+    public let windowEndHour: Int
+    public let windowEndMinute: Int
+    public let wifiOnly: Bool
+    public let requiresCharging: Bool
+    public let includePhotos: Bool
+    public let includeFolders: Bool
+
+    public init(
+        enabled: Bool = false,
+        windowStartHour: Int = 23,
+        windowStartMinute: Int = 0,
+        windowEndHour: Int = 6,
+        windowEndMinute: Int = 0,
+        wifiOnly: Bool = true,
+        requiresCharging: Bool = true,
+        includePhotos: Bool = true,
+        includeFolders: Bool = true
+    ) {
+        self.enabled = enabled
+        self.windowStartHour = windowStartHour
+        self.windowStartMinute = windowStartMinute
+        self.windowEndHour = windowEndHour
+        self.windowEndMinute = windowEndMinute
+        self.wifiOnly = wifiOnly
+        self.requiresCharging = requiresCharging
+        self.includePhotos = includePhotos
+        self.includeFolders = includeFolders
+    }
+}
+
+public struct BackupManifestEntryPayload: Codable, Equatable, Identifiable, Sendable {
+    public var id: String { mediaKey }
+    public let mediaKey: String
+    public let fileName: String
+    public let relativePath: String
+    public let sha256: String
+    public let sizeBytes: Int64
+    public let modifiedMs: Int64
+    public let backedUpAtMs: Int64
+
+    public init(
+        mediaKey: String,
+        fileName: String,
+        relativePath: String,
+        sha256: String,
+        sizeBytes: Int64,
+        modifiedMs: Int64,
+        backedUpAtMs: Int64
+    ) {
+        self.mediaKey = mediaKey
+        self.fileName = fileName
+        self.relativePath = relativePath
+        self.sha256 = sha256
+        self.sizeBytes = sizeBytes
+        self.modifiedMs = modifiedMs
+        self.backedUpAtMs = backedUpAtMs
+    }
+}
+
+public struct ScheduledBackupManifestSyncPayload: Codable, Sendable {
+    public let entries: [BackupManifestEntryPayload]
+    public let totalBackedUpCount: Int
+    public let lastRunTimestampMs: Int64?
+
+    public init(entries: [BackupManifestEntryPayload], totalBackedUpCount: Int? = nil, lastRunTimestampMs: Int64? = nil) {
+        self.entries = entries
+        self.totalBackedUpCount = totalBackedUpCount ?? entries.count
+        self.lastRunTimestampMs = lastRunTimestampMs
     }
 }
 

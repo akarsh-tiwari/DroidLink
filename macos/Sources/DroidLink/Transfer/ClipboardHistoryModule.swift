@@ -2,19 +2,30 @@ import Foundation
 import AppKit
 import SwiftUI
 import CryptoKit
+import UniformTypeIdentifiers
 
 /// Bidirectional text/URL/image clipboard sync with loop prevention,
-/// password-manager exclusion, and persistent 20-item searchable Clipboard History.
+/// password-manager exclusion, persistent 20-item searchable Clipboard History,
+/// synced Pinned Snippets, and Cross-Device File Copy-Paste handles.
 @MainActor
 public final class ClipboardHistoryModule: ObservableObject, DroidLinkFeatureModule {
     @Published public private(set) var history: [ClipboardPushPayload] = []
+    @Published public private(set) var pinnedSnippets: [PinnedSnippetItem] = []
+    @Published public private(set) var remoteFileHandle: ClipboardFileHandlePayload?
+    @Published public private(set) var localFileHandle: ClipboardFileHandlePayload?
     @Published public var searchQuery: String = ""
+    @Published public var pinnedSearchQuery: String = ""
     @Published public var autoSyncEnabled: Bool = true
+
+    public var onServeLocalFileHandle: ((URL, String, String?) -> Void)?
 
     public let handledTypes: Set<MessageType> = [
         .clipboardPush,
         .clipboardSyncRequest,
-        .clipboardHistoryResponse
+        .clipboardHistoryResponse,
+        .clipboardPinnedSync,
+        .clipboardFileHandle,
+        .clipboardFilePull
     ]
 
     public var filteredHistory: [ClipboardPushPayload] {
@@ -27,13 +38,25 @@ public final class ClipboardHistoryModule: ObservableObject, DroidLinkFeatureMod
         }
     }
 
+    public var filteredPinnedSnippets: [PinnedSnippetItem] {
+        let active = pinnedSnippets.filter { !$0.isDeleted }
+        let q = pinnedSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return active }
+        return active.filter {
+            $0.title.lowercased().contains(q) || $0.text.lowercased().contains(q)
+        }
+    }
+
     private weak var router: DroidLinkTransportRouter?
     private let maxItems = 20
     private let historyURL: URL
+    private let pinnedURL: URL
     private var pollTask: Task<Void, Never>?
     private var lastChangeCount: Int = NSPasteboard.general.changeCount
     private var lastAppliedContentHash: String?
     private var lastAppliedAt: Date = .distantPast
+    private var stagedLocalFilesByHandleId: [String: URL] = [:]
+    private var allPinnedById: [String: PinnedSnippetItem] = [:]
 
     private static let excludedBundlePrefixes: [String] = [
         "com.1password.",
@@ -58,7 +81,9 @@ public final class ClipboardHistoryModule: ObservableObject, DroidLinkFeatureMod
             .first!.appendingPathComponent("DroidLink", isDirectory: true)
         try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
         self.historyURL = baseDir.appendingPathComponent("clipboard-history-v2.json")
+        self.pinnedURL = baseDir.appendingPathComponent("clipboard-pinned-v2.json")
         loadHistory()
+        loadPinnedSnippets()
     }
 
     public func attach(router: DroidLinkTransportRouter) {
@@ -95,6 +120,134 @@ public final class ClipboardHistoryModule: ObservableObject, DroidLinkFeatureMod
         persistHistory()
     }
 
+    // MARK: - Pinned Snippets (#12)
+
+    @discardableResult
+    public func pinSnippet(
+        title: String,
+        text: String,
+        snippetId: String = UUID().uuidString,
+        updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> PinnedSnippetItem {
+        let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedTitle = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? String(trimmedText.prefix(36))
+            : title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let item = PinnedSnippetItem(
+            snippetId: snippetId,
+            title: resolvedTitle,
+            text: trimmedText,
+            updatedAtMs: updatedAtMs,
+            isDeleted: false
+        )
+        mergePinnedSnippets([item])
+        Task {
+            try? await router?.send(
+                type: .clipboardPinnedSync,
+                payload: ClipboardPinnedSyncPayload(snippets: [item], fullSync: false),
+                toDeviceId: nil
+            )
+        }
+        return item
+    }
+
+    public func unpinSnippet(
+        snippetId: String,
+        deletedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) {
+        guard let existing = allPinnedById[snippetId] else { return }
+        let tombstone = PinnedSnippetItem(
+            snippetId: existing.snippetId,
+            title: existing.title,
+            text: existing.text,
+            updatedAtMs: max(deletedAtMs, existing.updatedAtMs + 1),
+            isDeleted: true
+        )
+        mergePinnedSnippets([tombstone])
+        Task {
+            try? await router?.send(
+                type: .clipboardPinnedSync,
+                payload: ClipboardPinnedSyncPayload(snippets: [tombstone], fullSync: false),
+                toDeviceId: nil
+            )
+        }
+    }
+
+    public func copyPinnedSnippet(_ snippet: PinnedSnippetItem, alsoPushToPhone: Bool = true) {
+        let entry = ClipboardPushPayload(
+            entryId: UUID().uuidString,
+            mimeType: "text/plain",
+            text: snippet.text,
+            imageBase64: nil,
+            timestamp: Int64(Date().timeIntervalSince1970 * 1000),
+            sourceApp: "Pinned Snippet"
+        )
+        copyItemToMacClipboard(entry, alsoPushToPhone: alsoPushToPhone)
+    }
+
+    public func pushAllPinnedSnippets(toDeviceId deviceId: String? = nil) {
+        let all = Array(allPinnedById.values)
+        guard !all.isEmpty else { return }
+        Task {
+            try? await router?.send(
+                type: .clipboardPinnedSync,
+                payload: ClipboardPinnedSyncPayload(snippets: all, fullSync: true),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    // MARK: - Cross-Device File Copy-Paste (#12)
+
+    @discardableResult
+    public func stageLocalFileURL(_ url: URL) -> ClipboardFileHandlePayload? {
+        guard url.isFileURL else { return nil }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+            return nil
+        }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let sizeBytes = (attrs[.size] as? NSNumber)?.int64Value, sizeBytes > 0 else {
+            return nil
+        }
+        let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        let sha = ChunkTransferPlanner.sha256FileHex(url: url)
+        let handle = ClipboardFileHandlePayload(
+            handleId: UUID().uuidString,
+            fileName: url.lastPathComponent,
+            mimeType: mime,
+            sizeBytes: sizeBytes,
+            sha256: sha,
+            sourcePlatform: "macos"
+        )
+        stagedLocalFilesByHandleId[handle.handleId] = url
+        localFileHandle = handle
+
+        Task {
+            try? await router?.send(
+                type: .clipboardFileHandle,
+                payload: handle,
+                toDeviceId: nil
+            )
+        }
+        return handle
+    }
+
+    public func requestPullRemoteFile(deviceId: String? = nil) {
+        guard let handle = remoteFileHandle else { return }
+        Task {
+            try? await router?.send(
+                type: .clipboardFilePull,
+                payload: ClipboardFilePullPayload(handleId: handle.handleId, transferId: UUID().uuidString),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func stagedURL(forHandleId handleId: String) -> URL? {
+        stagedLocalFilesByHandleId[handleId]
+    }
+
     // MARK: - DroidLinkFeatureModule
 
     public func handle(envelope: RawWireEnvelope) async {
@@ -114,11 +267,26 @@ public final class ClipboardHistoryModule: ObservableObject, DroidLinkFeatureMod
                 payload: ClipboardHistoryResponsePayload(entries: slice),
                 toDeviceId: envelope.deviceId
             )
+            pushAllPinnedSnippets(toDeviceId: envelope.deviceId)
 
         case .clipboardHistoryResponse:
             guard let resp = try? envelope.decodePayload(ClipboardHistoryResponsePayload.self) else { return }
             for entry in resp.entries.reversed() {
                 recordEntry(entry)
+            }
+
+        case .clipboardPinnedSync:
+            guard let sync = try? envelope.decodePayload(ClipboardPinnedSyncPayload.self) else { return }
+            mergePinnedSnippets(sync.snippets)
+
+        case .clipboardFileHandle:
+            guard let handle = try? envelope.decodePayload(ClipboardFileHandlePayload.self) else { return }
+            remoteFileHandle = handle
+
+        case .clipboardFilePull:
+            guard let pull = try? envelope.decodePayload(ClipboardFilePullPayload.self) else { return }
+            if let fileURL = stagedLocalFilesByHandleId[pull.handleId] {
+                onServeLocalFileHandle?(fileURL, envelope.deviceId, pull.transferId)
             }
 
         default:
@@ -135,6 +303,19 @@ public final class ClipboardHistoryModule: ObservableObject, DroidLinkFeatureMod
 
         guard autoSyncEnabled else { return }
         if isSensitivePasteboard(pb) { return }
+
+        // Detect copied file URLs first for cross-device File Copy-Paste (#12)
+        if let fileURLs = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           let firstFile = fileURLs.first {
+            let hash = Self.sha256Hex("file::\(firstFile.path)")
+            if !isLoopEcho(hash: hash) {
+                lastAppliedContentHash = hash
+                lastAppliedAt = Date()
+                if stageLocalFileURL(firstFile) != nil {
+                    return
+                }
+            }
+        }
 
         let sourceApp = NSWorkspace.shared.frontmostApplication?.localizedName
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
@@ -224,6 +405,23 @@ public final class ClipboardHistoryModule: ObservableObject, DroidLinkFeatureMod
         persistHistory()
     }
 
+    private func mergePinnedSnippets(_ incoming: [PinnedSnippetItem]) {
+        for item in incoming {
+            if let existing = allPinnedById[item.snippetId] {
+                if item.updatedAtMs > existing.updatedAtMs ||
+                    (item.updatedAtMs == existing.updatedAtMs && item.isDeleted && !existing.isDeleted) {
+                    allPinnedById[item.snippetId] = item
+                }
+            } else {
+                allPinnedById[item.snippetId] = item
+            }
+        }
+        pinnedSnippets = allPinnedById.values
+            .filter { !$0.isDeleted }
+            .sorted { $0.updatedAtMs > $1.updatedAtMs }
+        persistPinnedSnippets()
+    }
+
     private func compressedPngData(from image: NSImage, maxDimension: CGFloat) -> Data? {
         guard let tiff = image.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff) else { return nil }
         let width = CGFloat(rep.pixelsWide)
@@ -259,6 +457,24 @@ public final class ClipboardHistoryModule: ObservableObject, DroidLinkFeatureMod
     private func persistHistory() {
         if let data = try? ProtocolCodec.encoder.encode(history) {
             try? data.write(to: historyURL, options: [.atomic])
+        }
+    }
+
+    private func loadPinnedSnippets() {
+        guard let data = try? Data(contentsOf: pinnedURL),
+              let decoded = try? ProtocolCodec.decoder.decode([PinnedSnippetItem].self, from: data) else {
+            return
+        }
+        allPinnedById = Dictionary(uniqueKeysWithValues: decoded.map { ($0.snippetId, $0) })
+        pinnedSnippets = allPinnedById.values
+            .filter { !$0.isDeleted }
+            .sorted { $0.updatedAtMs > $1.updatedAtMs }
+    }
+
+    private func persistPinnedSnippets() {
+        let all = Array(allPinnedById.values)
+        if let data = try? ProtocolCodec.encoder.encode(all) {
+            try? data.write(to: pinnedURL, options: [.atomic])
         }
     }
 

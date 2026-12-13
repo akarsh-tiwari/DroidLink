@@ -1,28 +1,81 @@
 import Foundation
 import SwiftUI
 import IOKit.ps
+import UserNotifications
 
-/// Tracks live Android battery (%, charging, temp, power save) for the macOS menu bar
-/// AND synchronizes Do Not Disturb (DND) bidirectionally between Mac and Android.
+public enum DndSyncDirection: String, CaseIterable, Identifiable, Codable, Sendable {
+    case bidirectional = "bidirectional"
+    case phoneToMac = "phone_to_mac"
+    case macToPhone = "mac_to_phone"
+    case off = "off"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .bidirectional: return "Bidirectional (Phone ↔ Mac)"
+        case .phoneToMac: return "Phone → Mac Only"
+        case .macToPhone: return "Mac → Phone Only"
+        case .off: return "Off"
+        }
+    }
+
+    public var allowsPhoneToMac: Bool {
+        self == .bidirectional || self == .phoneToMac
+    }
+
+    public var allowsMacToPhone: Bool {
+        self == .bidirectional || self == .macToPhone
+    }
+}
+
+/// Tracks live Android battery, storage breakdown (StatFs + Photos/Media estimate), low-battery
+/// critical alerts (throttled once per discharge cycle), and bidirectional DND / Focus Mode sync.
 @MainActor
 public final class SystemSyncModule: ObservableObject, DroidLinkFeatureModule {
     @Published public private(set) var phoneBatteryByDevice: [String: BatteryStatusPayload] = [:]
     @Published public private(set) var phoneDndByDevice: [String: DndStatePayload] = [:]
+    @Published public private(set) var storageStatusByDevice: [String: StorageStatusPayload] = [:]
+    @Published public private(set) var lowBatteryAlerts: [LowBatteryAlertPayload] = []
     @Published public private(set) var macBattery: BatteryStatusPayload?
     @Published public var macDndEnabled: Bool = false
+    @Published public var dndSyncDirection: DndSyncDirection = .bidirectional
+    @Published public var lowBatteryThresholdPercent: Int = 15
 
     public let handledTypes: Set<MessageType> = [
         .batteryStatus,
         .dndState,
-        .dndSet
+        .dndSet,
+        .dndSyncConfig,
+        .storageStatusResponse,
+        .lowBatteryAlert
     ]
 
     private weak var router: DroidLinkTransportRouter?
     private var batteryPollTask: Task<Void, Never>?
+    private var seenAlertCycleIds: Set<String> = []
+    private let hasValidBundle: Bool
+    private var lastRemoteDndAppliedAt: Date = .distantPast
+    public var shortcutRunner: @Sendable (Bool) -> Void
 
-    public init(router: DroidLinkTransportRouter? = nil) {
+    public init(
+        router: DroidLinkTransportRouter? = nil,
+        shortcutRunner: (@Sendable (Bool) -> Void)? = nil
+    ) {
         self.router = router
+        self.hasValidBundle = Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app"
         self.macBattery = Self.readMacBatteryStatus()
+        self.shortcutRunner = shortcutRunner ?? { enabled in
+            let shortcutName = enabled ? "DroidLink Focus On" : "DroidLink Focus Off"
+            Task.detached(priority: .utility) {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
+                proc.arguments = ["run", shortcutName]
+                proc.standardOutput = Pipe()
+                proc.standardError = Pipe()
+                try? proc.run()
+            }
+        }
     }
 
     public func attach(router: DroidLinkTransportRouter) {
@@ -39,6 +92,7 @@ public final class SystemSyncModule: ObservableObject, DroidLinkFeatureModule {
                 if let status {
                     try? await self.router?.send(type: .batteryStatus, payload: status, toDeviceId: nil)
                 }
+                self.pollMacFocusStatusIfAvailable()
                 try? await Task.sleep(nanoseconds: 60_000_000_000)
             }
         }
@@ -47,6 +101,31 @@ public final class SystemSyncModule: ObservableObject, DroidLinkFeatureModule {
     public func stopMonitoring() {
         batteryPollTask?.cancel()
         batteryPollTask = nil
+    }
+
+    public func requestStorageStatus(deviceId: String? = nil, includeMediaEstimate: Bool = true) {
+        Task {
+            try? await router?.send(
+                type: .storageStatusRequest,
+                payload: StorageStatusRequestPayload(includeMediaEstimate: includeMediaEstimate),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func setDndSyncDirection(_ direction: DndSyncDirection, syncToDeviceId deviceId: String? = nil) {
+        dndSyncDirection = direction
+        Task {
+            try? await router?.send(
+                type: .dndSyncConfig,
+                payload: DndSyncConfigPayload(direction: direction.rawValue),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func clearLowBatteryAlerts() {
+        lowBatteryAlerts.removeAll()
     }
 
     /// Formats menu bar label for the active Android device (e.g. "84% ⚡ 31°C").
@@ -77,10 +156,11 @@ public final class SystemSyncModule: ObservableObject, DroidLinkFeatureModule {
         }
     }
 
-    // MARK: - Bidirectional DND Control
+    // MARK: - Bidirectional DND / Focus Mode Control
 
     public func setPhoneDnd(deviceId: String? = nil, enabled: Bool, mode: String = "priority", durationMinutes: Int? = nil) {
         macDndEnabled = enabled
+        guard dndSyncDirection.allowsMacToPhone else { return }
         Task {
             try? await router?.send(
                 type: .dndSet,
@@ -113,33 +193,85 @@ public final class SystemSyncModule: ObservableObject, DroidLinkFeatureModule {
         case .dndState:
             guard let dnd = try? envelope.decodePayload(DndStatePayload.self) else { return }
             phoneDndByDevice[devId] = dnd
+            if dndSyncDirection.allowsPhoneToMac && macDndEnabled != dnd.enabled {
+                lastRemoteDndAppliedAt = Date()
+                macDndEnabled = dnd.enabled
+                shortcutRunner(dnd.enabled)
+            }
 
         case .dndSet:
             guard let req = try? envelope.decodePayload(DndSetPayload.self) else { return }
+            guard dndSyncDirection.allowsPhoneToMac else { return }
+            lastRemoteDndAppliedAt = Date()
             macDndEnabled = req.enabled
-            applyMacFocusShortcutIfConfigured(enabled: req.enabled)
+            shortcutRunner(req.enabled)
             try? await router?.send(
                 type: .dndState,
                 payload: DndStatePayload(enabled: macDndEnabled, mode: req.mode, untilTimestamp: nil),
                 toDeviceId: devId
             )
 
+        case .dndSyncConfig:
+            guard let cfg = try? envelope.decodePayload(DndSyncConfigPayload.self),
+                  let dir = DndSyncDirection(rawValue: cfg.direction) else { return }
+            dndSyncDirection = dir
+
+        case .storageStatusResponse:
+            guard let status = try? envelope.decodePayload(StorageStatusPayload.self) else { return }
+            storageStatusByDevice[devId] = status
+            lowBatteryThresholdPercent = status.lowBatteryThresholdPercent
+
+        case .lowBatteryAlert:
+            guard let alert = try? envelope.decodePayload(LowBatteryAlertPayload.self) else { return }
+            guard !seenAlertCycleIds.contains(alert.cycleId) else { return }
+            seenAlertCycleIds.insert(alert.cycleId)
+            lowBatteryAlerts.insert(alert, at: 0)
+            if lowBatteryAlerts.count > 10 {
+                lowBatteryAlerts = Array(lowBatteryAlerts.prefix(10))
+            }
+            postCriticalLowBatteryNotification(alert)
+
         default:
             break
         }
     }
 
-    /// Triggers optional macOS Shortcuts ("DroidLink Focus On" / "DroidLink Focus Off") if present.
-    private func applyMacFocusShortcutIfConfigured(enabled: Bool) {
-        let shortcutName = enabled ? "DroidLink Focus On" : "DroidLink Focus Off"
-        Task.detached(priority: .utility) {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
-            proc.arguments = ["run", shortcutName]
-            proc.standardOutput = Pipe()
-            proc.standardError = Pipe()
-            try? proc.run()
+    /// Reads macOS Focus assertions plist if readable and pushes changes to Android when direction permits.
+    private func pollMacFocusStatusIfAvailable() {
+        guard dndSyncDirection.allowsMacToPhone else { return }
+        guard Date().timeIntervalSince(lastRemoteDndAppliedAt) > 3.0 else { return }
+        let assertionsURL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/DoNotDisturb/DB/Assertions.json")
+        guard let data = try? Data(contentsOf: assertionsURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let entries = json["data"] as? [[String: Any]] else {
+            return
         }
+        let isFocusActive = entries.contains { entry in
+            if let records = entry["storeAssertionRecords"] as? [[String: Any]] {
+                return !records.isEmpty
+            }
+            return false
+        }
+        if isFocusActive != macDndEnabled {
+            setPhoneDnd(deviceId: nil, enabled: isFocusActive)
+        }
+    }
+
+    private func postCriticalLowBatteryNotification(_ alert: LowBatteryAlertPayload) {
+        guard hasValidBundle else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Android Battery Critical (\(alert.levelPercent)%)"
+        let chargeNote = alert.isCharging ? "Charging" : "Not charging — plug in soon"
+        if let temp = alert.temperatureC {
+            content.body = "\(chargeNote) • \(String(format: "%.1f°C", temp)) (threshold \(alert.thresholdPercent)%)"
+        } else {
+            content.body = "\(chargeNote) (threshold \(alert.thresholdPercent)%)"
+        }
+        content.sound = .defaultCritical
+        content.interruptionLevel = .timeSensitive
+        let req = UNNotificationRequest(identifier: "low_battery_\(alert.cycleId)", content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
     }
 
     private static func readMacBatteryStatus() -> BatteryStatusPayload? {
@@ -197,6 +329,11 @@ public struct SystemStatusMenuView: View {
                     }
                 }
                 Spacer()
+                Button("Storage") {
+                    module.requestStorageStatus(deviceId: deviceId)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
 
             Toggle(
@@ -206,6 +343,17 @@ public struct SystemStatusMenuView: View {
                     set: { enabled in module.setPhoneDnd(deviceId: deviceId, enabled: enabled) }
                 )
             )
+
+            Picker("Focus Sync Direction", selection: Binding(
+                get: { module.dndSyncDirection },
+                set: { dir in module.setDndSyncDirection(dir, syncToDeviceId: deviceId) }
+            )) {
+                ForEach(DndSyncDirection.allCases) { dir in
+                    Text(dir.displayName).tag(dir)
+                }
+            }
+            .pickerStyle(.menu)
+            .controlSize(.small)
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
