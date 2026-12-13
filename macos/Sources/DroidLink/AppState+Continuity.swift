@@ -9,9 +9,19 @@ extension AppState {
         wireContinuityCallbacks()
 
         transferEngine.startServer()
+        parallelChunkedTransfer.startServer()
         sessionManager.startServer()
         discovery.start()
         clipboardManager.startMonitoring()
+        if bleProximityEnabled {
+            bleProximityEngine.start()
+        }
+
+        bleProximityEngine.onConfirmWifiHandoff = { [weak self] _, _ in
+            Task { @MainActor in
+                self?.executeChipkaoWifiHandoff()
+            }
+        }
 
         refreshPairingQR()
         updateShareExtensionSnapshot()
@@ -164,6 +174,9 @@ extension AppState {
                 s.continuityLatencyMs = nil
                 s.reconnectBackoffSteps = 0
                 s.nextReconnectProbeAt = Date().addingTimeInterval(1.5)
+                s.negotiatedProtocolVersion = 1
+                s.negotiatedCapabilities = []
+                s.parallelChunkedTransfer.onNetworkDropped()
                 s.discovery.broadcastPresenceNow()
                 s.updateShareExtensionSnapshot()
             }
@@ -290,7 +303,60 @@ extension AppState {
                 NSPasteboard.general.setString(shared.text, forType: .string)
             }
         }
+        cb.onCapabilitiesNegotiated = { negotiated in
+            MainActor.assumeIsolated {
+                let s = AppState.shared
+                s.negotiatedProtocolVersion = negotiated.protocolVersion
+                s.negotiatedCapabilities = negotiated.capabilities
+            }
+        }
+        cb.onV2Envelope = { rawData in
+            Task { @MainActor in
+                let s = AppState.shared
+                guard let envelope = try? ProtocolCodec.decoder.decode(RawWireEnvelope.self, from: rawData) else {
+                    return
+                }
+                if s.virtualAvBridge.handledTypes.contains(envelope.type) {
+                    await s.virtualAvBridge.handle(envelope: envelope)
+                }
+                if s.bleProximityEngine.handledTypes.contains(envelope.type) {
+                    await s.bleProximityEngine.handle(envelope: envelope)
+                }
+                if s.parallelChunkedTransfer.handledTypes.contains(envelope.type) {
+                    await s.parallelChunkedTransfer.handle(envelope: envelope)
+                }
+            }
+        }
         sessionManager.callbacks = cb
+    }
+
+    func activeChipkaoPayloadSummary() -> String {
+        let pb = NSPasteboard.general
+        if let fileURLs = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           let first = fileURLs.first {
+            return fileURLs.count == 1 ? first.lastPathComponent : "\(fileURLs.count) copied files"
+        }
+        if let str = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty {
+            return String(str.prefix(40))
+        }
+        if let latestShot = Self.locateLatestMacScreenshotOrImage() {
+            return latestShot.lastPathComponent
+        }
+        return "Active Mac Clipboard"
+    }
+
+    func executeChipkaoWifiHandoff() {
+        let pb = NSPasteboard.general
+        if let fileURLs = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !fileURLs.isEmpty {
+            sendFilesViaContinuity(fileURLs)
+            return
+        }
+        if let str = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty {
+            sendClipboardOneTap()
+            return
+        }
+        sendLatestScreenshotOneTap()
     }
 
     private func syncDiscoveryPresence() {
@@ -507,7 +573,35 @@ extension AppState {
         if continuityConnected, let peer = activeContinuityDevice {
             let host = continuityTransport == .usb ? "127.0.0.1" : continuityPeerHost
             let port = continuityTransport == .usb ? DroidLinkProtocol.usbForwardedTransferPort : peer.transferPort
-            transferEngine.startOutbound(urls: valid, peerName: peer.name, peerHost: host, peerTransferPort: port)
+
+            let supportsChunked = sessionManager.negotiatedCapabilities.supports(
+                DroidLinkProtocol.Capability.chunkedTransferParallel
+            )
+            if supportsChunked {
+                var largeFiles: [URL] = []
+                var standardItems: [URL] = []
+                for url in valid {
+                    let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                    if vals?.isRegularFile == true, Int64(vals?.fileSize ?? 0) > ChunkTransferPlanner.chunkedThresholdBytes {
+                        largeFiles.append(url)
+                    } else {
+                        standardItems.append(url)
+                    }
+                }
+                for largeFile in largeFiles {
+                    _ = parallelChunkedTransfer.sendFile(
+                        url: largeFile,
+                        peerDeviceId: peer.deviceId,
+                        peerName: peer.name,
+                        peerHost: host
+                    )
+                }
+                if !standardItems.isEmpty {
+                    transferEngine.startOutbound(urls: standardItems, peerName: peer.name, peerHost: host, peerTransferPort: port)
+                }
+            } else {
+                transferEngine.startOutbound(urls: valid, peerName: peer.name, peerHost: host, peerTransferPort: port)
+            }
             flashHandoffFeedback("Sending \(valid.count == 1 ? valid[0].lastPathComponent : "\(valid.count) items")…")
             return
         }
@@ -710,6 +804,32 @@ extension AppState {
                 sendTextToAndroid(txt)
             }
         }
+    }
+}
+
+/// Bridges `DroidLinkFeatureModule` v2 typed envelopes onto the active mutual-TLS `DroidLinkSessionManager`.
+final class SessionV2TransportRouter: DroidLinkTransportRouter, @unchecked Sendable {
+    let localDeviceId: String
+    private weak var sessionManager: DroidLinkSessionManager?
+
+    init(localDeviceId: String, sessionManager: DroidLinkSessionManager) {
+        self.localDeviceId = localDeviceId
+        self.sessionManager = sessionManager
+    }
+
+    func send<P: Codable & Sendable>(
+        type: MessageType,
+        payload: P,
+        toDeviceId targetDeviceId: String?
+    ) async throws {
+        guard let sessionManager else { return }
+        let data = try ProtocolCodec.encodeEnvelope(
+            type: type,
+            senderDeviceId: localDeviceId,
+            targetDeviceId: targetDeviceId,
+            payload: payload
+        )
+        sessionManager.sendRawData(data)
     }
 }
 

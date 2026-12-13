@@ -105,6 +105,27 @@ object MessageTypes {
     const val AV_STREAM_ANSWER = "av_stream_answer"
     const val AV_STREAM_ICE = "av_stream_ice"
     const val AV_STREAM_CONFIG = "av_stream_config"
+    const val AV_STREAM_TELEMETRY = "av_stream_telemetry"
+
+    // BLE Proximity ("Chipkao-Transfer")
+    const val PROXIMITY_HANDOFF_INTENT = "proximity_handoff_intent"
+    const val PROXIMITY_HANDOFF_CONFIRM = "proximity_handoff_confirm"
+    const val PROXIMITY_HANDOFF_REJECT = "proximity_handoff_reject"
+    const val PROXIMITY_HANDOFF_CANCEL = "proximity_handoff_cancel"
+
+    // Parallel Multi-Stream Chunked File Transfer v2
+    const val CHUNKED_TRANSFER_OFFER = "chunked_transfer_offer"
+    const val CHUNKED_TRANSFER_ACCEPT = "chunked_transfer_accept"
+    const val CHUNKED_TRANSFER_PAUSE = "chunked_transfer_pause"
+    const val CHUNKED_TRANSFER_RESUME = "chunked_transfer_resume"
+    const val CHUNKED_TRANSFER_RESUME_QUERY = "chunked_transfer_resume_query"
+    const val CHUNKED_TRANSFER_RESUME_BITMAP = "chunked_transfer_resume_bitmap"
+    const val CHUNKED_TRANSFER_CHUNK_ACK = "chunked_transfer_chunk_ack"
+    const val CHUNKED_TRANSFER_COMPLETE = "chunked_transfer_complete"
+
+    // Many-to-Many Host Profile Sync
+    const val HOST_PROFILE_SYNC = "host_profile_sync"
+    const val HOST_PROFILE_UPDATE = "host_profile_update"
 
     // Error
     const val ERROR = "error"
@@ -235,6 +256,7 @@ data class PairConfirmPayload(
 
 @Serializable
 data class AuthHelloPayload(
+    val protocolVersion: Int = DroidLinkPorts.PROTOCOL_VERSION,
     val deviceId: String,
     val deviceName: String,
     val deviceModel: String,
@@ -247,9 +269,11 @@ data class AuthHelloPayload(
 
 @Serializable
 data class AuthAckPayload(
+    val protocolVersion: Int = DroidLinkPorts.PROTOCOL_VERSION,
     val authenticated: Boolean,
     val deviceId: String,
     val deviceName: String,
+    val negotiatedCapabilities: List<String> = emptyList(),
     val reason: String? = null,
     val requiresRepair: Boolean = false
 )
@@ -654,13 +678,17 @@ data class DndSetPayload(
 @Serializable
 data class AvStreamStartPayload(
     val sessionId: String,
-    val video: Boolean,
-    val audio: Boolean,
-    val cameraFacing: String,
-    val width: Int,
-    val height: Int,
-    val fps: Int,
-    val bitrateKbps: Int
+    val video: Boolean = true,
+    val audio: Boolean = true,
+    val cameraFacing: String = "back",
+    val width: Int = 1280,
+    val height: Int = 720,
+    val fps: Int = 30,
+    val bitrateKbps: Int = 3500,
+    val resolutionPreset: String = if (height >= 1080) "1080p" else "720p",
+    val pixelFormat: String = "h264",
+    val orientationDegrees: Int = 0,
+    val framingVersion: Int = 2
 )
 
 @Serializable
@@ -689,7 +717,147 @@ data class AvStreamConfigPayload(
     val cameraFacing: String? = null,
     val torchEnabled: Boolean? = null,
     val zoomRatio: Double? = null,
-    val micMuted: Boolean? = null
+    val micMuted: Boolean? = null,
+    val resolutionPreset: String? = null,
+    val orientationDegrees: Int? = null
+)
+
+@Serializable
+data class AvStreamTelemetryPayload(
+    val sessionId: String,
+    val width: Int = 1280,
+    val height: Int = 720,
+    val fps: Double = 30.0,
+    val actualFps: Int = fps.toInt(),
+    val bitrateKbps: Int = 0,
+    val droppedFrames: Int = 0,
+    val orientationDegrees: Int = 0,
+    val cameraFacing: String = "back",
+    val codecName: String = "H.264",
+    val extensionStatus: String = "active"
+)
+
+@Serializable
+data class ProximityHandoffIntentPayload(
+    val handoffId: String,
+    val ephemeralTokenHex: String,
+    val rssiDbm: Int,
+    val payloadKind: String = "file",
+    val summaryTitle: String = "",
+    val previewTitle: String = summaryTitle,
+    val itemCount: Int = 1,
+    val totalBytes: Long = 0L
+)
+
+@Serializable
+data class ProximityHandoffConfirmPayload(
+    val handoffId: String,
+    val accepted: Boolean = true,
+    val transferId: String? = null,
+    val reason: String? = null
+)
+
+@Serializable
+data class ProximityHandoffRejectPayload(
+    val handoffId: String,
+    val reason: String? = null
+)
+
+@Serializable
+data class ProximityHandoffCancelPayload(
+    val handoffId: String,
+    val reason: String? = null
+)
+
+@Serializable
+data class ChunkDescriptorPayload(
+    val chunkIndex: Int,
+    val offsetBytes: Long,
+    val lengthBytes: Int,
+    val sha256: String
+)
+
+@Serializable
+data class ChunkedTransferOfferPayload(
+    val transferId: String,
+    val fileName: String,
+    val mimeType: String,
+    val totalBytes: Long,
+    val chunkSizeBytes: Int,
+    val totalChunks: Int,
+    val fileSha256: String,
+    val parallelStreams: Int = 4,
+    val dataPort: Int = 47926,
+    val transferPort: Int = dataPort,
+    val senderName: String = "",
+    val sessionSecret: String = "",
+    val chunks: List<ChunkDescriptorPayload> = emptyList(),
+    val relativePath: String? = null
+)
+
+@Serializable
+data class ChunkedTransferAcceptPayload(
+    val transferId: String,
+    val accepted: Boolean,
+    val verifiedChunkIndices: List<Int> = emptyList(),
+    val dataPort: Int = 47926,
+    val transferPort: Int = dataPort,
+    val maxParallelStreams: Int = 4,
+    val parallelStreams: Int = maxParallelStreams,
+    val reason: String? = null
+)
+
+@Serializable
+data class ChunkedTransferPausePayload(
+    val transferId: String,
+    val paused: Boolean = true,
+    val reason: String? = null
+)
+
+@Serializable
+data class ChunkedTransferResumeQueryPayload(
+    val transferId: String
+)
+
+@Serializable
+data class ChunkedTransferResumeBitmapPayload(
+    val transferId: String,
+    val verifiedChunkIndices: List<Int> = emptyList(),
+    val totalChunks: Int = 0,
+    val bytesVerifiedTotal: Long = 0L
+)
+
+@Serializable
+data class ChunkedTransferPauseResumePayload(
+    val transferId: String,
+    val reason: String? = null,
+    val verifiedChunkIndices: List<Int> = emptyList()
+)
+
+@Serializable
+data class ChunkedTransferChunkAckPayload(
+    val transferId: String,
+    val chunkIndex: Int,
+    val sha256: String = "",
+    val verified: Boolean = true,
+    val bytesVerifiedTotal: Long = 0L
+)
+
+@Serializable
+data class ChunkedTransferCompletePayload(
+    val transferId: String,
+    val success: Boolean,
+    val fileSha256: String = "",
+    val savedPath: String? = null,
+    val errorMessage: String? = null
+)
+
+@Serializable
+data class HostProfileSyncPayload(
+    val deviceId: String,
+    val friendlyLabel: String,
+    val mdnsHostname: String? = null,
+    val connectionPriority: Int = 0
 )
 
 @Serializable

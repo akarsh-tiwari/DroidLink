@@ -21,11 +21,16 @@ data class PairedMacRecord(
     val certFingerprint: String,
     val certPem: String,
     val lastKnownIp: String? = null,
+    val mdnsHostname: String? = null,
+    val friendlyLabel: String? = null,
+    val connectionPriority: Int = 100,
     val wsPort: Int = DroidLinkPorts.WS_PORT,
     val filePort: Int = DroidLinkPorts.FILE_PORT,
     val pairedAtMs: Long = System.currentTimeMillis(),
     val lastConnectedAtMs: Long? = null
-)
+) {
+    val displayLabel: String get() = friendlyLabel?.takeIf { it.isNotBlank() } ?: deviceName
+}
 
 /**
  * Persistent trust store for paired Macs on Android.
@@ -47,7 +52,38 @@ class DeviceTrustStore(context: Context) {
         _pairedDevices.value.firstOrNull { it.deviceId == deviceId }
 
     fun getPrimaryDevice(): PairedMacRecord? =
-        _pairedDevices.value.maxByOrNull { it.lastConnectedAtMs ?: it.pairedAtMs }
+        _pairedDevices.value
+            .sortedWith(compareBy<PairedMacRecord> { it.connectionPriority }.thenByDescending { it.lastConnectedAtMs ?: it.pairedAtMs })
+            .firstOrNull()
+
+    fun getPrioritizedDevices(): List<PairedMacRecord> =
+        _pairedDevices.value.sortedWith(
+            compareBy<PairedMacRecord> { it.connectionPriority }
+                .thenByDescending { it.lastConnectedAtMs ?: it.pairedAtMs }
+        )
+
+    fun updateProfile(
+        deviceId: String,
+        friendlyLabel: String? = null,
+        mdnsHostname: String? = null,
+        connectionPriority: Int? = null
+    ) {
+        synchronized(lock) {
+            val updated = _pairedDevices.value.map { item ->
+                if (item.deviceId != deviceId) {
+                    item
+                } else {
+                    item.copy(
+                        friendlyLabel = if (friendlyLabel != null) friendlyLabel.trim().ifEmpty { null } else item.friendlyLabel,
+                        mdnsHostname = if (mdnsHostname != null) mdnsHostname.trim().ifEmpty { null } else item.mdnsHostname,
+                        connectionPriority = connectionPriority?.coerceIn(1, 999) ?: item.connectionPriority
+                    )
+                }
+            }
+            _pairedDevices.value = updated
+            persistLocked(updated)
+        }
+    }
 
     fun verifyPinnedCertificate(deviceId: String, presentedFingerprint: String): Boolean {
         val record = getDevice(deviceId) ?: return false
@@ -60,9 +96,13 @@ class DeviceTrustStore(context: Context) {
      */
     fun upsertPairedDevice(record: PairedMacRecord, replaceMatchingName: Boolean = true) {
         synchronized(lock) {
+            val existingById = _pairedDevices.value.firstOrNull { it.deviceId == record.deviceId }
             val normalized = record.copy(
                 certFingerprint = normalizeFingerprint(record.certFingerprint),
-                pairedAtMs = System.currentTimeMillis(),
+                friendlyLabel = record.friendlyLabel ?: existingById?.friendlyLabel,
+                mdnsHostname = record.mdnsHostname ?: existingById?.mdnsHostname,
+                connectionPriority = if (record.connectionPriority != 100) record.connectionPriority else (existingById?.connectionPriority ?: 100),
+                pairedAtMs = existingById?.pairedAtMs ?: System.currentTimeMillis(),
                 lastConnectedAtMs = record.lastConnectedAtMs ?: System.currentTimeMillis()
             )
 

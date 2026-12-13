@@ -164,7 +164,16 @@ public struct DashboardWindowView: View {
             if deviceId.isEmpty {
                 emptyPairPrompt
             } else {
-                FileTransferAndBackupView(module: appState.fileSync, deviceId: deviceId)
+                ScrollView {
+                    VStack(spacing: 16) {
+                        FileTransferAndBackupView(module: appState.fileSync, deviceId: deviceId)
+                        ParallelTransferHistoryView(
+                            engine: appState.parallelChunkedTransfer,
+                            peerHost: appState.effectiveDevice?.lastKnownIp ?? ""
+                        )
+                    }
+                    .padding(18)
+                }
             }
 
         case .mediaAndRemote:

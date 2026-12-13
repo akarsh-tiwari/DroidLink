@@ -4,6 +4,8 @@ import Foundation
 /// Canonical DroidLink Continuity Wire Protocol v1 models, shared byte-for-byte with Android.
 enum DroidLinkProtocol {
     static let version = 2
+    static let maxSupportedVersion = 2
+    static let minCompatibleVersion = 1
     static let bonjourServiceType = "_droidlink._tcp"
     static let defaultControlPort: UInt16 = 47921
     static let defaultTransferPort: UInt16 = 47922
@@ -16,6 +18,29 @@ enum DroidLinkProtocol {
     static let maxClipboardImageBytes = 1_572_864
     static let maxFilesPerOffer = 1000
     static let fileChunkSize = 256 * 1024
+
+    enum Capability {
+        static let files = "files"
+        static let resume = "resume"
+        static let folders = "folders"
+        static let thumbnails = "thumbnails"
+        static let clipboardE2EE = "clipboard_e2ee"
+        static let notifications = "notifications"
+        static let calls = "calls"
+        static let sms = "sms"
+        static let battery = "battery"
+        static let virtualWebcamV2 = "virtual_webcam_v2"
+        static let bleProximityChipkaoV2 = "ble_proximity_chipkao_v2"
+        static let parallelChunkedTransferV2 = "parallel_chunked_transfer_v2"
+        static let multiHostPairingV2 = "multi_host_pairing_v2"
+
+        static let defaultV2: [String] = [
+            files, resume, folders, thumbnails, clipboardE2EE,
+            notifications, calls, sms, battery,
+            virtualWebcamV2, bleProximityChipkaoV2,
+            parallelChunkedTransferV2, multiHostPairingV2
+        ]
+    }
 
     enum BinaryStatus: UInt8 {
         case rejected = 0
@@ -51,6 +76,17 @@ enum DroidLinkProtocol {
         case transferComplete = "transfer_complete"
         case urlShare = "url_share"
         case textShare = "text_share"
+        case proximityHandoffIntent = "proximity_handoff_intent"
+        case proximityHandoffConfirm = "proximity_handoff_confirm"
+        case proximityHandoffCancel = "proximity_handoff_cancel"
+        case chunkedTransferOffer = "chunked_transfer_offer"
+        case chunkedTransferAccept = "chunked_transfer_accept"
+        case chunkedTransferPause = "chunked_transfer_pause"
+        case chunkedTransferResume = "chunked_transfer_resume"
+        case chunkedTransferChunkAck = "chunked_transfer_chunk_ack"
+        case chunkedTransferComplete = "chunked_transfer_complete"
+        case avStreamTelemetry = "av_stream_telemetry"
+        case hostProfileSync = "host_profile_sync"
     }
 
     /// Deterministic 6-digit Short Authentication String (SAS) derived from both peers' X.509 SHA-256 fingerprints.
@@ -103,6 +139,38 @@ struct HelloPayload: Codable, Equatable {
     var transferPort: Int
     var certFingerprint: String // 64-char uppercase SHA-256 hex
     var capabilities: [String]
+    var protocolVersion: Int? = DroidLinkProtocol.version
+}
+
+public struct NegotiatedSessionCapabilities: Equatable, Sendable {
+    public let negotiatedVersion: Int
+    public let activeCapabilities: Set<String>
+
+    public init(negotiatedVersion: Int, activeCapabilities: Set<String>) {
+        self.negotiatedVersion = negotiatedVersion
+        self.activeCapabilities = activeCapabilities
+    }
+
+    public func supports(_ capability: String) -> Bool {
+        activeCapabilities.contains(capability)
+    }
+
+    public var isV2: Bool { negotiatedVersion >= 2 }
+}
+
+public enum ProtocolNegotiator {
+    public static func negotiate(
+        localVersion: Int = DroidLinkProtocol.maxSupportedVersion,
+        peerVersion: Int?,
+        localCapabilities: [String] = DroidLinkProtocol.Capability.defaultV2,
+        peerCapabilities: [String]?
+    ) -> NegotiatedSessionCapabilities {
+        let effectivePeer = max(DroidLinkProtocol.minCompatibleVersion, peerVersion ?? 1)
+        let version = min(localVersion, effectivePeer)
+        let shared = Set(localCapabilities).intersection(Set(peerCapabilities ?? []))
+        let filtered: Set<String> = version < 2 ? shared.filter { !$0.hasSuffix("_v2") } : shared
+        return NegotiatedSessionCapabilities(negotiatedVersion: version, activeCapabilities: filtered)
+    }
 }
 
 struct V1PairRequestPayload: Codable, Equatable {

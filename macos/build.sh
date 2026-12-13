@@ -19,9 +19,12 @@ fi
 APP_NAME="DroidLink"
 EXECUTABLE="DroidLink"
 EXT_NAME="DroidLinkShareExtension"
+CAM_EXT_NAME="DroidLinkCameraExtension"
+CAM_EXT_BUNDLE_ID="com.droidlink.macos.camera-extension"
 BUILD_DIR="build"
 APP="$BUILD_DIR/$APP_NAME.app"
 APPEX="$APP/Contents/PlugIns/$EXT_NAME.appex"
+SYSX="$APP/Contents/Library/SystemExtensions/$CAM_EXT_BUNDLE_ID.systemextension"
 ENGINE="${ENGINE:-bundled}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 INSTALL="${INSTALL:-1}"
@@ -30,9 +33,9 @@ echo "==> 1/6 Compiling DroidLink host application (swift build -c release)…"
 swift build -c release
 BIN_PATH="$(swift build -c release --show-bin-path)/$EXECUTABLE"
 
-echo "==> 2/6 Assembling $APP_NAME.app bundle & Finder Share Extension ($EXT_NAME.appex)…"
+echo "==> 2/6 Assembling $APP_NAME.app bundle, Share Extension ($EXT_NAME.appex) & Camera System Extension…"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APPEX/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APPEX/Contents/MacOS" "$SYSX/Contents/MacOS"
 cp "$BIN_PATH" "$APP/Contents/MacOS/$EXECUTABLE"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/"
@@ -49,6 +52,20 @@ swiftc -O \
     Sources/DroidLink/ShareExtensionIPC.swift \
     -o "$APPEX/Contents/MacOS/$EXT_NAME"
 cp Resources/ShareExtension-Info.plist "$APPEX/Contents/Info.plist"
+
+echo "    Compiling CoreMediaIO Virtual Camera System Extension ($CAM_EXT_BUNDLE_ID.systemextension)…"
+swiftc -O \
+    -sdk "$SDK_PATH" \
+    -target "${ARCH}-apple-macos14.0" \
+    -framework CoreMediaIO \
+    -framework CoreMedia \
+    -framework CoreVideo \
+    -framework Foundation \
+    Sources/DroidLinkCameraExtension/SharedFrameIPC.swift \
+    Sources/DroidLinkCameraExtension/DroidLinkCameraProvider.swift \
+    Sources/DroidLinkCameraExtension/main.swift \
+    -o "$SYSX/Contents/MacOS/$CAM_EXT_NAME"
+cp Resources/DroidLinkCameraExtension-Info.plist "$SYSX/Contents/Info.plist"
 
 if [ "$ENGINE" = "bundled" ]; then
     echo "==> 3/6 Fetching & SHA-256 verifying scrcpy + adb engine…"
@@ -79,19 +96,24 @@ for SIZE in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
-echo "==> 5/6 Code signing inside-out (hardened runtime)…"
+echo "==> 5/6 Code signing inside-out (hardened runtime + entitlements)…"
 if [ "$SIGN_IDENTITY" = "-" ]; then
     TIMESTAMP=""
+    HOST_ENT_FLAGS=""
+    CAM_ENT_FLAGS=""
 else
     TIMESTAMP="--timestamp"
+    HOST_ENT_FLAGS="--entitlements Resources/DroidLink.entitlements"
+    CAM_ENT_FLAGS="--entitlements Resources/DroidLinkCameraExtension.entitlements"
 fi
 
 codesign --force --sign "$SIGN_IDENTITY" --options runtime $TIMESTAMP "$APPEX"
+codesign --force --sign "$SIGN_IDENTITY" --options runtime $TIMESTAMP $CAM_ENT_FLAGS "$SYSX"
 if [ "$ENGINE" = "bundled" ]; then
     codesign --force --sign "$SIGN_IDENTITY" --options runtime $TIMESTAMP "$APP/Contents/Helpers/scrcpy"
     codesign --verify --strict "$APP/Contents/Helpers/adb"
 fi
-codesign --force --sign "$SIGN_IDENTITY" --options runtime $TIMESTAMP "$APP"
+codesign --force --sign "$SIGN_IDENTITY" --options runtime $TIMESTAMP $HOST_ENT_FLAGS "$APP"
 codesign --verify --strict --deep --verbose=1 "$APP"
 
 if [ "$INSTALL" != "1" ]; then

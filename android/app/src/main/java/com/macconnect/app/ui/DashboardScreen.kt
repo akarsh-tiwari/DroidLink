@@ -54,6 +54,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.droidlink.app.system.WebcamResolutionPreset
+import com.droidlink.app.system.WebcamStreamUiState
+import com.droidlink.app.transfer.TransferTelemetry
+import com.droidlink.app.transfer.db.TransferRecordEntity
 import com.macconnect.app.BuildConfig
 import com.macconnect.app.network.ConnectionLifecycleState
 import com.macconnect.app.network.DiscoveredMacPeer
@@ -86,13 +90,22 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     val batteryStatus by repository.batteryStatus.collectAsState()
     val settings by repository.settings.collectAsState()
     val showWhatsNew by repository.showWhatsNew.collectAsState()
+    val webcamState by repository.webcamState.collectAsState()
+    val proximityOverlayState by repository.proximityOverlayState.collectAsState()
+    val chunkedTelemetry by repository.chunkedTelemetry.collectAsState()
 
     var currentTab by remember { mutableStateOf(NavSection.CONTINUITY) }
     var showQrScanner by remember { mutableStateOf(false) }
     var showManualCodeDialog by remember { mutableStateOf(false) }
     var showQuickShareSheet by remember { mutableStateOf(false) }
     var showResetConfirmDialog by remember { mutableStateOf(false) }
+    var editingProfileMac by remember { mutableStateOf<TrustedMacDevice?>(null) }
+    var historySearchQuery by remember { mutableStateOf("") }
     var permissionRefreshTick by remember { mutableIntStateOf(0) }
+
+    val transferHistory by remember(historySearchQuery) {
+        repository.observeTransferHistory(historySearchQuery)
+    }.collectAsState(initial = emptyList())
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner) {
@@ -159,6 +172,28 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     ) {
         permissionRefreshTick++
         repository.callAndSmsMonitor.refreshPermissions()
+        repository.restartBleProximity()
+    }
+
+    val webcamPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        if (grants[Manifest.permission.CAMERA] == true) {
+            repository.startVirtualWebcam()
+        }
+    }
+
+    fun triggerWebcamStartOrStop() {
+        if (webcamState.isStreaming) {
+            repository.stopVirtualWebcam()
+        } else {
+            val hasCam = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+            if (hasCam) {
+                repository.startVirtualWebcam()
+            } else {
+                webcamPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
+            }
+        }
     }
 
     val pendingInboundOffers = remember(transferJobs) {
@@ -182,19 +217,14 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold
                         )
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
-                        ) {
-                            Text(
-                                "v${BuildConfig.VERSION_NAME}",
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        MacQuickSwitcherChip(
+                            activeMac = connectionState.activeMac,
+                            trustedMacs = trustedMacs,
+                            connectedMacIds = connectionState.connectedMacIds,
+                            onSelectMac = { repository.switchOrConnectMac(it) },
+                            onEditProfile = { editingProfileMac = it },
+                            onPairNewMac = { showQrScanner = true }
+                        )
                     }
                 },
                 actions = {
@@ -261,7 +291,13 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     onToggleAutoAccept = { enabled -> repository.updateSettings { it.copy(autoAcceptTrustedEnabled = enabled) } },
                     onCancelJob = { repository.cancelTransfer(it) },
                     onRetryJob = { repository.retryTransfer(it) },
-                    onOpenSaved = { path -> TransferCoordinator.openSavedFile(context, path) }
+                    onOpenSaved = { path -> TransferCoordinator.openSavedFile(context, path) },
+                    webcamState = webcamState,
+                    onToggleWebcam = { triggerWebcamStartOrStop() },
+                    onToggleWebcamFacing = { repository.toggleWebcamFacing() },
+                    onSelectWebcamResolution = { repository.setWebcamResolution(it) },
+                    onToggleWebcamMic = { repository.toggleWebcamMicMute() },
+                    onToggleWebcamTorch = { repository.toggleWebcamTorch() }
                 )
 
                 NavSection.AIRDROP -> AirDropTabContent(
@@ -271,6 +307,13 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     discoveredMacs = discoveredMacs,
                     trustedMacs = trustedMacs,
                     jobs = transferJobs,
+                    historySearchQuery = historySearchQuery,
+                    onHistorySearchQueryChange = { historySearchQuery = it },
+                    transferHistory = transferHistory,
+                    chunkedTelemetry = chunkedTelemetry,
+                    onPauseChunked = { repository.pauseChunkedTransfer(it) },
+                    onResumeOrRetryChunked = { repository.resumeOrRetryChunkedTransfer(it) },
+                    onDeleteHistoryRecord = { repository.deleteHistoryRecord(it) },
                     onPickFiles = { filePicker.launch(arrayOf("*/*")) },
                     onPickMedia = { mediaPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                     onPickFolder = { folderPicker.launch(null) },
@@ -279,7 +322,7 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     onSendTextOrUrl = { repository.enqueueOrSendText(it) },
                     onTapConnectedNode = { showQuickShareSheet = true },
                     onConnectDiscovered = { repository.sessionManager.connectOrPairDiscoveredMac(it, userInitiated = true) },
-                    onReconnectTrusted = { repository.sessionManager.tryReconnectTrustedMac(it, userInitiated = true) },
+                    onReconnectTrusted = { repository.switchOrConnectMac(it) },
                     onAcceptOffer = { repository.acceptInboundTransfer(it) },
                     onDeclineOffer = { repository.declineInboundTransfer(it) },
                     onToggleAutoAccept = { enabled -> repository.updateSettings { it.copy(autoAcceptTrustedEnabled = enabled) } },
@@ -305,17 +348,37 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     controlPort = connectionState.controlPort,
                     transferPort = connectionState.transferPort,
                     activeMacId = connectionState.activeMac?.deviceId,
+                    connectedMacIds = connectionState.connectedMacIds,
                     trustedMacs = trustedMacs,
                     discoveredMacs = discoveredMacs,
                     onScanQr = { showQrScanner = true },
                     onConnectDiscovered = { repository.sessionManager.connectOrPairDiscoveredMac(it, userInitiated = true) },
-                    onReconnect = { repository.sessionManager.tryReconnectTrustedMac(it, userInitiated = true) },
+                    onReconnect = { repository.switchOrConnectMac(it) },
+                    onEditProfile = { editingProfileMac = it },
                     onDisconnect = { repository.disconnectCurrentMac() },
                     onRevoke = { repository.revokeTrustedMac(it.deviceId) },
                     onResetAll = { showResetConfirmDialog = true }
                 )
             }
+
+            ChipkaoProximityOverlay(
+                state = proximityOverlayState,
+                onConfirmHandoff = { repository.confirmProximityHandoff() },
+                onDismiss = { repository.dismissProximityOverlay() },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
         }
+    }
+
+    editingProfileMac?.let { targetMac ->
+        EditHostProfileDialog(
+            mac = targetMac,
+            onSave = { label, host, prio ->
+                repository.updateMacHostProfile(targetMac.deviceId, label, host, prio)
+                editingProfileMac = null
+            },
+            onDismiss = { editingProfileMac = null }
+        )
     }
 
     if (showWhatsNew) {
@@ -434,7 +497,13 @@ private fun ContinuityHubContent(
     onToggleAutoAccept: (Boolean) -> Unit,
     onCancelJob: (TransferJob) -> Unit,
     onRetryJob: (TransferJob) -> Unit,
-    onOpenSaved: (String) -> Unit
+    onOpenSaved: (String) -> Unit,
+    webcamState: WebcamStreamUiState,
+    onToggleWebcam: () -> Unit,
+    onToggleWebcamFacing: () -> Unit,
+    onSelectWebcamResolution: (WebcamResolutionPreset) -> Unit,
+    onToggleWebcamMic: () -> Unit,
+    onToggleWebcamTorch: () -> Unit
 ) {
     val notifEnabled = remember(refreshKey) {
         NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
@@ -586,6 +655,18 @@ private fun ContinuityHubContent(
                     )
                 }
             }
+        }
+
+        item {
+            VirtualWebcamControlCard(
+                state = webcamState,
+                isMacConnected = connection.isConnected,
+                onStartStop = onToggleWebcam,
+                onToggleFacing = onToggleWebcamFacing,
+                onSelectResolution = onSelectWebcamResolution,
+                onToggleMic = onToggleWebcamMic,
+                onToggleTorch = onToggleWebcamTorch
+            )
         }
 
         if (!notifEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1154,6 +1235,13 @@ private fun AirDropTabContent(
     discoveredMacs: List<DiscoveredMacPeer>,
     trustedMacs: List<TrustedMacDevice>,
     jobs: List<TransferJob>,
+    historySearchQuery: String,
+    onHistorySearchQueryChange: (String) -> Unit,
+    transferHistory: List<TransferRecordEntity>,
+    chunkedTelemetry: Map<String, TransferTelemetry>,
+    onPauseChunked: (String) -> Unit,
+    onResumeOrRetryChunked: (String) -> Unit,
+    onDeleteHistoryRecord: (String) -> Unit,
     onPickFiles: () -> Unit,
     onPickMedia: () -> Unit,
     onPickFolder: () -> Unit,
@@ -1314,6 +1402,20 @@ private fun AirDropTabContent(
                     onOpen = onOpenSaved
                 )
             }
+        }
+
+        item {
+            SearchableTransferHistorySection(
+                context = context,
+                searchQuery = historySearchQuery,
+                onSearchQueryChange = onHistorySearchQueryChange,
+                records = transferHistory,
+                telemetryMap = chunkedTelemetry,
+                onPause = onPauseChunked,
+                onResumeOrRetry = onResumeOrRetryChunked,
+                onOpenInFolder = onOpenSaved,
+                onDeleteRecord = onDeleteHistoryRecord
+            )
         }
     }
 }
@@ -1833,11 +1935,13 @@ private fun SecurityAndDevicesTab(
     controlPort: Int,
     transferPort: Int,
     activeMacId: String?,
+    connectedMacIds: Set<String>,
     trustedMacs: List<TrustedMacDevice>,
     discoveredMacs: List<DiscoveredMacPeer>,
     onScanQr: () -> Unit,
     onConnectDiscovered: (DiscoveredMacPeer) -> Unit,
     onReconnect: (TrustedMacDevice) -> Unit,
+    onEditProfile: (TrustedMacDevice) -> Unit,
     onDisconnect: () -> Unit,
     onRevoke: (TrustedMacDevice) -> Unit,
     onResetAll: () -> Unit
@@ -1971,9 +2075,12 @@ private fun SecurityAndDevicesTab(
                             )
                             Spacer(Modifier.width(10.dp))
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("${mac.name} (${mac.model})", style = MaterialTheme.typography.titleSmall)
                                 Text(
-                                    "SHA-256: ${mac.certFingerprint.take(20)}…${mac.lastKnownIp?.let { " · $it" }.orEmpty()}",
+                                    "${mac.displayLabel} (${mac.model}) · P${mac.connectionPriority}",
+                                    style = MaterialTheme.typography.titleSmall
+                                )
+                                Text(
+                                    "SHA-256: ${mac.certFingerprint.take(20)}…${mac.lastKnownIp?.let { " · $it" }.orEmpty()}${mac.mdnsHostname?.let { " · $it" }.orEmpty()}",
                                     fontFamily = FontFamily.Monospace,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1981,11 +2088,15 @@ private fun SecurityAndDevicesTab(
                             }
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val isConnectedHere = mac.deviceId in connectedMacIds
                             if (isActive) {
                                 OutlinedButton(onClick = onDisconnect) { Text("Disconnect") }
+                            } else if (isConnectedHere) {
+                                Button(onClick = { onReconnect(mac) }) { Text("Switch") }
                             } else if (mac.lastKnownIp != null) {
-                                FilledTonalButton(onClick = { onReconnect(mac) }) { Text("Reconnect") }
+                                FilledTonalButton(onClick = { onReconnect(mac) }) { Text("Connect") }
                             }
+                            OutlinedButton(onClick = { onEditProfile(mac) }) { Text("Profile") }
                             TextButton(
                                 onClick = { onRevoke(mac) },
                                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)

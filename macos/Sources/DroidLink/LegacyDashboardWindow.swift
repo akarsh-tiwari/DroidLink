@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 enum LegacyDashboardSection: String, CaseIterable, Identifiable {
     case overview = "Continuity"
     case transfers = "AirDrop"
+    case webcam = "Virtual Webcam"
     case notifications = "Notifications"
     case devices = "Devices & QR"
     case settings = "Settings"
@@ -15,6 +16,7 @@ enum LegacyDashboardSection: String, CaseIterable, Identifiable {
         switch self {
         case .overview:      return "laptopcomputer.and.iphone"
         case .transfers:     return "wifi.circle"
+        case .webcam:        return "video.fill"
         case .notifications: return "bell.badge"
         case .devices:       return "qrcode.viewfinder"
         case .settings:      return "slider.horizontal.3"
@@ -109,6 +111,7 @@ struct DashboardView: View {
                 switch controller.selectedSection {
                 case .overview:      overviewPane
                 case .transfers:     transfersPane
+                case .webcam:        webcamPane
                 case .notifications: notificationsPane
                 case .devices:       devicesPane
                 case .settings:      settingsPane
@@ -605,7 +608,7 @@ struct DashboardView: View {
                         systemImage: "wifi.circle",
                         description: Text("Drop files or folders onto your phone node above, or share from Finder.")
                     )
-                    .frame(height: 180)
+                    .frame(height: 150)
                 } else {
                     VStack(spacing: 10) {
                         ForEach(state.transferJobs) { job in
@@ -613,6 +616,67 @@ struct DashboardView: View {
                         }
                     }
                 }
+
+                Divider().opacity(0.5)
+
+                ParallelTransferHistoryView(
+                    engine: state.parallelChunkedTransfer,
+                    peerHost: state.continuityTransport == .usb ? "127.0.0.1" : state.continuityPeerHost
+                )
+            }
+            .padding(24)
+        }
+    }
+
+    // MARK: 2b. Virtual Webcam & BLE Chipkao-Transfer Pane
+
+    private var webcamPane: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Android Virtual Webcam & Proximity")
+                        .font(.system(size: 22, weight: .semibold))
+                    Text("CoreMediaIO System Extension for Zoom, Google Meet, Teams, and Photo Booth · BLE Chipkao-Transfer.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                }
+
+                VirtualAvBridgeView(
+                    bridge: state.virtualAvBridge,
+                    deviceId: state.activeContinuityDevice?.deviceId ?? ""
+                )
+
+                HStack(spacing: 12) {
+                    Image(systemName: "wave.3.right.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(state.bleProximityEngine.isBleRunning ? emeraldAccent : .secondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("BLE Proximity “Chipkao-Transfer”")
+                            .font(.headline)
+                        Text(
+                            state.bleProximityEngine.isBleRunning
+                                ? "Scanning & advertising rotating encrypted BLE beacons · Trigger > -52 dBm for 1.5s"
+                                : "Paused — enable Bluetooth proximity tap-to-send"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Toggle("Active", isOn: Binding(
+                        get: { state.bleProximityEnabled },
+                        set: { enabled in
+                            state.bleProximityEnabled = enabled
+                            if enabled { state.bleProximityEngine.start() } else { state.bleProximityEngine.stop() }
+                        }
+                    ))
+                    .toggleStyle(.switch)
+                }
+                .padding(14)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                )
             }
             .padding(24)
         }

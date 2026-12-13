@@ -51,8 +51,12 @@ data class TrustedMacDevice(
     @SerializedName("controlPort") val controlPort: Int,
     @SerializedName("transferPort") val transferPort: Int,
     @SerializedName("pairedAtMs") val pairedAtMs: Long,
-    @SerializedName("lastSeenAtMs") val lastSeenAtMs: Long
+    @SerializedName("lastSeenAtMs") val lastSeenAtMs: Long,
+    @SerializedName("friendlyLabel") val friendlyLabel: String? = null,
+    @SerializedName("mdnsHostname") val mdnsHostname: String? = null,
+    @SerializedName("connectionPriority") val connectionPriority: Int = 100
 ) {
+    val displayLabel: String get() = friendlyLabel?.takeIf { it.isNotBlank() } ?: name
     val deviceName: String get() = name
     val wsPort: Int get() = controlPort
     val filePort: Int get() = transferPort
@@ -196,7 +200,11 @@ class IdentityStore private constructor(
     val certificateFingerprint: String = WireProtocol.sha256Hex(certificate.encoded)
 
     @Synchronized
-    fun loadTrustedDevices(): List<TrustedMacDevice> = store.loadTrustedMacs()
+    fun loadTrustedDevices(): List<TrustedMacDevice> =
+        store.loadTrustedMacs().sortedWith(
+            compareBy<TrustedMacDevice> { it.connectionPriority }
+                .thenByDescending { it.lastSeenAtMs }
+        )
 
     @Synchronized
     fun isTrusted(fingerprint: String): TrustedMacDevice? {
@@ -212,14 +220,53 @@ class IdentityStore private constructor(
     @Synchronized
     fun saveTrustedDevice(device: TrustedMacDevice) {
         val mutable = store.loadTrustedMacs().toMutableList()
+        val existingMatch = mutable.firstOrNull { existing ->
+            existing.deviceId == device.deviceId ||
+                existing.certFingerprint.equals(device.certFingerprint, ignoreCase = true)
+        }
         mutable.removeAll { existing ->
             existing.deviceId == device.deviceId ||
-            existing.certFingerprint.equals(device.certFingerprint, ignoreCase = true) ||
-            (device.lastKnownIp != null && existing.lastKnownIp == device.lastKnownIp &&
+                existing.certFingerprint.equals(device.certFingerprint, ignoreCase = true) ||
+                (device.lastKnownIp != null && existing.lastKnownIp == device.lastKnownIp &&
                     existing.name.equals(device.name, ignoreCase = true))
         }
-        mutable.add(0, device.copy(certFingerprint = device.certFingerprint.uppercase()))
+        val merged = device.copy(
+            certFingerprint = device.certFingerprint.uppercase(),
+            friendlyLabel = device.friendlyLabel ?: existingMatch?.friendlyLabel,
+            mdnsHostname = device.mdnsHostname ?: existingMatch?.mdnsHostname,
+            connectionPriority = if (device.connectionPriority != 100) device.connectionPriority else (existingMatch?.connectionPriority ?: 100)
+        )
+        mutable.add(0, merged)
         store.saveTrustedMacs(mutable)
+    }
+
+    @Synchronized
+    fun updateHostProfile(
+        deviceId: String,
+        friendlyLabel: String? = null,
+        mdnsHostname: String? = null,
+        connectionPriority: Int? = null
+    ): TrustedMacDevice? {
+        val current = store.loadTrustedMacs()
+        var updatedItem: TrustedMacDevice? = null
+        val next = current.map { mac ->
+            if (mac.deviceId != deviceId) {
+                mac
+            } else {
+                val cleanedLabel = friendlyLabel?.trim()?.take(48)?.ifEmpty { null }
+                val cleanedHost = mdnsHostname?.trim()?.take(128)?.ifEmpty { null }
+                val clampedPriority = connectionPriority?.coerceIn(1, 999)
+                mac.copy(
+                    friendlyLabel = if (friendlyLabel != null) cleanedLabel else mac.friendlyLabel,
+                    mdnsHostname = if (mdnsHostname != null) cleanedHost else mac.mdnsHostname,
+                    connectionPriority = clampedPriority ?: mac.connectionPriority
+                ).also { updatedItem = it }
+            }
+        }
+        if (updatedItem != null) {
+            store.saveTrustedMacs(next)
+        }
+        return updatedItem
     }
 
     @Synchronized

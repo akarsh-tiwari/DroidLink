@@ -7,6 +7,13 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.provider.MediaStore
+import com.droidlink.app.proximity.ProximityHandoffPayloadDescriptor
+import com.droidlink.app.proximity.ProximityOverlayState
+import com.droidlink.app.system.WebcamResolutionPreset
+import com.droidlink.app.system.WebcamStreamUiState
+import com.droidlink.app.transfer.ChunkTransferPlanner
+import com.droidlink.app.transfer.TransferTelemetry
+import com.droidlink.app.transfer.db.TransferRecordEntity
 import com.macconnect.app.network.ConnectionLifecycleState
 import com.macconnect.app.network.DiscoveredMacPeer
 import com.macconnect.app.network.DiscoveryMonitor
@@ -24,6 +31,9 @@ import com.macconnect.app.sync.MacConnectNotificationListener
 import com.macconnect.app.transfer.TransferCoordinator
 import com.macconnect.app.transfer.TransferJob
 import com.macconnect.app.transfer.TransferNotificationController
+import kotlinx.coroutines.flow.Flow
+import java.io.File
+import java.io.FileOutputStream
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -69,7 +79,10 @@ data class ConnectionUiState(
     val transferPort: Int = WireProtocol.DEFAULT_TRANSFER_PORT,
     val sleepingIdle: Boolean = false,
     val lastStatusError: String? = null,
-    val handoffNotice: String? = null
+    val handoffNotice: String? = null,
+    val protocolVersion: Int = WireProtocol.VERSION,
+    val negotiatedCapabilities: Set<String> = emptySet(),
+    val connectedMacIds: Set<String> = emptySet()
 )
 
 class MacConnectRepository(context: Context) {
@@ -82,14 +95,26 @@ class MacConnectRepository(context: Context) {
     val integrityReport: IntegrityReport = RuntimeIntegrityGuard.evaluate(appContext)
     val identityStore = IdentityStore.fromAndroidKeystore(appContext)
     val sessionManager = PeerSessionManager(identityStore = identityStore)
+    @Volatile private var activeSharePayloadUris: List<Uri> = emptyList()
     val v2Bridge: DroidLinkV2Bridge by lazy {
         DroidLinkV2Bridge(
             context = appContext,
             identityStore = identityStore,
             sessionManager = sessionManager,
-            activeMacHostProvider = { _connectionState.value.peerHost.ifBlank { null } }
+            activeMacHostProvider = { _connectionState.value.peerHost.ifBlank { null } },
+            activeProximityPayloadProvider = { buildCurrentProximityDescriptor() },
+            onProximityWifiHandoff = { peerDeviceId, payloadKind ->
+                executeProximityWifiHandoff(peerDeviceId, payloadKind)
+            }
         )
     }
+
+    val webcamState: StateFlow<WebcamStreamUiState> get() = v2Bridge.virtualAvBridge.uiState
+    val proximityOverlayState: StateFlow<ProximityOverlayState> get() = v2Bridge.bleProximity.overlayState
+    val isBleProximityActive: StateFlow<Boolean> get() = v2Bridge.bleProximity.isBleActive
+    val chunkedTelemetry: StateFlow<Map<String, TransferTelemetry>> get() = v2Bridge.parallelChunkedTransfer.activeTelemetry
+    fun observeTransferHistory(query: String = ""): Flow<List<TransferRecordEntity>> =
+        v2Bridge.parallelChunkedTransfer.observeHistory(query)
 
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -172,6 +197,10 @@ class MacConnectRepository(context: Context) {
         bindListenersOnActiveNetwork()
         if (available) {
             wakeAndReconnectIfNeeded()
+            val sender = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android Phone" }
+            v2Bridge.parallelChunkedTransfer.onNetworkRestored(sender)
+        } else {
+            v2Bridge.parallelChunkedTransfer.onNetworkDropped()
         }
     }
 
@@ -252,6 +281,23 @@ class MacConnectRepository(context: Context) {
                 flushPendingZeroOpenShares()
             }
 
+            override fun onConnectedMacsChanged(connectedMacs: List<TrustedMacDevice>, activeDeviceId: String?) {
+                _connectionState.update {
+                    it.copy(connectedMacIds = connectedMacs.map { m -> m.deviceId }.toSet())
+                }
+            }
+
+            override fun onCapabilitiesNegotiated(deviceId: String, capabilities: NegotiatedSessionCapabilities) {
+                if (sessionManager.activeMac?.deviceId == deviceId || _connectionState.value.activeMac?.deviceId == deviceId) {
+                    _connectionState.update {
+                        it.copy(
+                            protocolVersion = capabilities.negotiatedVersion,
+                            negotiatedCapabilities = capabilities.activeCapabilities
+                        )
+                    }
+                }
+            }
+
             override fun onMacDisconnected() {
                 reconnectBackoffIdx = 0
                 val hasTrusted = identityStore.loadTrustedDevices().isNotEmpty()
@@ -267,9 +313,11 @@ class MacConnectRepository(context: Context) {
                         isUsbTransport = false,
                         e2eeActive = false,
                         peerHost = "",
-                        rttLatencyMs = null
+                        rttLatencyMs = null,
+                        connectedMacIds = emptySet()
                     )
                 }
+                v2Bridge.parallelChunkedTransfer.onNetworkDropped()
                 discoveryMonitor.resumeMulticastBrowse()
             }
 
@@ -664,19 +712,213 @@ class MacConnectRepository(context: Context) {
     }
 
     fun shareUrisToMac(uris: List<Uri>) {
+        activeSharePayloadUris = uris
         val mac = sessionManager.activeMac ?: run {
             pendingShareUris.add(uris)
             wakeAndReconnectIfNeeded()
             return
         }
         val sender = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android Phone" }
-        transferCoordinator.sendAndroidUris(
-            context = appContext,
-            uris = uris,
-            peerName = mac.name,
-            peerHost = sessionManager.activePeerHost,
-            senderLabel = sender
+        val supportsParallel = sessionManager.activeNegotiatedCapabilities
+            .supports(WireProtocol.Capabilities.PARALLEL_CHUNKED_TRANSFER_V2)
+
+        val smallUris = mutableListOf<Uri>()
+        for (uri in uris) {
+            val size = queryUriSize(uri)
+            if (supportsParallel && size > ChunkTransferPlanner.CHUNKED_THRESHOLD_BYTES) {
+                scope.launch {
+                    val staged = stageUriToTempFile(uri)
+                    if (staged != null) {
+                        val mime = appContext.contentResolver.getType(uri) ?: "application/octet-stream"
+                        v2Bridge.parallelChunkedTransfer.startOutboundFile(
+                            file = staged,
+                            mimeType = mime,
+                            peerDeviceId = mac.deviceId,
+                            peerName = mac.displayLabel,
+                            senderName = sender
+                        )
+                    }
+                }
+            } else {
+                smallUris.add(uri)
+            }
+        }
+        if (smallUris.isNotEmpty()) {
+            transferCoordinator.sendAndroidUris(
+                context = appContext,
+                uris = smallUris,
+                peerName = mac.displayLabel,
+                peerHost = sessionManager.activePeerHost,
+                senderLabel = sender
+            )
+        }
+    }
+
+    fun switchOrConnectMac(mac: TrustedMacDevice, keepOtherSessions: Boolean = true) {
+        if (sessionManager.switchActiveMac(mac.deviceId)) {
+            flashNotice("Switched to ${mac.displayLabel}")
+            return
+        }
+        val discovered = _discoveredMacs.value.firstOrNull { it.deviceId == mac.deviceId }
+        if (discovered != null) {
+            sessionManager.connectOrPairDiscoveredMac(discovered, userInitiated = true)
+            flashNotice("Connecting to ${mac.displayLabel}…")
+        } else {
+            sessionManager.connectToTrustedMac(mac, keepOtherSessions = keepOtherSessions)
+            flashNotice("Dialing ${mac.displayLabel}…")
+        }
+    }
+
+    fun updateMacHostProfile(
+        deviceId: String,
+        friendlyLabel: String?,
+        mdnsHostname: String?,
+        connectionPriority: Int
+    ) {
+        val updated = identityStore.updateHostProfile(
+            deviceId = deviceId,
+            friendlyLabel = friendlyLabel,
+            mdnsHostname = mdnsHostname,
+            connectionPriority = connectionPriority
         )
+        v2Bridge.trustStore.updateProfile(deviceId, friendlyLabel, mdnsHostname, connectionPriority)
+        _trustedMacs.value = identityStore.loadTrustedDevices()
+        if (updated != null) {
+            if (_connectionState.value.activeMac?.deviceId == deviceId) {
+                _connectionState.update { it.copy(activeMac = updated) }
+            }
+            v2Bridge.broadcastHostProfileUpdate(updated)
+            flashNotice("Saved profile for ${updated.displayLabel}")
+        }
+    }
+
+    fun disconnectMac(deviceId: String) {
+        sessionManager.disconnectMac(deviceId)
+    }
+
+    // Virtual Webcam Controls
+    fun startVirtualWebcam() {
+        v2Bridge.virtualAvBridge.startFromAndroidUi()
+    }
+
+    fun stopVirtualWebcam() {
+        v2Bridge.virtualAvBridge.stopStreaming(notifyMac = true)
+    }
+
+    fun toggleWebcamFacing() {
+        v2Bridge.virtualAvBridge.toggleCameraFacing()
+    }
+
+    fun setWebcamResolution(preset: WebcamResolutionPreset) {
+        v2Bridge.virtualAvBridge.setResolutionPreset(preset)
+    }
+
+    fun toggleWebcamMicMute() {
+        val next = !v2Bridge.virtualAvBridge.uiState.value.micMuted
+        v2Bridge.virtualAvBridge.setMicMuted(next)
+    }
+
+    fun toggleWebcamTorch() {
+        val next = !v2Bridge.virtualAvBridge.uiState.value.torchEnabled
+        v2Bridge.virtualAvBridge.setTorchEnabled(next)
+    }
+
+    // BLE Proximity Chipkao-Transfer Controls
+    fun confirmProximityHandoff() {
+        v2Bridge.bleProximity.confirmOverlayHandoff()
+    }
+
+    fun dismissProximityOverlay() {
+        v2Bridge.bleProximity.dismissOverlay()
+    }
+
+    fun restartBleProximity() {
+        v2Bridge.bleProximity.stop()
+        v2Bridge.bleProximity.start()
+    }
+
+    // Parallel Chunked Transfer & History Controls
+    fun pauseChunkedTransfer(transferId: String) {
+        v2Bridge.parallelChunkedTransfer.pauseTransfer(transferId)
+    }
+
+    fun resumeOrRetryChunkedTransfer(transferId: String) {
+        val sender = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android Phone" }
+        v2Bridge.parallelChunkedTransfer.resumeOrRetryTransfer(transferId, sender)
+    }
+
+    fun deleteHistoryRecord(transferId: String) {
+        scope.launch {
+            v2Bridge.transferHistoryRepository.deleteRecord(transferId)
+        }
+    }
+
+    private fun buildCurrentProximityDescriptor(): ProximityHandoffPayloadDescriptor {
+        val staged = activeSharePayloadUris
+        return if (staged.isNotEmpty()) {
+            val total = staged.sumOf { queryUriSize(it) }
+            ProximityHandoffPayloadDescriptor(
+                kind = "file",
+                summaryTitle = if (staged.size == 1) "Active File" else "${staged.size} Selected Files",
+                itemCount = staged.size,
+                totalBytes = total
+            )
+        } else {
+            ProximityHandoffPayloadDescriptor(
+                kind = "photo",
+                summaryTitle = "Latest Photo / Clipboard",
+                itemCount = 1,
+                totalBytes = 0L
+            )
+        }
+    }
+
+    private fun executeProximityWifiHandoff(peerDeviceId: String, payloadKind: String) {
+        if (sessionManager.activeMac?.deviceId != peerDeviceId) {
+            identityStore.findTrustedById(peerDeviceId)?.let { switchOrConnectMac(it) }
+        }
+        val staged = activeSharePayloadUris
+        when {
+            staged.isNotEmpty() -> {
+                shareUrisToMac(staged)
+                activeSharePayloadUris = emptyList()
+            }
+            payloadKind == "photo" -> {
+                if (!sendLatestPhotoOrScreenshotToMac()) {
+                    sendClipboardNow()
+                }
+            }
+            else -> sendClipboardNow()
+        }
+    }
+
+    private fun queryUriSize(uri: Uri): Long {
+        return runCatching {
+            appContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length } ?: 0L
+        }.getOrDefault(0L)
+    }
+
+    private fun stageUriToTempFile(uri: Uri): File? {
+        return runCatching {
+            val name = appContext.contentResolver.query(
+                uri,
+                arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            } ?: "file_${System.currentTimeMillis()}.bin"
+            val safeName = name.replace(Regex("[/\\\\:*?\"<>|]"), "_")
+            val stageDir = File(appContext.cacheDir, "chunked_outbound").apply { mkdirs() }
+            val outFile = File(stageDir, safeName)
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                }
+            } ?: return null
+            outFile
+        }.getOrNull()
     }
 
     fun shareFolderTreeToMac(treeUri: Uri) {

@@ -21,6 +21,8 @@ public final class DroidLinkAppState: ObservableObject {
     public let fileSync: FileAndFolderSyncModule
     public let systemSync: SystemSyncModule
     public let avBridge: VirtualAvBridge
+    public let bleProximity: BleProximityEngine
+    public let parallelChunkedTransfer: ParallelChunkedTransferEngine
     public let webCompanion: LocalWebCompanionServer
 
     public init(
@@ -59,6 +61,8 @@ public final class DroidLinkAppState: ObservableObject {
         self.fileSync = FileAndFolderSyncModule(router: engine)
         self.systemSync = SystemSyncModule(router: engine)
         self.avBridge = VirtualAvBridge(router: engine)
+        self.bleProximity = BleProximityEngine(router: engine)
+        self.parallelChunkedTransfer = ParallelChunkedTransferEngine(router: engine)
 
         self.webCompanion = LocalWebCompanionServer(
             clipboardModule: clipboard,
@@ -76,7 +80,9 @@ public final class DroidLinkAppState: ObservableObject {
             clipboard,
             fileSync,
             systemSync,
-            avBridge
+            avBridge,
+            bleProximity,
+            parallelChunkedTransfer
         ].forEach { engine.register(module: $0) }
 
         self.selectedDeviceId = trustStore.pairedDevices.first?.deviceId
@@ -85,6 +91,8 @@ public final class DroidLinkAppState: ObservableObject {
     public func startServices() {
         reconnectEngine.start()
         fileSync.startFileServer()
+        parallelChunkedTransfer.startServer()
+        bleProximity.start()
         clipboard.startMonitoring()
         systemSync.startMonitoring()
         webCompanion.start()

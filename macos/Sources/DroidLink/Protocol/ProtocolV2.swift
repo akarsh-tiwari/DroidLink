@@ -95,6 +95,24 @@ public enum MessageType: String, Codable, CaseIterable, Sendable {
     case avStreamAnswer = "av_stream_answer"
     case avStreamIce = "av_stream_ice"
     case avStreamConfig = "av_stream_config"
+    case avStreamTelemetry = "av_stream_telemetry"
+
+    // BLE Proximity Chipkao-Transfer
+    case proximityHandoffIntent = "proximity_handoff_intent"
+    case proximityHandoffConfirm = "proximity_handoff_confirm"
+    case proximityHandoffReject = "proximity_handoff_reject"
+
+    // Parallel Multi-Stream Chunked Transfer
+    case chunkedTransferOffer = "chunked_transfer_offer"
+    case chunkedTransferAccept = "chunked_transfer_accept"
+    case chunkedTransferResumeQuery = "chunked_transfer_resume_query"
+    case chunkedTransferResumeBitmap = "chunked_transfer_resume_bitmap"
+    case chunkedTransferChunkAck = "chunked_transfer_chunk_ack"
+    case chunkedTransferPause = "chunked_transfer_pause"
+    case chunkedTransferComplete = "chunked_transfer_complete"
+
+    // Multi-Host Pairing
+    case hostProfileSync = "host_profile_sync"
 
     // Error
     case error = "error"
@@ -373,6 +391,7 @@ public struct PairConfirmPayload: Codable, Sendable {
 }
 
 public struct AuthHelloPayload: Codable, Sendable {
+    public let protocolVersion: Int
     public let deviceId: String
     public let deviceName: String
     public let deviceModel: String
@@ -383,6 +402,7 @@ public struct AuthHelloPayload: Codable, Sendable {
     public let capabilities: [String]
 
     public init(
+        protocolVersion: Int = DroidLinkPorts.protocolVersion,
         deviceId: String,
         deviceName: String,
         deviceModel: String,
@@ -392,6 +412,7 @@ public struct AuthHelloPayload: Codable, Sendable {
         certFingerprint: String,
         capabilities: [String]
     ) {
+        self.protocolVersion = protocolVersion
         self.deviceId = deviceId
         self.deviceName = deviceName
         self.deviceModel = deviceModel
@@ -401,27 +422,57 @@ public struct AuthHelloPayload: Codable, Sendable {
         self.certFingerprint = certFingerprint
         self.capabilities = capabilities
     }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.protocolVersion = try c.decodeIfPresent(Int.self, forKey: .protocolVersion) ?? 1
+        self.deviceId = try c.decode(String.self, forKey: .deviceId)
+        self.deviceName = try c.decode(String.self, forKey: .deviceName)
+        self.deviceModel = try c.decode(String.self, forKey: .deviceModel)
+        self.platform = try c.decode(String.self, forKey: .platform)
+        self.osVersion = try c.decode(String.self, forKey: .osVersion)
+        self.appVersion = try c.decode(String.self, forKey: .appVersion)
+        self.certFingerprint = try c.decode(String.self, forKey: .certFingerprint)
+        self.capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities) ?? []
+    }
 }
 
 public struct AuthAckPayload: Codable, Sendable {
+    public let protocolVersion: Int
     public let authenticated: Bool
     public let deviceId: String
     public let deviceName: String
     public let reason: String?
     public let requiresRepair: Bool
+    public let negotiatedCapabilities: [String]
 
     public init(
+        protocolVersion: Int = DroidLinkPorts.protocolVersion,
         authenticated: Bool,
         deviceId: String,
         deviceName: String,
         reason: String? = nil,
-        requiresRepair: Bool = false
+        requiresRepair: Bool = false,
+        negotiatedCapabilities: [String] = []
     ) {
+        self.protocolVersion = protocolVersion
         self.authenticated = authenticated
         self.deviceId = deviceId
         self.deviceName = deviceName
         self.reason = reason
         self.requiresRepair = requiresRepair
+        self.negotiatedCapabilities = negotiatedCapabilities
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.protocolVersion = try c.decodeIfPresent(Int.self, forKey: .protocolVersion) ?? 1
+        self.authenticated = try c.decode(Bool.self, forKey: .authenticated)
+        self.deviceId = try c.decode(String.self, forKey: .deviceId)
+        self.deviceName = try c.decode(String.self, forKey: .deviceName)
+        self.reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        self.requiresRepair = try c.decodeIfPresent(Bool.self, forKey: .requiresRepair) ?? false
+        self.negotiatedCapabilities = try c.decodeIfPresent([String].self, forKey: .negotiatedCapabilities) ?? []
     }
 }
 
@@ -849,16 +900,70 @@ public struct AvStreamStartPayload: Codable, Sendable {
     public let height: Int
     public let fps: Int
     public let bitrateKbps: Int
+    public let pixelFormat: String
+    public let orientationDegrees: Int
+    public let framingVersion: Int
+
+    public init(
+        sessionId: String,
+        video: Bool,
+        audio: Bool,
+        cameraFacing: String,
+        width: Int,
+        height: Int,
+        fps: Int,
+        bitrateKbps: Int,
+        pixelFormat: String = "h264",
+        orientationDegrees: Int = 0,
+        framingVersion: Int = 2
+    ) {
+        self.sessionId = sessionId
+        self.video = video
+        self.audio = audio
+        self.cameraFacing = cameraFacing
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.bitrateKbps = bitrateKbps
+        self.pixelFormat = pixelFormat
+        self.orientationDegrees = orientationDegrees
+        self.framingVersion = framingVersion
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.sessionId = try c.decode(String.self, forKey: .sessionId)
+        self.video = try c.decode(Bool.self, forKey: .video)
+        self.audio = try c.decode(Bool.self, forKey: .audio)
+        self.cameraFacing = try c.decode(String.self, forKey: .cameraFacing)
+        self.width = try c.decode(Int.self, forKey: .width)
+        self.height = try c.decode(Int.self, forKey: .height)
+        self.fps = try c.decode(Int.self, forKey: .fps)
+        self.bitrateKbps = try c.decode(Int.self, forKey: .bitrateKbps)
+        self.pixelFormat = try c.decodeIfPresent(String.self, forKey: .pixelFormat) ?? "h264"
+        self.orientationDegrees = try c.decodeIfPresent(Int.self, forKey: .orientationDegrees) ?? 0
+        self.framingVersion = try c.decodeIfPresent(Int.self, forKey: .framingVersion) ?? 1
+    }
 }
 
 public struct AvStreamStopPayload: Codable, Sendable {
     public let sessionId: String
     public let reason: String?
+
+    public init(sessionId: String, reason: String? = nil) {
+        self.sessionId = sessionId
+        self.reason = reason
+    }
 }
 
 public struct AvStreamSdpPayload: Codable, Sendable {
     public let sessionId: String
     public let sdp: String
+
+    public init(sessionId: String, sdp: String) {
+        self.sessionId = sessionId
+        self.sdp = sdp
+    }
 }
 
 public struct AvStreamIcePayload: Codable, Sendable {
@@ -874,6 +979,262 @@ public struct AvStreamConfigPayload: Codable, Sendable {
     public let torchEnabled: Bool?
     public let zoomRatio: Double?
     public let micMuted: Bool?
+    public let resolutionPreset: String?
+    public let orientationDegrees: Int?
+
+    public init(
+        sessionId: String,
+        cameraFacing: String? = nil,
+        torchEnabled: Bool? = nil,
+        zoomRatio: Double? = nil,
+        micMuted: Bool? = nil,
+        resolutionPreset: String? = nil,
+        orientationDegrees: Int? = nil
+    ) {
+        self.sessionId = sessionId
+        self.cameraFacing = cameraFacing
+        self.torchEnabled = torchEnabled
+        self.zoomRatio = zoomRatio
+        self.micMuted = micMuted
+        self.resolutionPreset = resolutionPreset
+        self.orientationDegrees = orientationDegrees
+    }
+}
+
+public struct AvStreamTelemetryPayload: Codable, Sendable {
+    public let sessionId: String
+    public let width: Int
+    public let height: Int
+    public let fps: Double
+    public let bitrateKbps: Int
+    public let orientationDegrees: Int
+    public let cameraFacing: String
+    public let codecName: String
+
+    public init(
+        sessionId: String,
+        width: Int,
+        height: Int,
+        fps: Double,
+        bitrateKbps: Int,
+        orientationDegrees: Int,
+        cameraFacing: String,
+        codecName: String
+    ) {
+        self.sessionId = sessionId
+        self.width = width
+        self.height = height
+        self.fps = fps
+        self.bitrateKbps = bitrateKbps
+        self.orientationDegrees = orientationDegrees
+        self.cameraFacing = cameraFacing
+        self.codecName = codecName
+    }
+}
+
+// MARK: - BLE Proximity Chipkao-Transfer Payloads
+
+public struct ProximityHandoffIntentPayload: Codable, Sendable {
+    public let handoffId: String
+    public let ephemeralTokenHex: String
+    public let rssiDbm: Int
+    public let payloadKind: String
+    public let summaryTitle: String
+    public let itemCount: Int
+    public let totalBytes: Int64
+
+    public init(
+        handoffId: String,
+        ephemeralTokenHex: String,
+        rssiDbm: Int,
+        payloadKind: String,
+        summaryTitle: String,
+        itemCount: Int = 1,
+        totalBytes: Int64 = 0
+    ) {
+        self.handoffId = handoffId
+        self.ephemeralTokenHex = ephemeralTokenHex
+        self.rssiDbm = rssiDbm
+        self.payloadKind = payloadKind
+        self.summaryTitle = summaryTitle
+        self.itemCount = itemCount
+        self.totalBytes = totalBytes
+    }
+}
+
+public struct ProximityHandoffConfirmPayload: Codable, Sendable {
+    public let handoffId: String
+    public let accepted: Bool
+    public let transferSessionId: String?
+
+    public init(handoffId: String, accepted: Bool, transferSessionId: String? = nil) {
+        self.handoffId = handoffId
+        self.accepted = accepted
+        self.transferSessionId = transferSessionId
+    }
+}
+
+public struct ProximityHandoffRejectPayload: Codable, Sendable {
+    public let handoffId: String
+    public let reason: String
+
+    public init(handoffId: String, reason: String) {
+        self.handoffId = handoffId
+        self.reason = reason
+    }
+}
+
+// MARK: - Parallel Multi-Stream Chunked Transfer Payloads
+
+public struct ChunkedTransferOfferPayload: Codable, Sendable {
+    public let transferId: String
+    public let fileName: String
+    public let mimeType: String
+    public let totalBytes: Int64
+    public let chunkSizeBytes: Int
+    public let totalChunks: Int
+    public let parallelStreams: Int
+    public let fileSha256: String
+    public let dataPort: Int
+    public let senderName: String
+
+    public init(
+        transferId: String,
+        fileName: String,
+        mimeType: String,
+        totalBytes: Int64,
+        chunkSizeBytes: Int,
+        totalChunks: Int,
+        parallelStreams: Int,
+        fileSha256: String,
+        dataPort: Int,
+        senderName: String
+    ) {
+        self.transferId = transferId
+        self.fileName = fileName
+        self.mimeType = mimeType
+        self.totalBytes = totalBytes
+        self.chunkSizeBytes = chunkSizeBytes
+        self.totalChunks = totalChunks
+        self.parallelStreams = parallelStreams
+        self.fileSha256 = fileSha256
+        self.dataPort = dataPort
+        self.senderName = senderName
+    }
+}
+
+public struct ChunkedTransferAcceptPayload: Codable, Sendable {
+    public let transferId: String
+    public let accepted: Bool
+    public let dataPort: Int
+    public let maxParallelStreams: Int
+    public let verifiedChunkIndices: [Int]
+    public let reason: String?
+
+    public init(
+        transferId: String,
+        accepted: Bool,
+        dataPort: Int,
+        maxParallelStreams: Int = 4,
+        verifiedChunkIndices: [Int] = [],
+        reason: String? = nil
+    ) {
+        self.transferId = transferId
+        self.accepted = accepted
+        self.dataPort = dataPort
+        self.maxParallelStreams = maxParallelStreams
+        self.verifiedChunkIndices = verifiedChunkIndices
+        self.reason = reason
+    }
+}
+
+public struct ChunkedTransferResumeQueryPayload: Codable, Sendable {
+    public let transferId: String
+    public init(transferId: String) { self.transferId = transferId }
+}
+
+public struct ChunkedTransferResumeBitmapPayload: Codable, Sendable {
+    public let transferId: String
+    public let verifiedChunkIndices: [Int]
+    public let totalChunks: Int
+
+    public init(transferId: String, verifiedChunkIndices: [Int], totalChunks: Int) {
+        self.transferId = transferId
+        self.verifiedChunkIndices = verifiedChunkIndices
+        self.totalChunks = totalChunks
+    }
+}
+
+public struct ChunkedTransferChunkAckPayload: Codable, Sendable {
+    public let transferId: String
+    public let chunkIndex: Int
+    public let sha256: String
+    public let verified: Bool
+    public let bytesVerifiedTotal: Int64
+
+    public init(
+        transferId: String,
+        chunkIndex: Int,
+        sha256: String,
+        verified: Bool,
+        bytesVerifiedTotal: Int64
+    ) {
+        self.transferId = transferId
+        self.chunkIndex = chunkIndex
+        self.sha256 = sha256
+        self.verified = verified
+        self.bytesVerifiedTotal = bytesVerifiedTotal
+    }
+}
+
+public struct ChunkedTransferPausePayload: Codable, Sendable {
+    public let transferId: String
+    public let paused: Bool
+    public let reason: String?
+
+    public init(transferId: String, paused: Bool, reason: String? = nil) {
+        self.transferId = transferId
+        self.paused = paused
+        self.reason = reason
+    }
+}
+
+public struct ChunkedTransferCompletePayload: Codable, Sendable {
+    public let transferId: String
+    public let success: Bool
+    public let savedPath: String?
+    public let fileSha256: String?
+    public let errorMessage: String?
+
+    public init(
+        transferId: String,
+        success: Bool,
+        savedPath: String? = nil,
+        fileSha256: String? = nil,
+        errorMessage: String? = nil
+    ) {
+        self.transferId = transferId
+        self.success = success
+        self.savedPath = savedPath
+        self.fileSha256 = fileSha256
+        self.errorMessage = errorMessage
+    }
+}
+
+// MARK: - Multi-Host Profile Sync
+
+public struct HostProfileSyncPayload: Codable, Sendable {
+    public let deviceId: String
+    public let friendlyLabel: String
+    public let mdnsHostname: String?
+    public let priority: Int
+
+    public init(deviceId: String, friendlyLabel: String, mdnsHostname: String? = nil, priority: Int = 100) {
+        self.deviceId = deviceId
+        self.friendlyLabel = friendlyLabel
+        self.mdnsHostname = mdnsHostname
+        self.priority = priority
+    }
 }
 
 public struct ErrorPayload: Codable, Sendable {

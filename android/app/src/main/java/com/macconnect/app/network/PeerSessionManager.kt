@@ -48,6 +48,8 @@ class PeerSessionManager(
         fun onLifecycleStateChanged(state: ConnectionLifecycleState) {}
         fun onMacConnected(mac: TrustedMacDevice, isUsb: Boolean, peerHost: String) {}
         fun onMacDisconnected() {}
+        fun onConnectedMacsChanged(connectedMacs: List<TrustedMacDevice>, activeDeviceId: String?) {}
+        fun onCapabilitiesNegotiated(deviceId: String, capabilities: NegotiatedSessionCapabilities) {}
         fun onPairingApprovalNeeded(prompt: PendingMacPairingPrompt) {}
         fun onPairingFailed(reason: String) {}
         fun onLatencyMeasured(rttMs: Int) {}
@@ -76,6 +78,7 @@ class PeerSessionManager(
         val userInitiated: Boolean = false
     ) {
         @Volatile var trustedMac: TrustedMacDevice? = null
+        @Volatile var negotiatedCapabilities: NegotiatedSessionCapabilities = NegotiatedSessionCapabilities.V1_FALLBACK
         @Volatile var lastSeenMs: Long = System.currentTimeMillis()
         @Volatile var handshake: SessionCipher.EphemeralHandshake? = null
         @Volatile var sessionCipher: SessionCipher? = null
@@ -110,6 +113,7 @@ class PeerSessionManager(
 
     private val lock = Any()
     @Volatile private var active: ActiveTransport? = null
+    private val sessionsByDeviceId = LinkedHashMap<String, ActiveTransport>()
     private val pendingPrompts = mutableMapOf<String, (Boolean) -> Unit>()
     private val inboundWrappers = mutableMapOf<String, ActiveTransport.Inbound>()
     private val dialingKeys = ConcurrentHashMap.newKeySet<String>()
@@ -154,20 +158,8 @@ class PeerSessionManager(
             }
 
             override fun onClientDisconnected(session: TlsWebSocketServer.ClientSession) {
-                var wasActive = false
-                synchronized(lock) {
-                    inboundWrappers.remove(session.sessionId)
-                    val cur = active
-                    if (cur is ActiveTransport.Inbound && cur.session === session) {
-                        active = null
-                        wasActive = true
-                    }
-                }
-                if (wasActive) {
-                    stopKeepalive()
-                    events.onLifecycleStateChanged(ConnectionLifecycleState.DISCONNECTED)
-                    events.onMacDisconnected()
-                }
+                val wrapper = synchronized(lock) { inboundWrappers.remove(session.sessionId) }
+                handleTransportRemoved(wrapper)
             }
         }
     )
@@ -175,9 +167,22 @@ class PeerSessionManager(
     val listeningPort: Int get() = wsServer.boundPort
     val isConnected: Boolean get() = active?.trustedMac != null
     val activeMac: TrustedMacDevice? get() = active?.trustedMac
+    val activeNegotiatedCapabilities: NegotiatedSessionCapabilities
+        get() = active?.negotiatedCapabilities ?: NegotiatedSessionCapabilities.V1_FALLBACK
+    val connectedMacs: List<TrustedMacDevice>
+        get() = synchronized(lock) {
+            sessionsByDeviceId.values.mapNotNull { it.trustedMac }
+                .sortedWith(compareBy<TrustedMacDevice> { it.connectionPriority }.thenByDescending { it.lastSeenAtMs })
+        }
+    val connectedMacIds: Set<String>
+        get() = synchronized(lock) { sessionsByDeviceId.keys.toSet() }
     val isActiveUsb: Boolean get() = active?.isUsb == true
     val activePeerHost: String get() = active?.peerHost.orEmpty()
     val hasE2eeSessionKey: Boolean get() = active?.sessionCipher != null
+
+    fun isMacConnected(deviceId: String): Boolean = synchronized(lock) {
+        sessionsByDeviceId[deviceId]?.trustedMac != null
+    }
 
     fun start() {
         wsServer.start()
@@ -192,6 +197,8 @@ class PeerSessionManager(
         pendingOutbounds.clear()
         dialingKeys.clear()
         synchronized(lock) {
+            for (session in sessionsByDeviceId.values) session.close()
+            sessionsByDeviceId.clear()
             active?.close()
             active = null
             for (inb in inboundWrappers.values) inb.close()
@@ -216,16 +223,25 @@ class PeerSessionManager(
         synchronized(lock) {
             if (keepaliveTask != null) return
             keepaliveTask = scheduler.scheduleAtFixedRate({
-                val cur = active ?: run {
+                val snapshot = synchronized(lock) { sessionsByDeviceId.values.toList() }
+                if (snapshot.isEmpty()) {
                     stopKeepalive()
                     return@scheduleAtFixedRate
                 }
-                if (cur.trustedMac == null) return@scheduleAtFixedRate
-                if (System.currentTimeMillis() - cur.lastSeenMs > 28_000L) {
-                    cur.close()
-                    return@scheduleAtFixedRate
+                val now = System.currentTimeMillis()
+                val pingJson = WireProtocol.encodeEnvelope(
+                    WireProtocol.MessageType.PING,
+                    identityStore.localDeviceId,
+                    PingPongPayload(now)
+                )
+                for (session in snapshot) {
+                    if (session.trustedMac == null) continue
+                    if (now - session.lastSeenMs > 28_000L) {
+                        session.close()
+                    } else {
+                        session.sendText(pingJson)
+                    }
                 }
-                send(WireProtocol.MessageType.PING, PingPongPayload(System.currentTimeMillis()))
             }, 10, 10, TimeUnit.SECONDS)
         }
     }
@@ -237,30 +253,90 @@ class PeerSessionManager(
         }
     }
 
+    /**
+     * Switches the active Mac immediately if already connected in the multi-host session pool,
+     * or returns false so the caller can dial the trusted Mac without dropping other sessions.
+     */
+    fun switchActiveMac(deviceId: String): Boolean {
+        val target: ActiveTransport
+        val mac: TrustedMacDevice
+        val snapshot: List<TrustedMacDevice>
+        synchronized(lock) {
+            val found = sessionsByDeviceId[deviceId] ?: return false
+            val foundMac = found.trustedMac ?: return false
+            active = found
+            target = found
+            mac = foundMac
+            snapshot = sessionsByDeviceId.values.mapNotNull { it.trustedMac }
+        }
+        events.onLifecycleStateChanged(ConnectionLifecycleState.CONNECTED)
+        events.onCapabilitiesNegotiated(mac.deviceId, target.negotiatedCapabilities)
+        events.onMacConnected(mac, target.isUsb, target.peerHost)
+        events.onConnectedMacsChanged(snapshot, mac.deviceId)
+        return true
+    }
+
+    /**
+     * Connects to a specific trusted Mac profile, optionally preserving already-connected Mac sessions.
+     */
+    fun connectToTrustedMac(mac: TrustedMacDevice, keepOtherSessions: Boolean = true) {
+        if (switchActiveMac(mac.deviceId)) return
+        if (!keepOtherSessions) {
+            disconnectActive()
+        }
+        val ip = mac.lastKnownIp
+        if (ip != null && InputGuard.isLoopbackOrLocalPeerIpv4(ip)) {
+            dialMac(
+                host = ip,
+                port = mac.controlPort,
+                expectedFingerprint = mac.certFingerprint,
+                qrToken = null,
+                initiatePairing = false,
+                userInitiated = true
+            )
+        }
+    }
+
+    fun disconnectMac(deviceId: String) {
+        val target = synchronized(lock) { sessionsByDeviceId[deviceId] }
+        target?.close()
+        handleTransportRemoved(target)
+    }
+
     fun disconnectActive() {
         for (ws in pendingOutbounds) {
             try { ws.cancel() } catch (_: Exception) {}
         }
         pendingOutbounds.clear()
         dialingKeys.clear()
-        var hadActive = false
+        var hadAny = false
         synchronized(lock) {
-            if (active != null) {
+            if (active != null || sessionsByDeviceId.isNotEmpty()) {
+                for (session in sessionsByDeviceId.values) session.close()
+                sessionsByDeviceId.clear()
                 active?.close()
                 active = null
-                hadActive = true
+                hadAny = true
             }
         }
         stopKeepalive()
         events.onLifecycleStateChanged(ConnectionLifecycleState.DISCONNECTED)
-        if (hadActive) events.onMacDisconnected()
+        events.onConnectedMacsChanged(emptyList(), null)
+        if (hadAny) events.onMacDisconnected()
     }
 
     fun revokeAndDisconnect(deviceId: String) {
-        val cur = active
-        if (cur?.trustedMac?.deviceId == deviceId) {
-            send(WireProtocol.MessageType.PAIR_REVOKE, EmptyPayload())
-            disconnectActive()
+        val target = synchronized(lock) { sessionsByDeviceId[deviceId] }
+        if (target != null) {
+            target.sendText(
+                WireProtocol.encodeEnvelope(
+                    WireProtocol.MessageType.PAIR_REVOKE,
+                    identityStore.localDeviceId,
+                    EmptyPayload()
+                )
+            )
+            target.close()
+            handleTransportRemoved(target)
         }
         identityStore.revokeTrustedDevice(deviceId)
     }
@@ -458,18 +534,44 @@ class PeerSessionManager(
     }
 
     private fun onOutboundEnded(outbound: ActiveTransport.Outbound?) {
-        if (outbound == null) return
+        handleTransportRemoved(outbound)
+    }
+
+    private fun handleTransportRemoved(transport: ActiveTransport?) {
+        if (transport == null) return
         var wasActive = false
+        var fallbackActive: ActiveTransport? = null
+        var remainingMacs: List<TrustedMacDevice> = emptyList()
         synchronized(lock) {
-            if (active === outbound) {
-                active = null
-                wasActive = true
+            val macId = transport.trustedMac?.deviceId
+            if (macId != null && sessionsByDeviceId[macId] === transport) {
+                sessionsByDeviceId.remove(macId)
+            } else {
+                sessionsByDeviceId.entries.removeAll { it.value === transport }
             }
+            if (active === transport) {
+                wasActive = true
+                fallbackActive = sessionsByDeviceId.values
+                    .sortedBy { it.trustedMac?.connectionPriority ?: Int.MAX_VALUE }
+                    .firstOrNull()
+                active = fallbackActive
+            }
+            remainingMacs = sessionsByDeviceId.values.mapNotNull { it.trustedMac }
         }
+        val activeId = active?.trustedMac?.deviceId
+        events.onConnectedMacsChanged(remainingMacs, activeId)
         if (wasActive) {
-            stopKeepalive()
-            events.onLifecycleStateChanged(ConnectionLifecycleState.DISCONNECTED)
-            events.onMacDisconnected()
+            val next = fallbackActive
+            val nextMac = next?.trustedMac
+            if (next != null && nextMac != null) {
+                events.onLifecycleStateChanged(ConnectionLifecycleState.CONNECTED)
+                events.onCapabilitiesNegotiated(nextMac.deviceId, next.negotiatedCapabilities)
+                events.onMacConnected(nextMac, next.isUsb, next.peerHost)
+            } else {
+                stopKeepalive()
+                events.onLifecycleStateChanged(ConnectionLifecycleState.DISCONNECTED)
+                events.onMacDisconnected()
+            }
         }
     }
 
@@ -495,10 +597,21 @@ class PeerSessionManager(
         return cur.sendText(json)
     }
 
-    fun sendRawJson(json: String): Boolean {
-        val cur = active ?: return false
-        if (cur.trustedMac == null) return false
-        return cur.sendText(json)
+    fun <T> sendTo(deviceId: String, type: String, payload: T): Boolean {
+        val target = synchronized(lock) { sessionsByDeviceId[deviceId] } ?: return false
+        if (target.trustedMac == null) return false
+        val json = WireProtocol.encodeEnvelope(type, identityStore.localDeviceId, payload)
+        return target.sendText(json)
+    }
+
+    fun sendRawJson(json: String, targetDeviceId: String? = null): Boolean {
+        val target = if (targetDeviceId != null) {
+            synchronized(lock) { sessionsByDeviceId[targetDeviceId] } ?: active
+        } else {
+            active
+        } ?: return false
+        if (target.trustedMac == null) return false
+        return target.sendText(json)
     }
 
     private fun handleIncomingJson(raw: String, transport: ActiveTransport) {
@@ -537,6 +650,14 @@ class PeerSessionManager(
                     localCertFingerprint = identityStore.certificateFingerprint,
                     peerCertFingerprint = actualPeerFp
                 )
+
+                val negotiated = ProtocolNegotiator.negotiate(
+                    localVersion = WireProtocol.VERSION,
+                    peerVersion = env.payload.protocolVersion,
+                    localCapabilities = WireProtocol.Capabilities.defaultV2,
+                    peerCapabilities = env.payload.capabilities
+                )
+                transport.negotiatedCapabilities = negotiated
 
                 val updated = trusted.copy(
                     deviceId = env.deviceId,
@@ -593,6 +714,14 @@ class PeerSessionManager(
                     peerCertFingerprint = actualPeerFp
                 )
 
+                val negotiated = ProtocolNegotiator.negotiate(
+                    localVersion = WireProtocol.VERSION,
+                    peerVersion = env.payload.protocolVersion,
+                    localCapabilities = WireProtocol.Capabilities.defaultV2,
+                    peerCapabilities = env.payload.capabilities
+                )
+                transport.negotiatedCapabilities = negotiated
+
                 val updated = trusted.copy(
                     deviceId = env.deviceId,
                     name = InputGuard.sanitizeLabel(env.payload.deviceName, trusted.name),
@@ -643,7 +772,11 @@ class PeerSessionManager(
             }
 
             else -> {
-                val isPromoted = synchronized(lock) { active === transport && transport.trustedMac != null }
+                val isPromoted = synchronized(lock) {
+                    val macId = transport.trustedMac?.deviceId
+                    (active === transport && transport.trustedMac != null) ||
+                        (macId != null && sessionsByDeviceId[macId] === transport)
+                }
                 if (!isPromoted) {
                     transport.close()
                     return
@@ -822,21 +955,36 @@ class PeerSessionManager(
 
     private fun promoteTransport(transport: ActiveTransport, mac: TrustedMacDevice) {
         transport.trustedMac = mac
-        var shouldNotify = true
+        var becameActive = false
+        var snapshot: List<TrustedMacDevice> = emptyList()
         synchronized(lock) {
-            val existing = active
-            if (existing != null && existing !== transport) {
-                if (existing.isUsb && !transport.isUsb) {
+            val existingForSameMac = sessionsByDeviceId[mac.deviceId]
+            if (existingForSameMac != null && existingForSameMac !== transport) {
+                if (existingForSameMac.isUsb && !transport.isUsb) {
                     transport.close()
-                    shouldNotify = false
-                    return@synchronized
+                    return
                 }
-                existing.close()
+                existingForSameMac.close()
             }
-            active = transport
+            sessionsByDeviceId[mac.deviceId] = transport
+
+            val curActive = active
+            val shouldActivate = curActive == null ||
+                curActive === existingForSameMac ||
+                transport.userInitiated ||
+                (transport.isUsb && !curActive.isUsb) ||
+                mac.connectionPriority < (curActive.trustedMac?.connectionPriority ?: Int.MAX_VALUE)
+
+            if (shouldActivate) {
+                active = transport
+                becameActive = true
+            }
+            snapshot = sessionsByDeviceId.values.mapNotNull { it.trustedMac }
         }
-        if (shouldNotify) {
-            startKeepaliveIfNeeded()
+        startKeepaliveIfNeeded()
+        events.onCapabilitiesNegotiated(mac.deviceId, transport.negotiatedCapabilities)
+        events.onConnectedMacsChanged(snapshot, active?.trustedMac?.deviceId)
+        if (becameActive) {
             events.onLifecycleStateChanged(ConnectionLifecycleState.CONNECTED)
             events.onMacConnected(mac, transport.isUsb, transport.peerHost)
         }
@@ -851,8 +999,9 @@ class PeerSessionManager(
             controlPort = wsServer.boundPort,
             transferPort = transferServerPort,
             certFingerprint = identityStore.certificateFingerprint,
-            capabilities = listOf("files", "resume", "folders", "thumbnails", "clipboard_e2ee", "notifications", "calls", "sms", "battery"),
-            ephemeralPubKey = ephemeralPub
+            capabilities = WireProtocol.Capabilities.defaultV2,
+            ephemeralPubKey = ephemeralPub,
+            protocolVersion = WireProtocol.VERSION
         )
         val msgType = if (isAck) WireProtocol.MessageType.HELLO_ACK else WireProtocol.MessageType.HELLO
         transport.sendText(WireProtocol.encodeEnvelope(msgType, identityStore.localDeviceId, payload))

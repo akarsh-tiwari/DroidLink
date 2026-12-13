@@ -4,25 +4,15 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
-import android.hardware.camera2.CameraCaptureSession
-import android.hardware.camera2.CameraCharacteristics
-import android.hardware.camera2.CameraDevice
-import android.hardware.camera2.CameraManager
-import android.hardware.camera2.CaptureRequest
 import android.media.AudioFormat
 import android.media.AudioRecord
-import android.media.MediaCodec
-import android.media.MediaCodecInfo
-import android.media.MediaFormat
 import android.media.MediaRecorder
-import android.os.Handler
-import android.os.HandlerThread
-import android.view.Surface
 import androidx.core.content.ContextCompat
 import com.droidlink.app.protocol.AvStreamConfigPayload
 import com.droidlink.app.protocol.AvStreamSdpPayload
 import com.droidlink.app.protocol.AvStreamStartPayload
 import com.droidlink.app.protocol.AvStreamStopPayload
+import com.droidlink.app.protocol.AvStreamTelemetryPayload
 import com.droidlink.app.protocol.DroidLinkFeatureModule
 import com.droidlink.app.protocol.DroidLinkTransportRouter
 import com.droidlink.app.protocol.MessageTypes
@@ -32,20 +22,37 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.BufferedOutputStream
 import java.io.DataOutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+
+data class WebcamStreamUiState(
+    val isStreaming: Boolean = false,
+    val sessionId: String? = null,
+    val cameraFacing: String = "back",
+    val resolutionPreset: WebcamResolutionPreset = WebcamResolutionPreset.HD_720P,
+    val orientationDegrees: Int = 0,
+    val micMuted: Boolean = false,
+    val torchEnabled: Boolean = false,
+    val fps: Double = 0.0,
+    val bitrateKbps: Int = 0,
+    val pixelFormat: String = "h264",
+    val lastError: String? = null
+)
 
 /**
- * Android low-latency Virtual Webcam (Camera2 -> Hardware H.264 MediaCodec Surface) +
- * Virtual Microphone (AudioRecord 48kHz 16-bit PCM) LAN streamer to Mac.
- * Framing: [kind:1 (1=H264, 2=PCM16)][ptsUs:8 BE][length:4 BE][payload]
+ * Android low-latency Virtual Webcam (CameraX -> Hardware H.264 MediaCodec / NV12) +
+ * Virtual Microphone (AudioRecord 48kHz 16-bit PCM) LAN streamer to macOS CoreMediaIO Camera Extension.
  */
 class VirtualAvBridge(
     context: Context,
@@ -54,7 +61,6 @@ class VirtualAvBridge(
 ) : DroidLinkFeatureModule {
 
     private val appContext = context.applicationContext
-    private val cameraManager = appContext.getSystemService(Context.CAMERA_SERVICE) as CameraManager
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override val handledTypes: Set<String> = setOf(
@@ -67,21 +73,21 @@ class VirtualAvBridge(
     private val _isStreaming = MutableStateFlow(false)
     val isStreaming: StateFlow<Boolean> = _isStreaming.asStateFlow()
 
+    private val _uiState = MutableStateFlow(WebcamStreamUiState())
+    val uiState: StateFlow<WebcamStreamUiState> = _uiState.asStateFlow()
+
     private var pendingStartConfig: AvStreamStartPayload? = null
     private var activeSessionId: String? = null
+    private var activeRequesterId: String? = null
+    private var framingVersion: Int = 2
     private var mediaSocket: Socket? = null
     private var dataOut: DataOutputStream? = null
     private val writeLock = Any()
 
-    private var videoCodec: MediaCodec? = null
-    private var cameraDevice: CameraDevice? = null
-    private var captureSession: CameraCaptureSession? = null
-    private var captureRequestBuilder: CaptureRequest.Builder? = null
-    private var cameraThread: HandlerThread? = null
-    private var cameraHandler: Handler? = null
-
-    private var videoDrainJob: Job? = null
     private var audioCaptureJob: Job? = null
+    private var telemetryJob: Job? = null
+    private val framesSentCounter = AtomicLong(0L)
+    private val bytesSentCounter = AtomicLong(0L)
 
     @Volatile
     private var micMuted: Boolean = false
@@ -89,10 +95,53 @@ class VirtualAvBridge(
     @Volatile
     private var torchEnabled: Boolean = false
 
+    private val cameraStreamer = CameraXWebcamStreamer(
+        context = appContext,
+        onEncodedPacket = { packet ->
+            framesSentCounter.incrementAndGet()
+            bytesSentCounter.addAndGet(packet.payload.size.toLong())
+            sendPacket(packet)
+        },
+        onOrientationChanged = { degrees ->
+            _uiState.update { it.copy(orientationDegrees = degrees) }
+            val sid = activeSessionId
+            if (_isStreaming.value && sid != null) {
+                scope.launch {
+                    runCatching {
+                        router.send(
+                            type = MessageTypes.AV_STREAM_CONFIG,
+                            payload = AvStreamConfigPayload(
+                                sessionId = sid,
+                                orientationDegrees = degrees
+                            ),
+                            serializer = AvStreamConfigPayload.serializer(),
+                            targetDeviceId = activeRequesterId
+                        )
+                    }
+                }
+            }
+        },
+        onError = { err ->
+            _uiState.update { it.copy(lastError = err.message ?: "Camera stream error") }
+            stopStreaming(notifyMac = true)
+        }
+    )
+
     override suspend fun handle(envelope: RawWireEnvelope) {
         when (envelope.type) {
             MessageTypes.AV_STREAM_START -> {
-                pendingStartConfig = ProtocolCodec.decodePayload(envelope, AvStreamStartPayload.serializer())
+                val cfg = ProtocolCodec.decodePayload(envelope, AvStreamStartPayload.serializer())
+                pendingStartConfig = cfg
+                framingVersion = cfg.framingVersion
+                _uiState.update {
+                    it.copy(
+                        cameraFacing = cfg.cameraFacing,
+                        resolutionPreset = WebcamResolutionPreset.fromDimensions(cfg.width, cfg.height),
+                        orientationDegrees = cfg.orientationDegrees,
+                        pixelFormat = cfg.pixelFormat,
+                        lastError = null
+                    )
+                }
             }
 
             MessageTypes.AV_STREAM_OFFER -> {
@@ -101,11 +150,14 @@ class VirtualAvBridge(
                     sessionId = offer.sessionId,
                     video = true,
                     audio = true,
-                    cameraFacing = "back",
-                    width = 1280,
-                    height = 720,
+                    cameraFacing = _uiState.value.cameraFacing,
+                    width = _uiState.value.resolutionPreset.width,
+                    height = _uiState.value.resolutionPreset.height,
                     fps = 30,
-                    bitrateKbps = 4000
+                    bitrateKbps = _uiState.value.resolutionPreset.defaultBitrateKbps,
+                    pixelFormat = "h264",
+                    orientationDegrees = cameraStreamer.orientationDegrees,
+                    framingVersion = 2
                 )
                 val (host, port) = parseSdpEndpoint(offer.sdp)
                 startStreaming(
@@ -127,30 +179,144 @@ class VirtualAvBridge(
         }
     }
 
+    /**
+     * Initiates a virtual webcam stream directly from Android UI towards the connected Mac's AV port.
+     */
+    fun startFromAndroidUi(
+        cameraFacing: String = _uiState.value.cameraFacing,
+        preset: WebcamResolutionPreset = _uiState.value.resolutionPreset,
+        includeAudio: Boolean = true,
+        macPort: Int = DEFAULT_AV_MEDIA_PORT
+    ) {
+        val host = macHostProvider()
+        if (host.isNullOrBlank()) {
+            _uiState.update { it.copy(lastError = "Connect to a Mac before starting Virtual Webcam") }
+            return
+        }
+        val sessionId = UUID.randomUUID().toString()
+        val cfg = AvStreamStartPayload(
+            sessionId = sessionId,
+            video = true,
+            audio = includeAudio,
+            cameraFacing = cameraFacing,
+            width = preset.width,
+            height = preset.height,
+            fps = 30,
+            bitrateKbps = preset.defaultBitrateKbps,
+            pixelFormat = "h264",
+            orientationDegrees = cameraStreamer.orientationDegrees,
+            framingVersion = 2
+        )
+        pendingStartConfig = cfg
+        framingVersion = 2
+        scope.launch {
+            runCatching {
+                router.send(
+                    type = MessageTypes.AV_STREAM_START,
+                    payload = cfg,
+                    serializer = AvStreamStartPayload.serializer()
+                )
+            }
+        }
+        startStreaming(cfg, host, macPort, requesterDeviceId = null)
+    }
+
+    fun toggleCameraFacing() {
+        val nextFacing = if (_uiState.value.cameraFacing == "front") "back" else "front"
+        _uiState.update { it.copy(cameraFacing = nextFacing) }
+        val sid = activeSessionId
+        if (_isStreaming.value && sid != null) {
+            applyRuntimeConfig(AvStreamConfigPayload(sessionId = sid, cameraFacing = nextFacing))
+            scope.launch {
+                runCatching {
+                    router.send(
+                        type = MessageTypes.AV_STREAM_CONFIG,
+                        payload = AvStreamConfigPayload(sessionId = sid, cameraFacing = nextFacing),
+                        serializer = AvStreamConfigPayload.serializer(),
+                        targetDeviceId = activeRequesterId
+                    )
+                }
+            }
+        }
+    }
+
+    fun setResolutionPreset(preset: WebcamResolutionPreset) {
+        _uiState.update { it.copy(resolutionPreset = preset) }
+        val sid = activeSessionId
+        if (_isStreaming.value && sid != null) {
+            applyRuntimeConfig(AvStreamConfigPayload(sessionId = sid, resolutionPreset = preset.id))
+            scope.launch {
+                runCatching {
+                    router.send(
+                        type = MessageTypes.AV_STREAM_CONFIG,
+                        payload = AvStreamConfigPayload(sessionId = sid, resolutionPreset = preset.id),
+                        serializer = AvStreamConfigPayload.serializer(),
+                        targetDeviceId = activeRequesterId
+                    )
+                }
+            }
+        }
+    }
+
+    fun setMicMuted(muted: Boolean) {
+        micMuted = muted
+        _uiState.update { it.copy(micMuted = muted) }
+    }
+
+    fun setTorchEnabled(enabled: Boolean) {
+        torchEnabled = enabled
+        _uiState.update { it.copy(torchEnabled = enabled) }
+        cameraStreamer.reconfigure(torch = enabled)
+    }
+
     private fun startStreaming(
         config: AvStreamStartPayload,
         host: String,
         port: Int,
-        requesterDeviceId: String
+        requesterDeviceId: String?
     ) {
         stopStreaming(notifyMac = false)
         activeSessionId = config.sessionId
+        activeRequesterId = requesterDeviceId
+        framingVersion = config.framingVersion
+        val preset = WebcamResolutionPreset.fromDimensions(config.width, config.height)
+        framesSentCounter.set(0L)
+        bytesSentCounter.set(0L)
 
         scope.launch {
             runCatching {
                 val socket = Socket()
                 socket.tcpNoDelay = true
+                socket.sendBufferSize = 256 * 1024
                 socket.connect(InetSocketAddress(host, port), 4_000)
                 mediaSocket = socket
                 dataOut = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 65_536))
                 _isStreaming.value = true
+                _uiState.update {
+                    it.copy(
+                        isStreaming = true,
+                        sessionId = config.sessionId,
+                        cameraFacing = config.cameraFacing,
+                        resolutionPreset = preset,
+                        pixelFormat = config.pixelFormat,
+                        lastError = null
+                    )
+                }
 
                 if (config.video && hasPermission(Manifest.permission.CAMERA)) {
-                    startHardwareH264Camera(config)
+                    cameraStreamer.start(
+                        cameraFacing = config.cameraFacing,
+                        preset = preset,
+                        fps = config.fps,
+                        bitrateKbps = config.bitrateKbps,
+                        pixelFormat = config.pixelFormat,
+                        initialTorch = torchEnabled
+                    )
                 }
                 if (config.audio && hasPermission(Manifest.permission.RECORD_AUDIO)) {
                     startPcmAudioCapture()
                 }
+                startTelemetryLoop(config.sessionId)
 
                 router.send(
                     type = MessageTypes.AV_STREAM_ANSWER,
@@ -158,86 +324,9 @@ class VirtualAvBridge(
                     serializer = AvStreamSdpPayload.serializer(),
                     targetDeviceId = requesterDeviceId
                 )
-            }.onFailure {
+            }.onFailure { err ->
+                _uiState.update { it.copy(lastError = err.message ?: "Failed to connect AV stream") }
                 stopStreaming(notifyMac = true)
-            }
-        }
-    }
-
-    @SuppressLint("MissingPermission")
-    private fun startHardwareH264Camera(config: AvStreamStartPayload) {
-        val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, config.width, config.height).apply {
-            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-            setInteger(MediaFormat.KEY_BIT_RATE, config.bitrateKbps * 1000)
-            setInteger(MediaFormat.KEY_FRAME_RATE, config.fps)
-            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            setInteger(MediaFormat.KEY_LATENCY, 0)
-        }
-
-        val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
-        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-        val inputSurface: Surface = codec.createInputSurface()
-        codec.start()
-        videoCodec = codec
-
-        val thread = HandlerThread("DroidLinkAvCamera").apply { start() }
-        cameraThread = thread
-        cameraHandler = Handler(thread.looper)
-
-        val camId = selectCameraId(config.cameraFacing) ?: return
-        cameraManager.openCamera(camId, object : CameraDevice.StateCallback() {
-            override fun onOpened(camera: CameraDevice) {
-                cameraDevice = camera
-                val builder = camera.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
-                    addTarget(inputSurface)
-                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
-                    if (torchEnabled) {
-                        set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_TORCH)
-                    }
-                }
-                captureRequestBuilder = builder
-
-                @Suppress("DEPRECATION")
-                camera.createCaptureSession(
-                    listOf(inputSurface),
-                    object : CameraCaptureSession.StateCallback() {
-                        override fun onConfigured(session: CameraCaptureSession) {
-                            captureSession = session
-                            runCatching { session.setRepeatingRequest(builder.build(), null, cameraHandler) }
-                        }
-
-                        override fun onConfigureFailed(session: CameraCaptureSession) {
-                            stopStreaming(notifyMac = true)
-                        }
-                    },
-                    cameraHandler
-                )
-            }
-
-            override fun onDisconnected(camera: CameraDevice) {
-                stopStreaming(notifyMac = true)
-            }
-
-            override fun onError(camera: CameraDevice, error: Int) {
-                stopStreaming(notifyMac = true)
-            }
-        }, cameraHandler)
-
-        videoDrainJob = scope.launch {
-            val info = MediaCodec.BufferInfo()
-            while (isActive && _isStreaming.value) {
-                val idx = runCatching { codec.dequeueOutputBuffer(info, 10_000) }.getOrDefault(-1)
-                if (idx >= 0) {
-                    val outBuf = codec.getOutputBuffer(idx)
-                    if (outBuf != null && info.size > 0) {
-                        val bytes = ByteArray(info.size)
-                        outBuf.position(info.offset)
-                        outBuf.limit(info.offset + info.size)
-                        outBuf.get(bytes)
-                        sendPacket(kind = 1, ptsUs = info.presentationTimeUs, payload = bytes)
-                    }
-                    codec.releaseOutputBuffer(idx, false)
-                }
             }
         }
     }
@@ -267,7 +356,15 @@ class VirtualAvBridge(
                     val n = recorder.read(pcmBuf, 0, pcmBuf.size)
                     if (n > 0) {
                         val outBytes = if (micMuted) ByteArray(n) else pcmBuf.copyOf(n)
-                        sendPacket(kind = 2, ptsUs = System.nanoTime() / 1000L, payload = outBytes)
+                        sendPacket(
+                            WebcamFramePacket(
+                                kind = WebcamFrameCodec.KIND_PCM16,
+                                flags = 0,
+                                orientationDegrees = 0,
+                                ptsUs = System.nanoTime() / 1000L,
+                                payload = outBytes
+                            )
+                        )
                     }
                 }
             }
@@ -278,40 +375,86 @@ class VirtualAvBridge(
         }
     }
 
-    private fun applyRuntimeConfig(cfg: AvStreamConfigPayload) {
-        cfg.micMuted?.let { micMuted = it }
-        cfg.torchEnabled?.let { enabled ->
-            torchEnabled = enabled
-            captureRequestBuilder?.let { builder ->
-                builder.set(
-                    CaptureRequest.FLASH_MODE,
-                    if (enabled) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF
-                )
-                runCatching { captureSession?.setRepeatingRequest(builder.build(), null, cameraHandler) }
-            }
-        }
-        if (cfg.cameraFacing != null && pendingStartConfig != null && cfg.cameraFacing != pendingStartConfig!!.cameraFacing) {
-            val updated = pendingStartConfig!!.copy(cameraFacing = cfg.cameraFacing)
-            pendingStartConfig = updated
-            // Re-open camera with requested facing on live stream
-            releaseCameraOnly()
-            if (_isStreaming.value && hasPermission(Manifest.permission.CAMERA)) {
-                startHardwareH264Camera(updated)
+    private fun startTelemetryLoop(sessionId: String) {
+        telemetryJob?.cancel()
+        telemetryJob = scope.launch {
+            var prevFrames = 0L
+            var prevBytes = 0L
+            while (isActive && _isStreaming.value) {
+                delay(1_000L)
+                val curFrames = framesSentCounter.get()
+                val curBytes = bytesSentCounter.get()
+                val fps = (curFrames - prevFrames).toDouble()
+                val kbps = (((curBytes - prevBytes) * 8L) / 1000L).toInt()
+                prevFrames = curFrames
+                prevBytes = curBytes
+
+                val st = _uiState.value
+                _uiState.update { it.copy(fps = fps, bitrateKbps = kbps) }
+                runCatching {
+                    router.send(
+                        type = MessageTypes.AV_STREAM_TELEMETRY,
+                        payload = AvStreamTelemetryPayload(
+                            sessionId = sessionId,
+                            width = st.resolutionPreset.width,
+                            height = st.resolutionPreset.height,
+                            fps = fps,
+                            bitrateKbps = kbps,
+                            orientationDegrees = st.orientationDegrees,
+                            cameraFacing = st.cameraFacing,
+                            codecName = if (st.pixelFormat == "nv12") "NV12" else "H.264"
+                        ),
+                        serializer = AvStreamTelemetryPayload.serializer(),
+                        targetDeviceId = activeRequesterId
+                    )
+                }
             }
         }
     }
 
+    private fun applyRuntimeConfig(cfg: AvStreamConfigPayload) {
+        cfg.micMuted?.let { muted ->
+            micMuted = muted
+            _uiState.update { it.copy(micMuted = muted) }
+        }
+        cfg.torchEnabled?.let { enabled ->
+            torchEnabled = enabled
+            _uiState.update { it.copy(torchEnabled = enabled) }
+        }
+        val nextPreset = cfg.resolutionPreset?.let { WebcamResolutionPreset.fromId(it) }
+        if (nextPreset != null) {
+            _uiState.update { it.copy(resolutionPreset = nextPreset) }
+            pendingStartConfig = pendingStartConfig?.copy(
+                width = nextPreset.width,
+                height = nextPreset.height,
+                bitrateKbps = nextPreset.defaultBitrateKbps
+            )
+        }
+        if (cfg.cameraFacing != null) {
+            _uiState.update { it.copy(cameraFacing = cfg.cameraFacing) }
+            pendingStartConfig = pendingStartConfig?.copy(cameraFacing = cfg.cameraFacing)
+        }
+        cameraStreamer.reconfigure(
+            cameraFacing = cfg.cameraFacing,
+            preset = nextPreset,
+            torch = cfg.torchEnabled,
+            zoom = cfg.zoomRatio,
+            explicitOrientationDeg = cfg.orientationDegrees
+        )
+    }
+
     fun stopStreaming(notifyMac: Boolean = true) {
         val sid = activeSessionId
+        val requester = activeRequesterId
         _isStreaming.value = false
         activeSessionId = null
+        activeRequesterId = null
 
-        videoDrainJob?.cancel()
-        videoDrainJob = null
+        telemetryJob?.cancel()
+        telemetryJob = null
         audioCaptureJob?.cancel()
         audioCaptureJob = null
-
-        releaseCameraOnly()
+        cameraStreamer.stop()
 
         synchronized(writeLock) {
             runCatching { dataOut?.close() }
@@ -320,40 +463,34 @@ class VirtualAvBridge(
             mediaSocket = null
         }
 
+        _uiState.update {
+            it.copy(
+                isStreaming = false,
+                sessionId = null,
+                fps = 0.0,
+                bitrateKbps = 0
+            )
+        }
+
         if (notifyMac && sid != null) {
             scope.launch {
-                router.send(
-                    type = MessageTypes.AV_STREAM_STOP,
-                    payload = AvStreamStopPayload(sessionId = sid, reason = "Stopped on Android"),
-                    serializer = AvStreamStopPayload.serializer()
-                )
+                runCatching {
+                    router.send(
+                        type = MessageTypes.AV_STREAM_STOP,
+                        payload = AvStreamStopPayload(sessionId = sid, reason = "Stopped on Android"),
+                        serializer = AvStreamStopPayload.serializer(),
+                        targetDeviceId = requester
+                    )
+                }
             }
         }
     }
 
-    private fun releaseCameraOnly() {
-        runCatching { captureSession?.close() }
-        captureSession = null
-        runCatching { cameraDevice?.close() }
-        cameraDevice = null
-        runCatching {
-            videoCodec?.stop()
-            videoCodec?.release()
-        }
-        videoCodec = null
-        cameraThread?.quitSafely()
-        cameraThread = null
-        cameraHandler = null
-    }
-
-    private fun sendPacket(kind: Byte, ptsUs: Long, payload: ByteArray) {
+    private fun sendPacket(packet: WebcamFramePacket) {
         synchronized(writeLock) {
             val out = dataOut ?: return
             runCatching {
-                out.writeByte(kind.toInt())
-                out.writeLong(ptsUs)
-                out.writeInt(payload.size)
-                out.write(payload)
+                WebcamFrameCodec.writePacket(out, packet, framingVersion)
                 out.flush()
             }.onFailure {
                 stopStreaming(notifyMac = false)
@@ -361,29 +498,16 @@ class VirtualAvBridge(
         }
     }
 
-    private fun selectCameraId(facing: String): String? {
-        val desired = if (facing == "front") {
-            CameraCharacteristics.LENS_FACING_FRONT
-        } else {
-            CameraCharacteristics.LENS_FACING_BACK
-        }
-        return runCatching {
-            cameraManager.cameraIdList.firstOrNull { id ->
-                cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == desired
-            } ?: cameraManager.cameraIdList.firstOrNull()
-        }.getOrNull()
-    }
-
     private fun parseSdpEndpoint(sdp: String): Pair<String?, Int> {
         var host: String? = null
-        var port = 47924
+        var port = DEFAULT_AV_MEDIA_PORT
         for (line in sdp.lines()) {
             if (line.startsWith("c=IN IP4 ")) {
                 host = line.removePrefix("c=IN IP4 ").trim()
             } else if (line.startsWith("m=video ")) {
                 val parts = line.split(" ")
                 if (parts.size >= 2) {
-                    port = parts[1].toIntOrNull() ?: 47924
+                    port = parts[1].toIntOrNull() ?: DEFAULT_AV_MEDIA_PORT
                 }
             }
         }
@@ -392,4 +516,8 @@ class VirtualAvBridge(
 
     private fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
+
+    companion object {
+        const val DEFAULT_AV_MEDIA_PORT = 47924
+    }
 }

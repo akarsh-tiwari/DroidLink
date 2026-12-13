@@ -35,9 +35,13 @@
     <key>NSAppleEventsUsageDescription</key>
     <string>DroidLink uses Apple Events to integrate Presentation Remote controls and macOS Focus shortcuts.</string>
     <key>NSCameraUsageDescription</key>
-    <string>DroidLink bridges your Android camera feed as a local webcam preview and virtual camera stream.</string>
+    <string>DroidLink bridges your Android camera feed as a local webcam preview and CoreMediaIO virtual camera stream.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>DroidLink routes audio between your Android device and macOS virtual audio devices such as BlackHole.</string>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>DroidLink uses Bluetooth Low Energy proximity sensing (Chipkao-Transfer) with rotating encrypted beacons to detect when your paired Android phone is tapped next to this Mac.</string>
+    <key>NSSystemExtensionUsageDescription</key>
+    <string>DroidLink installs a CoreMediaIO Camera System Extension so your Android camera appears natively as DroidLink Virtual Camera in Zoom, Google Meet, Teams, and Photo Booth.</string>
     <key>NSUserNotificationAlertStyle</key>
     <string>banner</string>
     <key>NSAppTransportSecurity</key>

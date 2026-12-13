@@ -20,7 +20,10 @@ let package = Package(
     targets: [
         .executableTarget(
             name: "DroidLink",
-            path: "Sources/DroidLink"
+            path: "Sources/DroidLink",
+            linkerSettings: [
+                .linkedLibrary("sqlite3")
+            ]
         ),
         .testTarget(
             name: "DroidLinkTests",

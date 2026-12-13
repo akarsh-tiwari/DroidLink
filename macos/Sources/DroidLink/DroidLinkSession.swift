@@ -54,9 +54,12 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         var onTransferComplete: (TransferCompletePayload) -> Void = { _ in }
         var onUrlShare: (UrlSharePayload) -> Void = { _ in }
         var onTextShare: (TextSharePayload) -> Void = { _ in }
+        var onCapabilitiesNegotiated: (NegotiatedSessionCapabilities) -> Void = { _ in }
+        var onV2Envelope: (Data) -> Void = { _ in }
     }
 
     var callbacks = Callbacks()
+    private(set) var negotiatedCapabilities: NegotiatedSessionCapabilities = .v1Fallback
 
     private let queue = DispatchQueue(label: "com.droidlink.session", qos: .userInitiated)
     private let keychain: DroidLinkKeychain
@@ -642,6 +645,15 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             if conn.transport != .usb, let ip = conn.explicitHost, Validation.isPrivateLANIPv4(ip) {
                 updated.lastKnownIP = ip
             }
+            let negotiated = ProtocolNegotiator.negotiate(
+                localVersion: DroidLinkProtocol.version,
+                localCapabilities: DroidLinkProtocol.Capability.defaultMacCapabilities,
+                remoteVersion: env.payload.protocolVersion,
+                remoteCapabilities: env.payload.capabilities
+            )
+            conn.negotiatedCapabilities = negotiated
+            self.negotiatedCapabilities = negotiated
+            DispatchQueue.main.async { self.callbacks.onCapabilitiesNegotiated(negotiated) }
             keychain.saveTrustedDevice(updated)
             promoteToActive(conn, device: updated)
             sendHello(on: conn, isAck: true)
@@ -677,6 +689,15 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             if conn.transport == .wifi, let ip = conn.explicitHost, Validation.isPrivateLANIPv4(ip) {
                 updated.lastKnownIP = ip
             }
+            let negotiated = ProtocolNegotiator.negotiate(
+                localVersion: DroidLinkProtocol.version,
+                localCapabilities: DroidLinkProtocol.Capability.defaultMacCapabilities,
+                remoteVersion: env.payload.protocolVersion,
+                remoteCapabilities: env.payload.capabilities
+            )
+            conn.negotiatedCapabilities = negotiated
+            self.negotiatedCapabilities = negotiated
+            DispatchQueue.main.async { self.callbacks.onCapabilitiesNegotiated(negotiated) }
             keychain.saveTrustedDevice(updated)
             promoteToActive(conn, device: updated)
 
@@ -864,7 +885,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                 DispatchQueue.main.async { self.callbacks.onTextShare(env.payload) }
             }
         default:
-            break
+            DispatchQueue.main.async { self.callbacks.onV2Envelope(raw) }
         }
     }
 
@@ -893,10 +914,19 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         pendingConnections.removeValue(forKey: conn.id)
         if activeConnection === conn {
             activeConnection = nil
+            negotiatedCapabilities = .v1Fallback
             DispatchQueue.main.async {
                 self.callbacks.onPhaseChanged(.disconnected)
                 self.callbacks.onDisconnected()
             }
+        }
+    }
+
+    func sendRawData(_ jsonData: Data) {
+        queue.async { [self] in
+            guard let conn = activeConnection, conn.isOpen, conn.wsReady,
+                  jsonData.count <= DroidLinkProtocol.maxControlFrameBytes else { return }
+            sendWebSocketFrame(opcode: 0x01, payload: jsonData, on: conn)
         }
     }
 
@@ -909,7 +939,8 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             controlPort: Int(listeningPort),
             transferPort: transferPort,
             certFingerprint: conn.localFingerprint,
-            capabilities: ["files", "clipboard", "notifications", "calls", "sms", "battery", "scrcpy", "share_extension"]
+            capabilities: DroidLinkProtocol.Capability.defaultMacCapabilities,
+            protocolVersion: DroidLinkProtocol.version
         )
         sendEnvelope(type: isAck ? .helloAck : .hello, payload: payload, on: conn)
     }
@@ -1055,6 +1086,7 @@ private final class PeerConnection {
     var dialPort: Int = Int(DroidLinkProtocol.defaultControlPort)
     var peerCertFingerprint: String?
     var trustedDevice: TrustedAndroidDevice?
+    var negotiatedCapabilities: NegotiatedSessionCapabilities = .v1Fallback
     var awaitingUserPairingPrompt = false
     var isOpen = false
     var wsReady = false

@@ -15,13 +15,36 @@ import javax.crypto.spec.SecretKeySpec
 
 object WireProtocol {
     const val APP_NAME = "DroidLink"
-    const val APP_VERSION = "1.2.1"
+    const val APP_VERSION = "2.0.0"
     const val VERSION = 2
     const val MAX_SUPPORTED_VERSION = 2
     const val MIN_COMPATIBLE_VERSION = 1
     const val URI_SCHEME = "droidlink"
     const val BONJOUR_SERVICE_TYPE = "_droidlink._tcp."
     const val DEFAULT_SAVE_SUBFOLDER = "DroidLink"
+
+    object Capabilities {
+        const val FILES = "files"
+        const val RESUME = "resume"
+        const val FOLDERS = "folders"
+        const val THUMBNAILS = "thumbnails"
+        const val CLIPBOARD_E2EE = "clipboard_e2ee"
+        const val NOTIFICATIONS = "notifications"
+        const val CALLS = "calls"
+        const val SMS = "sms"
+        const val BATTERY = "battery"
+        const val VIRTUAL_WEBCAM_V2 = "virtual_webcam_v2"
+        const val BLE_PROXIMITY_CHIPKAO_V2 = "ble_proximity_chipkao_v2"
+        const val PARALLEL_CHUNKED_TRANSFER_V2 = "parallel_chunked_transfer_v2"
+        const val MULTI_HOST_PAIRING_V2 = "multi_host_pairing_v2"
+
+        val defaultV2: List<String> = listOf(
+            FILES, RESUME, FOLDERS, THUMBNAILS, CLIPBOARD_E2EE,
+            NOTIFICATIONS, CALLS, SMS, BATTERY,
+            VIRTUAL_WEBCAM_V2, BLE_PROXIMITY_CHIPKAO_V2,
+            PARALLEL_CHUNKED_TRANSFER_V2, MULTI_HOST_PAIRING_V2
+        )
+    }
 
     const val DEFAULT_CONTROL_PORT = 47921
     const val DEFAULT_TRANSFER_PORT = 47922
@@ -70,6 +93,17 @@ object WireProtocol {
         const val TRANSFER_COMPLETE = "transfer_complete"
         const val URL_SHARE = "url_share"
         const val TEXT_SHARE = "text_share"
+        const val PROXIMITY_HANDOFF_INTENT = "proximity_handoff_intent"
+        const val PROXIMITY_HANDOFF_CONFIRM = "proximity_handoff_confirm"
+        const val PROXIMITY_HANDOFF_CANCEL = "proximity_handoff_cancel"
+        const val CHUNKED_TRANSFER_OFFER = "chunked_transfer_offer"
+        const val CHUNKED_TRANSFER_ACCEPT = "chunked_transfer_accept"
+        const val CHUNKED_TRANSFER_PAUSE = "chunked_transfer_pause"
+        const val CHUNKED_TRANSFER_RESUME = "chunked_transfer_resume"
+        const val CHUNKED_TRANSFER_CHUNK_ACK = "chunked_transfer_chunk_ack"
+        const val CHUNKED_TRANSFER_COMPLETE = "chunked_transfer_complete"
+        const val AV_STREAM_TELEMETRY = "av_stream_telemetry"
+        const val HOST_PROFILE_SYNC = "host_profile_sync"
     }
 
     val gson: Gson = Gson()
@@ -302,8 +336,47 @@ data class HelloPayload(
     @SerializedName("transferPort") val transferPort: Int,
     @SerializedName("certFingerprint") val certFingerprint: String,
     @SerializedName("capabilities") val capabilities: List<String>,
-    @SerializedName("ephemeralPubKey") val ephemeralPubKey: String? = null
+    @SerializedName("ephemeralPubKey") val ephemeralPubKey: String? = null,
+    @SerializedName("protocolVersion") val protocolVersion: Int = WireProtocol.VERSION
 )
+
+data class NegotiatedSessionCapabilities(
+    val negotiatedVersion: Int,
+    val activeCapabilities: Set<String>
+) {
+    fun supports(capability: String): Boolean = capability in activeCapabilities
+    val isV2: Boolean get() = negotiatedVersion >= 2
+
+    companion object {
+        val V1_FALLBACK = NegotiatedSessionCapabilities(
+            negotiatedVersion = WireProtocol.MIN_COMPATIBLE_VERSION,
+            activeCapabilities = emptySet()
+        )
+    }
+}
+
+object ProtocolNegotiator {
+    fun negotiate(
+        localVersion: Int = WireProtocol.MAX_SUPPORTED_VERSION,
+        peerVersion: Int?,
+        localCapabilities: Collection<String> = WireProtocol.Capabilities.defaultV2,
+        peerCapabilities: Collection<String>?
+    ): NegotiatedSessionCapabilities {
+        val effectivePeerVersion = (peerVersion ?: 1).coerceAtLeast(WireProtocol.MIN_COMPATIBLE_VERSION)
+        val negotiatedVersion = minOf(localVersion, effectivePeerVersion)
+        val peerSet = peerCapabilities?.toSet().orEmpty()
+        val intersection = localCapabilities.toSet().intersect(peerSet)
+        val filtered = if (negotiatedVersion < 2) {
+            intersection.filterNot { it.endsWith("_v2") }.toSet()
+        } else {
+            intersection
+        }
+        return NegotiatedSessionCapabilities(
+            negotiatedVersion = negotiatedVersion,
+            activeCapabilities = filtered
+        )
+    }
+}
 
 data class PairRequestPayload(
     @SerializedName("deviceName") val deviceName: String,

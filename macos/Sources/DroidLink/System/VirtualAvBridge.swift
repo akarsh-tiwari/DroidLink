@@ -8,32 +8,51 @@ import CoreVideo
 import CoreImage
 import AVFoundation
 
+public enum WebcamResolutionPreset: String, CaseIterable, Identifiable, Sendable {
+    case hd720p = "720p"
+    case fhd1080p = "1080p"
+
+    public var id: String { rawValue }
+    public var width: Int { self == .fhd1080p ? 1920 : 1280 }
+    public var height: Int { self == .fhd1080p ? 1080 : 720 }
+    public var defaultBitrateKbps: Int { self == .fhd1080p ? 6500 : 3500 }
+}
+
 /// Low-latency LAN Webcam & Mic receiver for macOS.
 /// - Signals Android via `av_stream_start` / `av_stream_offer` / `av_stream_stop` / `av_stream_config`.
-/// - Receives framed packets `[kind:1][ptsUs:8][length:4][payload]` over TCP port 47924.
-/// - Hardware-decodes H.264 Annex-B NALUs via Apple Silicon `VTDecompressionSession` -> `CVPixelBuffer`
-///   (exposed via `onDecodedVideoFrame` callback for CoreMediaIO Camera Extension virtual webcam + live SwiftUI preview).
-/// - Routes 48kHz 16-bit PCM audio into `AVAudioEngine` (ready for BlackHole 2ch virtual microphone routing).
+/// - Supports both V2 framing (`[0xD2][kind:1][flags:1][orientationDeg:2 BE][ptsUs:8 BE][len:4 BE][payload]`)
+///   and V1 framing (`[kind:1][ptsUs:8 BE][len:4 BE][payload]`).
+/// - Hardware-decodes H.264 Annex-B NALUs via Apple Silicon `VTDecompressionSession` or accepts raw NV12 frames
+///   and publishes them directly into `CameraExtensionManager` (CoreMediaIO System Extension) + live SwiftUI preview.
+/// - Routes 48kHz 16-bit PCM audio into `AVAudioEngine`.
 @MainActor
 public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
     @Published public private(set) var isStreaming: Bool = false
     @Published public private(set) var activeSessionId: String?
     @Published public private(set) var previewImage: NSImage?
     @Published public private(set) var receivedFps: Int = 0
+    @Published public private(set) var orientationDegrees: Int = 0
     @Published public var cameraFacing: String = "back"
+    @Published public var resolutionPreset: WebcamResolutionPreset = .hd720p
     @Published public var torchEnabled: Bool = false
     @Published public var micMuted: Bool = false
 
+    public let cameraExtensionManager: CameraExtensionManager
+
     public let handledTypes: Set<MessageType> = [
+        .avStreamStart,
         .avStreamStop,
         .avStreamAnswer,
+        .avStreamConfig,
+        .avStreamTelemetry,
         .avStreamIce
     ]
 
-    /// Hook for CoreMediaIO DAL / Camera Extension virtual webcam frame publisher.
+    /// Hook for external CoreMediaIO / preview consumers.
     public var onDecodedVideoFrame: ((CVPixelBuffer, CMTime) -> Void)?
 
     public static let mediaStreamPort: UInt16 = 47924
+    public static let v2MagicByte: UInt8 = 0xD2
 
     private weak var router: DroidLinkTransportRouter?
     private var mediaListener: NWListener?
@@ -44,12 +63,22 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private var frameCounter = 0
     private var lastFpsTick = Date()
+    private nonisolated(unsafe) var latestOrientationDeg: Int = 0
 
-    public init(router: DroidLinkTransportRouter? = nil) {
+    public init(
+        router: DroidLinkTransportRouter? = nil,
+        cameraExtensionManager: CameraExtensionManager = CameraExtensionManager()
+    ) {
         self.router = router
+        self.cameraExtensionManager = cameraExtensionManager
         decoder.onPixelBuffer = { [weak self] pixelBuffer, ptsUs in
             guard let self else { return }
             let cmTime = CMTime(value: ptsUs, timescale: 1_000_000)
+            self.cameraExtensionManager.publishFrame(
+                pixelBuffer: pixelBuffer,
+                orientationDegrees: self.latestOrientationDeg,
+                ptsNanoseconds: ptsUs * 1_000
+            )
             self.onDecodedVideoFrame?(pixelBuffer, cmTime)
             self.updatePreview(from: pixelBuffer)
         }
@@ -63,11 +92,12 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
         deviceId: String,
         video: Bool = true,
         audio: Bool = true,
-        width: Int = 1280,
-        height: Int = 720,
-        fps: Int = 30,
-        bitrateKbps: Int = 4000
+        preset: WebcamResolutionPreset? = nil,
+        fps: Int = 30
     ) {
+        let effectivePreset = preset ?? resolutionPreset
+        resolutionPreset = effectivePreset
+
         let sessionId = UUID().uuidString
         activeSessionId = sessionId
         isStreaming = true
@@ -88,10 +118,13 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
                     video: video,
                     audio: audio,
                     cameraFacing: cameraFacing,
-                    width: width,
-                    height: height,
+                    width: effectivePreset.width,
+                    height: effectivePreset.height,
                     fps: fps,
-                    bitrateKbps: bitrateKbps
+                    bitrateKbps: effectivePreset.defaultBitrateKbps,
+                    pixelFormat: "h264",
+                    orientationDegrees: orientationDegrees,
+                    framingVersion: 2
                 ),
                 toDeviceId: deviceId
             )
@@ -113,6 +146,7 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
         mediaListener = nil
         audioRouter.stop()
         decoder.reset()
+        cameraExtensionManager.markStreamStopped()
         previewImage = nil
         receivedFps = 0
 
@@ -137,7 +171,9 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
                     cameraFacing: cameraFacing,
                     torchEnabled: torchEnabled,
                     zoomRatio: nil,
-                    micMuted: micMuted
+                    micMuted: micMuted,
+                    resolutionPreset: resolutionPreset.rawValue,
+                    orientationDegrees: orientationDegrees
                 ),
                 toDeviceId: deviceId
             )
@@ -146,6 +182,33 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
 
     public func handle(envelope: RawWireEnvelope) async {
         switch envelope.type {
+        case .avStreamStart:
+            if let cfg = try? ProtocolCodec.decodePayload(envelope, as: AvStreamStartPayload.self) {
+                activeSessionId = cfg.sessionId
+                cameraFacing = cfg.cameraFacing
+                resolutionPreset = (cfg.width >= 1920 || cfg.height >= 1080) ? .fhd1080p : .hd720p
+                orientationDegrees = cfg.orientationDegrees
+                latestOrientationDeg = cfg.orientationDegrees
+                isStreaming = true
+                startMediaListener()
+                if cfg.audio { audioRouter.start() }
+            }
+        case .avStreamConfig:
+            if let cfg = try? ProtocolCodec.decodePayload(envelope, as: AvStreamConfigPayload.self) {
+                if let deg = cfg.orientationDegrees {
+                    orientationDegrees = deg
+                    latestOrientationDeg = deg
+                }
+                if let facing = cfg.cameraFacing { cameraFacing = facing }
+                if let res = cfg.resolutionPreset, let p = WebcamResolutionPreset(rawValue: res) {
+                    resolutionPreset = p
+                }
+            }
+        case .avStreamTelemetry:
+            if let tel = try? ProtocolCodec.decodePayload(envelope, as: AvStreamTelemetryPayload.self) {
+                orientationDegrees = tel.orientationDegrees
+                latestOrientationDeg = tel.orientationDegrees
+            }
         case .avStreamStop:
             stopStream(deviceId: nil)
         default:
@@ -153,13 +216,17 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
         }
     }
 
-    // MARK: - Media Stream Socket Receiver
+    // MARK: - Media Stream Socket Receiver (V2 + V1 framing)
 
     private func startMediaListener() {
         mediaListener?.cancel()
         guard let port = NWEndpoint.Port(rawValue: Self.mediaStreamPort) else { return }
         do {
-            let listener = try NWListener(using: .tcp, on: port)
+            let tcp = NWProtocolTCP.Options()
+            tcp.noDelay = true
+            let params = NWParameters(tls: nil, tcp: tcp)
+            params.allowLocalEndpointReuse = true
+            let listener = try NWListener(using: params, on: port)
             listener.newConnectionHandler = { [weak self] conn in
                 Task { @MainActor [weak self] in
                     self?.attachMediaConnection(conn)
@@ -176,31 +243,59 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
         activeMediaConnection?.cancel()
         activeMediaConnection = connection
         connection.start(queue: mediaQueue)
-        readPacketHeader(on: connection)
+        readPacketMagic(on: connection)
     }
 
-    private func readPacketHeader(on connection: NWConnection) {
-        // Packet header = 13 bytes: [kind: UInt8][ptsUs: Int64 BE][length: UInt32 BE]
-        connection.receive(minimumIncompleteLength: 13, maximumLength: 13) { [weak self] data, _, isComplete, error in
-            guard let self, let header = data, header.count == 13, error == nil else {
+    private nonisolated func readPacketMagic(on connection: NWConnection) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 1) { [weak self] data, _, isComplete, error in
+            guard let self, let first = data?.first, error == nil else {
                 if isComplete || error != nil { connection.cancel() }
                 return
             }
-
-            let kind = header[0]
-            let ptsUs = header.subdata(in: 1..<9).withUnsafeBytes { $0.load(as: Int64.self).bigEndian }
-            let payloadLen = Int(header.subdata(in: 9..<13).withUnsafeBytes { $0.load(as: UInt32.self).bigEndian })
-
-            guard payloadLen > 0, payloadLen <= 2 * 1024 * 1024 else {
-                connection.cancel()
-                return
+            if first == Self.v2MagicByte {
+                // Remaining 16 bytes of v2 header: [kind:1][flags:1][orientationDeg:2 BE][ptsUs:8 BE][len:4 BE]
+                connection.receive(minimumIncompleteLength: 16, maximumLength: 16) { [weak self] hdr, _, _, err in
+                    guard let self, let hdr, hdr.count == 16, err == nil else {
+                        connection.cancel()
+                        return
+                    }
+                    let kind = hdr[0]
+                    let orientationDeg = Int(hdr.subdata(in: 2..<4).withUnsafeBytes { $0.loadUnaligned(as: UInt16.self).bigEndian })
+                    let ptsUs = hdr.subdata(in: 4..<12).withUnsafeBytes { $0.loadUnaligned(as: Int64.self).bigEndian }
+                    let payloadLen = Int(hdr.subdata(in: 12..<16).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian })
+                    guard payloadLen > 0, payloadLen <= 8 * 1024 * 1024 else {
+                        connection.cancel()
+                        return
+                    }
+                    self.latestOrientationDeg = orientationDeg
+                    self.readPacketPayload(on: connection, kind: kind, orientationDeg: orientationDeg, ptsUs: ptsUs, length: payloadLen)
+                }
+            } else {
+                // Remaining 12 bytes of v1 header: [ptsUs:8 BE][len:4 BE]
+                connection.receive(minimumIncompleteLength: 12, maximumLength: 12) { [weak self] hdr, _, _, err in
+                    guard let self, let hdr, hdr.count == 12, err == nil else {
+                        connection.cancel()
+                        return
+                    }
+                    let ptsUs = hdr.subdata(in: 0..<8).withUnsafeBytes { $0.loadUnaligned(as: Int64.self).bigEndian }
+                    let payloadLen = Int(hdr.subdata(in: 8..<12).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian })
+                    guard payloadLen > 0, payloadLen <= 8 * 1024 * 1024 else {
+                        connection.cancel()
+                        return
+                    }
+                    self.readPacketPayload(on: connection, kind: first, orientationDeg: 0, ptsUs: ptsUs, length: payloadLen)
+                }
             }
-
-            self.readPacketPayload(on: connection, kind: kind, ptsUs: ptsUs, length: payloadLen)
         }
     }
 
-    private func readPacketPayload(on connection: NWConnection, kind: UInt8, ptsUs: Int64, length: Int) {
+    private nonisolated func readPacketPayload(
+        on connection: NWConnection,
+        kind: UInt8,
+        orientationDeg: Int,
+        ptsUs: Int64,
+        length: Int
+    ) {
         connection.receive(minimumIncompleteLength: length, maximumLength: length) { [weak self] data, _, _, error in
             guard let self, let payload = data, payload.count == length, error == nil else {
                 connection.cancel()
@@ -208,15 +303,85 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
             }
 
             if kind == 1 {
-                // H.264 Annex-B video access unit
                 self.decoder.decodeAnnexBFrame(payload, ptsUs: ptsUs)
             } else if kind == 2 {
-                // 48kHz mono 16-bit PCM audio frame
                 self.audioRouter.enqueuePcm16(payload)
+            } else if kind == 3 {
+                // Raw NV12 frame fallback
+                if let bgra = self.convertNv12ToBgraPixelBuffer(payload) {
+                    let cmTime = CMTime(value: ptsUs, timescale: 1_000_000)
+                    self.cameraExtensionManager.publishFrame(
+                        pixelBuffer: bgra,
+                        orientationDegrees: orientationDeg,
+                        ptsNanoseconds: ptsUs * 1_000
+                    )
+                    self.onDecodedVideoFrame?(bgra, cmTime)
+                    self.updatePreview(from: bgra)
+                }
             }
 
-            self.readPacketHeader(on: connection)
+            self.readPacketMagic(on: connection)
         }
+    }
+
+    private nonisolated func convertNv12ToBgraPixelBuffer(_ nv12: Data) -> CVPixelBuffer? {
+        let width: Int
+        let height: Int
+        if nv12.count == 1920 * 1080 * 3 / 2 {
+            width = 1920; height = 1080
+        } else if nv12.count == 1280 * 720 * 3 / 2 {
+            width = 1280; height = 720
+        } else {
+            return nil
+        }
+
+        var nv12Buf: CVPixelBuffer?
+        guard CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+            nil,
+            &nv12Buf
+        ) == kCVReturnSuccess, let nv12Buf else { return nil }
+
+        CVPixelBufferLockBaseAddress(nv12Buf, [])
+        let ySize = width * height
+        nv12.withUnsafeBytes { raw in
+            guard let src = raw.baseAddress else { return }
+            if let yDst = CVPixelBufferGetBaseAddressOfPlane(nv12Buf, 0) {
+                let dstStride = CVPixelBufferGetBytesPerRowOfPlane(nv12Buf, 0)
+                for r in 0..<height {
+                    memcpy(yDst.advanced(by: r * dstStride), src.advanced(by: r * width), width)
+                }
+            }
+            if let uvDst = CVPixelBufferGetBaseAddressOfPlane(nv12Buf, 1) {
+                let dstStride = CVPixelBufferGetBytesPerRowOfPlane(nv12Buf, 1)
+                let uvSrc = src.advanced(by: ySize)
+                for r in 0..<(height / 2) {
+                    memcpy(uvDst.advanced(by: r * dstStride), uvSrc.advanced(by: r * width), width)
+                }
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(nv12Buf, [])
+
+        var bgraBuf: CVPixelBuffer?
+        let attrs: [CFString: Any] = [
+            kCVPixelBufferCGImageCompatibilityKey: true,
+            kCVPixelBufferCGBitmapContextCompatibilityKey: true
+        ]
+        guard CVPixelBufferCreate(
+            kCFAllocatorDefault,
+            width,
+            height,
+            kCVPixelFormatType_32BGRA,
+            attrs as CFDictionary,
+            &bgraBuf
+        ) == kCVReturnSuccess, let bgraBuf else { return nil }
+
+        let ci = CIImage(cvPixelBuffer: nv12Buf)
+        ciContext.render(ci, to: bgraBuf)
+        return bgraBuf
     }
 
     private nonisolated func updatePreview(from pixelBuffer: CVPixelBuffer) {
@@ -260,20 +425,25 @@ private final class H264HardwareDecoder: @unchecked Sendable {
     func decodeAnnexBFrame(_ data: Data, ptsUs: Int64) {
         let nalus = splitAnnexBNalus(data)
         var videoNalus: [Data] = []
+        var paramsChanged = false
 
         for nalu in nalus {
             guard let first = nalu.first else { continue }
             let naluType = first & 0x1F
             if naluType == 7 {
+                if sps != nalu { paramsChanged = true }
                 sps = nalu
             } else if naluType == 8 {
+                if pps != nalu { paramsChanged = true }
                 pps = nalu
             } else if naluType == 1 || naluType == 5 {
                 videoNalus.append(nalu)
             }
         }
 
-        if session == nil, let sps, let pps {
+        if (session == nil || paramsChanged), let sps, let pps {
+            if let old = session { VTDecompressionSessionInvalidate(old) }
+            session = nil
             configureSession(sps: sps, pps: pps)
         }
 
@@ -414,7 +584,7 @@ private final class H264HardwareDecoder: @unchecked Sendable {
     }
 }
 
-// MARK: - Low-Latency PCM Audio Output (BlackHole Virtual Mic Ready)
+// MARK: - Low-Latency PCM Audio Output
 
 private final class PcmVirtualAudioPlayer: @unchecked Sendable {
     private let engine = AVAudioEngine()
@@ -462,23 +632,50 @@ private final class PcmVirtualAudioPlayer: @unchecked Sendable {
 
 public struct VirtualAvBridgeView: View {
     @ObservedObject private var bridge: VirtualAvBridge
+    @ObservedObject private var extManager: CameraExtensionManager
     private let deviceId: String
 
     public init(bridge: VirtualAvBridge, deviceId: String) {
         self.bridge = bridge
+        self.extManager = bridge.cameraExtensionManager
         self.deviceId = deviceId
     }
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("Phone Webcam & Mic Bridge", systemImage: "video.fill")
+                Label("Android Virtual Webcam (CMIO Extension)", systemImage: "video.fill")
                     .font(.headline)
                 Spacer()
+                Text(extManager.status.displayTitle)
+                    .font(.caption.bold())
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(statusColor.opacity(0.18)))
+                    .foregroundStyle(statusColor)
                 if bridge.isStreaming {
-                    Text("\(bridge.receivedFps) FPS • LIVE")
+                    Text("\(bridge.receivedFps) FPS • \(bridge.orientationDegrees)°")
                         .font(.caption.bold())
                         .foregroundStyle(.green)
+                }
+            }
+
+            HStack(spacing: 10) {
+                Text(extManager.statusDetail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer()
+                if extManager.status == .active {
+                    Button("Uninstall Extension") {
+                        extManager.deactivateExtension()
+                    }
+                    .buttonStyle(.bordered)
+                } else {
+                    Button("Install Camera Extension") {
+                        extManager.activateExtension()
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
             }
 
@@ -504,13 +701,22 @@ public struct VirtualAvBridgeView: View {
                     Text("Front").tag("front")
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 140)
+                .frame(width: 130)
                 .onChange(of: bridge.cameraFacing) { _, _ in bridge.updateStreamConfig(deviceId: deviceId) }
+
+                Picker("Resolution", selection: $bridge.resolutionPreset) {
+                    ForEach(WebcamResolutionPreset.allCases) { preset in
+                        Text(preset.rawValue).tag(preset)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 130)
+                .onChange(of: bridge.resolutionPreset) { _, _ in bridge.updateStreamConfig(deviceId: deviceId) }
 
                 Toggle("Torch", isOn: $bridge.torchEnabled)
                     .onChange(of: bridge.torchEnabled) { _, _ in bridge.updateStreamConfig(deviceId: deviceId) }
 
-                Toggle("Mute Mic", isOn: $bridge.micMuted)
+                Toggle("Mute", isOn: $bridge.micMuted)
                     .onChange(of: bridge.micMuted) { _, _ in bridge.updateStreamConfig(deviceId: deviceId) }
 
                 Spacer()
@@ -531,5 +737,15 @@ public struct VirtualAvBridgeView: View {
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 14).fill(Color(nsColor: .controlBackgroundColor)))
+        .onAppear { extManager.refreshInstalledState() }
+    }
+
+    private var statusColor: Color {
+        switch extManager.status {
+        case .active: return .green
+        case .pendingApproval: return .orange
+        case .failed: return .red
+        default: return .secondary
+        }
     }
 }

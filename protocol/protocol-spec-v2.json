@@ -83,6 +83,7 @@
     "auth_hello": {
       "direction": "bidirectional",
       "payload": {
+        "protocolVersion": "integer (2)",
         "deviceId": "string",
         "deviceName": "string",
         "deviceModel": "string",
@@ -90,15 +91,17 @@
         "osVersion": "string",
         "appVersion": "string",
         "certFingerprint": "string",
-        "capabilities": "array<string>"
+        "capabilities": "array<string> (includes virtual_webcam_v2, ble_proximity_chipkao_v2, parallel_chunked_transfer_v2, multi_host_pairing_v2)"
       }
     },
     "auth_ack": {
       "direction": "bidirectional",
       "payload": {
+        "protocolVersion": "integer (2)",
         "authenticated": "boolean",
         "deviceId": "string",
         "deviceName": "string",
+        "negotiatedCapabilities": "array<string>",
         "reason": "string | null",
         "requiresRepair": "boolean"
       }
@@ -566,7 +569,119 @@
         "cameraFacing": "back | front | null",
         "torchEnabled": "boolean | null",
         "zoomRatio": "number | null",
-        "micMuted": "boolean | null"
+        "micMuted": "boolean | null",
+        "resolutionPreset": "720p | 1080p | null",
+        "orientationDegrees": "0 | 90 | 180 | 270 | null"
+      }
+    },
+    "av_stream_telemetry": {
+      "direction": "bidirectional",
+      "payload": {
+        "sessionId": "string",
+        "actualFps": "integer",
+        "bitrateKbps": "integer",
+        "droppedFrames": "integer",
+        "orientationDegrees": "integer",
+        "extensionStatus": "not_installed | pending_approval | active | failed"
+      }
+    },
+    "proximity_handoff_intent": {
+      "direction": "bidirectional",
+      "payload": {
+        "handoffId": "string",
+        "ephemeralTokenHex": "string",
+        "rssiDbm": "integer",
+        "payloadKind": "file | clipboard | url",
+        "previewTitle": "string",
+        "totalBytes": "integer"
+      }
+    },
+    "proximity_handoff_confirm": {
+      "direction": "bidirectional",
+      "payload": {
+        "handoffId": "string",
+        "accepted": "boolean",
+        "transferId": "string | null",
+        "reason": "string | null"
+      }
+    },
+    "proximity_handoff_cancel": {
+      "direction": "bidirectional",
+      "payload": {
+        "handoffId": "string",
+        "reason": "string | null"
+      }
+    },
+    "chunked_transfer_offer": {
+      "direction": "bidirectional",
+      "payload": {
+        "transferId": "string",
+        "sessionSecret": "string",
+        "fileName": "string",
+        "mimeType": "string",
+        "totalBytes": "integer",
+        "chunkSizeBytes": "integer (2097152..4194304)",
+        "totalChunks": "integer",
+        "fileSha256": "string",
+        "chunks": "array<{ chunkIndex: integer, offsetBytes: integer, lengthBytes: integer, sha256: string }>",
+        "parallelStreams": "integer (4..6)",
+        "transferPort": "integer",
+        "relativePath": "string | null"
+      }
+    },
+    "chunked_transfer_accept": {
+      "direction": "bidirectional",
+      "payload": {
+        "transferId": "string",
+        "accepted": "boolean",
+        "verifiedChunkIndices": "array<integer>",
+        "parallelStreams": "integer",
+        "transferPort": "integer",
+        "reason": "string | null"
+      }
+    },
+    "chunked_transfer_pause": {
+      "direction": "bidirectional",
+      "payload": {
+        "transferId": "string",
+        "reason": "string | null",
+        "verifiedChunkIndices": "array<integer>"
+      }
+    },
+    "chunked_transfer_resume": {
+      "direction": "bidirectional",
+      "payload": {
+        "transferId": "string",
+        "reason": "string | null",
+        "verifiedChunkIndices": "array<integer>"
+      }
+    },
+    "chunked_transfer_chunk_ack": {
+      "direction": "bidirectional",
+      "payload": {
+        "transferId": "string",
+        "chunkIndex": "integer",
+        "sha256": "string",
+        "verified": "boolean"
+      }
+    },
+    "chunked_transfer_complete": {
+      "direction": "bidirectional",
+      "payload": {
+        "transferId": "string",
+        "success": "boolean",
+        "fileSha256": "string",
+        "savedPath": "string | null",
+        "errorMessage": "string | null"
+      }
+    },
+    "host_profile_sync": {
+      "direction": "bidirectional",
+      "payload": {
+        "deviceId": "string",
+        "friendlyLabel": "string",
+        "mdnsHostname": "string | null",
+        "connectionPriority": "integer"
       }
     },
     "error": {

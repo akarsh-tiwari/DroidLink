@@ -57,6 +57,9 @@ final class AppState: ObservableObject {
     @Published var recentCalls: [CallEventPayload] = []
     @Published var recentSms: [SmsEventPayload] = []
     @Published var transferJobs: [ContinuityTransferJob] = []
+    @Published var negotiatedProtocolVersion: Int = 1
+    @Published var negotiatedCapabilities: Set<String> = []
+    @Published var bleProximityEnabled: Bool = true
 
     // MARK: User Settings (persisted locally in UserDefaults, zero telemetry)
 
@@ -156,6 +159,28 @@ final class AppState: ObservableObject {
     let transferEngine = DroidLinkTransferEngine()
     let clipboardManager = ClipboardSyncManager()
     let notificationManager = NotificationSyncManager()
+    let cameraExtensionManager = CameraExtensionManager()
+    lazy var v2TransportRouter: SessionV2TransportRouter = SessionV2TransportRouter(
+        localDeviceId: keychain.localDeviceId,
+        sessionManager: sessionManager
+    )
+    lazy var virtualAvBridge = VirtualAvBridge(
+        router: v2TransportRouter,
+        cameraExtensionManager: cameraExtensionManager
+    )
+    lazy var bleProximityEngine = BleProximityEngine(
+        keychain: keychain,
+        router: v2TransportRouter,
+        activePayloadSummaryProvider: { [weak self] in
+            MainActor.assumeIsolated {
+                self?.activeChipkaoPayloadSummary() ?? "Active Mac Clipboard / Share"
+            }
+        }
+    )
+    lazy var parallelChunkedTransfer = ParallelChunkedTransferEngine(
+        keychain: keychain,
+        router: v2TransportRouter
+    )
     lazy var discovery = DroidLinkDiscovery(localDeviceId: keychain.localDeviceId)
 
     var mirroredSerial: String?
@@ -688,6 +713,11 @@ final class AppState: ObservableObject {
     func cleanupForQuit() {
         reconnectTimer?.invalidate()
         clipboardManager.stopMonitoring()
+        bleProximityEngine.stop()
+        parallelChunkedTransfer.stopServer()
+        if virtualAvBridge.isStreaming {
+            virtualAvBridge.stopStream(deviceId: activeContinuityDevice?.deviceId ?? "")
+        }
         discovery.stop()
         transferEngine.stop()
         sessionManager.stopAndWait()

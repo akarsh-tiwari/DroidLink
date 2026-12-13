@@ -13,12 +13,20 @@ import com.droidlink.app.pairing.NearbyMacDiscoveryManager
 import com.droidlink.app.pairing.PairedMacRecord
 import com.droidlink.app.protocol.CompactQRPayload
 import com.droidlink.app.protocol.DroidLinkFeatureModule
+import com.droidlink.app.protocol.HostProfileSyncPayload
+import com.droidlink.app.protocol.MessageTypes
 import com.droidlink.app.protocol.ProtocolCodec
 import com.droidlink.app.protocol.RawWireEnvelope
+import com.droidlink.app.proximity.BleProximityEngine
+import com.droidlink.app.proximity.ProximityHandoffPayloadDescriptor
+import com.droidlink.app.proximity.ProximityPeerCandidate
 import com.droidlink.app.system.SystemSyncModule
 import com.droidlink.app.system.VirtualAvBridge
 import com.droidlink.app.transfer.ClipboardHistoryModule
 import com.droidlink.app.transfer.FileAndFolderSyncModule
+import com.droidlink.app.transfer.ParallelChunkedTransferEngine
+import com.droidlink.app.transfer.db.TransferDatabase
+import com.droidlink.app.transfer.db.TransferHistoryRepository
 import com.macconnect.app.network.PeerSessionManager
 import com.macconnect.app.security.IdentityStore
 import com.macconnect.app.security.TrustedMacDevice
@@ -29,20 +37,30 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.KSerializer
 
 /**
- * Bridges DroidLink v2.0.0 feature modules, FastQRScanner, and AutoReconnectEngine
- * onto the existing mutual-TLS 1.3 IdentityStore + PeerSessionManager + TransferCoordinator core.
+ * Bridges DroidLink v2.0.0 feature modules (Virtual Webcam, BLE Chipkao-Transfer,
+ * Parallel Multi-Stream Chunked Transfer with Room DB, Multi-Host Profiles,
+ * FastQRScanner, and AutoReconnectEngine) onto the mutual-TLS 1.3 core.
  */
 class DroidLinkV2Bridge(
     context: Context,
     private val identityStore: IdentityStore,
     private val sessionManager: PeerSessionManager,
-    private val activeMacHostProvider: () -> String?
+    private val activeMacHostProvider: () -> String?,
+    private val activeProximityPayloadProvider: () -> ProximityHandoffPayloadDescriptor = {
+        ProximityHandoffPayloadDescriptor(
+            kind = "clipboard",
+            summaryTitle = "Active Clipboard / Share Payload"
+        )
+    },
+    private val onProximityWifiHandoff: (peerDeviceId: String, payloadKind: String) -> Unit = { _, _ -> }
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     val trustStore = DeviceTrustStore(appContext)
     val discoveryManager = NearbyMacDiscoveryManager(appContext)
+    val transferDatabase: TransferDatabase = TransferDatabase.getInstance(appContext)
+    val transferHistoryRepository = TransferHistoryRepository(transferDatabase.transferHistoryDao())
 
     val reconnectEngine = AutoReconnectEngine(
         context = appContext,
@@ -77,7 +95,7 @@ class DroidLinkV2Bridge(
                     payload = payload,
                     serializer = serializer
                 )
-                sessionManager.sendRawJson(frame)
+                sessionManager.sendRawJson(frame, targetDeviceId)
             }
         }
     }
@@ -92,6 +110,10 @@ class DroidLinkV2Bridge(
 
     private val mTlsSocketFactoryProvider: () -> javax.net.ssl.SSLSocketFactory = {
         identityStore.createSslContext(requireAlreadyTrusted = true).first.socketFactory
+    }
+
+    private val mTlsServerSocketFactoryProvider: () -> javax.net.ssl.SSLServerSocketFactory = {
+        identityStore.createSslContext(requireAlreadyTrusted = true).first.serverSocketFactory
     }
 
     val notificationSync = NotificationSyncModule(appContext, router)
@@ -111,6 +133,30 @@ class DroidLinkV2Bridge(
         router = router,
         macHostProvider = { resolveMacHost() }
     )
+    val bleProximity = BleProximityEngine(
+        context = appContext,
+        localFingerprintProvider = { identityStore.certificateFingerprint },
+        pairedPeersProvider = {
+            identityStore.loadTrustedDevices().map { mac ->
+                ProximityPeerCandidate(
+                    deviceId = mac.deviceId,
+                    displayName = mac.displayLabel,
+                    certFingerprint = mac.certFingerprint
+                )
+            }
+        },
+        activePayloadProvider = activeProximityPayloadProvider,
+        router = router,
+        onExecuteWifiHandoff = onProximityWifiHandoff
+    )
+    val parallelChunkedTransfer = ParallelChunkedTransferEngine(
+        context = appContext,
+        repository = transferHistoryRepository,
+        router = router,
+        sslSocketFactoryProvider = mTlsSocketFactoryProvider,
+        sslServerSocketFactoryProvider = mTlsServerSocketFactoryProvider,
+        peerHostProvider = { resolveMacHost() }
+    )
 
     private val modules: List<DroidLinkFeatureModule> = listOf(
         notificationSync,
@@ -120,7 +166,9 @@ class DroidLinkV2Bridge(
         clipboardHistory,
         fileAndFolderSync,
         systemSync,
-        virtualAvBridge
+        virtualAvBridge,
+        bleProximity,
+        parallelChunkedTransfer
     )
 
     @Volatile
@@ -141,6 +189,8 @@ class DroidLinkV2Bridge(
         clipboardHistory.startMonitoring()
         fileAndFolderSync.startAutoPhotoBackupObserver()
         systemSync.startMonitoring()
+        parallelChunkedTransfer.startServer()
+        bleProximity.start()
     }
 
     fun stop() {
@@ -153,6 +203,8 @@ class DroidLinkV2Bridge(
         systemSync.stopMonitoring()
         virtualAvBridge.stopStreaming(notifyMac = false)
         findMyPhone.stopRinging(notifyMac = false)
+        bleProximity.stop()
+        parallelChunkedTransfer.stopServer()
         reconnectEngine.stop()
     }
 
@@ -168,6 +220,9 @@ class DroidLinkV2Bridge(
                     certFingerprint = mac.certFingerprint,
                     certPem = "",
                     lastKnownIp = mac.lastKnownIp,
+                    mdnsHostname = mac.mdnsHostname,
+                    friendlyLabel = mac.friendlyLabel,
+                    connectionPriority = mac.connectionPriority,
                     wsPort = mac.controlPort,
                     filePort = mac.transferPort,
                     pairedAtMs = mac.pairedAtMs,
@@ -191,9 +246,30 @@ class DroidLinkV2Bridge(
                 controlPort = record.wsPort,
                 transferPort = record.filePort,
                 pairedAtMs = record.pairedAtMs,
-                lastSeenAtMs = record.lastConnectedAtMs ?: System.currentTimeMillis()
+                lastSeenAtMs = record.lastConnectedAtMs ?: System.currentTimeMillis(),
+                friendlyLabel = record.friendlyLabel,
+                mdnsHostname = record.mdnsHostname,
+                connectionPriority = record.connectionPriority
             )
         )
+    }
+
+    fun broadcastHostProfileUpdate(mac: TrustedMacDevice) {
+        scope.launch {
+            runCatching {
+                router.send(
+                    type = MessageTypes.HOST_PROFILE_SYNC,
+                    payload = HostProfileSyncPayload(
+                        deviceId = mac.deviceId,
+                        friendlyLabel = mac.displayLabel,
+                        mdnsHostname = mac.mdnsHostname,
+                        connectionPriority = mac.connectionPriority
+                    ),
+                    serializer = HostProfileSyncPayload.serializer(),
+                    targetDeviceId = mac.deviceId
+                )
+            }
+        }
     }
 
     fun pairWithCompactQr(rawQr: String): Boolean {
