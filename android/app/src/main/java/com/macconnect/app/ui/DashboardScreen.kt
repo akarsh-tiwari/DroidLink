@@ -54,6 +54,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.droidlink.app.audio.AudioOutputRoute
+import com.droidlink.app.audio.ReverseAudioUiState
+import com.droidlink.app.proximity.ProximityAutoLockUiState
+import com.droidlink.app.proximity.ProximityLockPolicy
 import com.droidlink.app.system.WebcamResolutionPreset
 import com.droidlink.app.system.WebcamStreamUiState
 import com.droidlink.app.transfer.TransferTelemetry
@@ -91,10 +95,13 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     val settings by repository.settings.collectAsState()
     val showWhatsNew by repository.showWhatsNew.collectAsState()
     val webcamState by repository.webcamState.collectAsState()
+    val reverseAudioState by repository.reverseAudioState.collectAsState()
+    val proximityAutoLockState by repository.proximityAutoLockState.collectAsState()
     val proximityOverlayState by repository.proximityOverlayState.collectAsState()
     val chunkedTelemetry by repository.chunkedTelemetry.collectAsState()
 
     var currentTab by remember { mutableStateOf(NavSection.CONTINUITY) }
+    var showTrackpadScreen by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
     var showManualCodeDialog by remember { mutableStateOf(false) }
     var showQuickShareSheet by remember { mutableStateOf(false) }
@@ -183,6 +190,14 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
         }
     }
 
+    val micOnlyPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            repository.startOrStopVirtualMicOnly()
+        }
+    }
+
     fun triggerWebcamStartOrStop() {
         if (webcamState.isStreaming) {
             repository.stopVirtualWebcam()
@@ -194,6 +209,28 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                 webcamPermLauncher.launch(arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO))
             }
         }
+    }
+
+    fun triggerVirtualMicOnly() {
+        if (webcamState.isStreaming && webcamState.isAudioOnly) {
+            repository.startOrStopVirtualMicOnly()
+        } else {
+            val hasMic = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+            if (hasMic) {
+                repository.startOrStopVirtualMicOnly()
+            } else {
+                micOnlyPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+    }
+
+    if (showTrackpadScreen) {
+        WirelessTrackpadScreen(
+            client = repository.trackpadClient,
+            macName = connectionState.activeMac?.displayLabel ?: "Mac",
+            onBack = { showTrackpadScreen = false }
+        )
+        return
     }
 
     val pendingInboundOffers = remember(transferJobs) {
@@ -293,11 +330,20 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     onRetryJob = { repository.retryTransfer(it) },
                     onOpenSaved = { path -> TransferCoordinator.openSavedFile(context, path) },
                     webcamState = webcamState,
+                    reverseAudioState = reverseAudioState,
+                    proximityAutoLockState = proximityAutoLockState,
+                    onOpenTrackpad = { showTrackpadScreen = true },
                     onToggleWebcam = { triggerWebcamStartOrStop() },
                     onToggleWebcamFacing = { repository.toggleWebcamFacing() },
                     onSelectWebcamResolution = { repository.setWebcamResolution(it) },
                     onToggleWebcamMic = { repository.toggleWebcamMicMute() },
-                    onToggleWebcamTorch = { repository.toggleWebcamTorch() }
+                    onToggleWebcamTorch = { repository.toggleWebcamTorch() },
+                    onToggleVirtualMicOnly = { triggerVirtualMicOnly() },
+                    onToggleReverseAudio = { repository.startOrStopReverseAudio() },
+                    onReverseAudioVolume = { repository.setReverseAudioVolume(it) },
+                    onReverseAudioMute = { repository.toggleReverseAudioMute() },
+                    onReverseAudioRoute = { repository.selectReverseAudioRoute(it) },
+                    onUpdateProximityLockPolicy = { repository.updateProximityLockPolicy(it) }
                 )
 
                 NavSection.AIRDROP -> AirDropTabContent(
@@ -466,6 +512,14 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
             onDecline = { repository.answerPairingPrompt(false) }
         )
     }
+
+    proximityAutoLockState.pendingChallenge?.let { challenge ->
+        ProximityUnlockChallengeDialog(
+            challenge = challenge,
+            onApprove = { verified -> repository.approveProximityUnlock(verified) },
+            onDeny = { reason -> repository.denyProximityUnlock(reason) }
+        )
+    }
 }
 
 // MARK: - 1. Continuity Hub Tab
@@ -499,11 +553,20 @@ private fun ContinuityHubContent(
     onRetryJob: (TransferJob) -> Unit,
     onOpenSaved: (String) -> Unit,
     webcamState: WebcamStreamUiState,
+    reverseAudioState: ReverseAudioUiState,
+    proximityAutoLockState: ProximityAutoLockUiState,
+    onOpenTrackpad: () -> Unit,
     onToggleWebcam: () -> Unit,
     onToggleWebcamFacing: () -> Unit,
     onSelectWebcamResolution: (WebcamResolutionPreset) -> Unit,
     onToggleWebcamMic: () -> Unit,
-    onToggleWebcamTorch: () -> Unit
+    onToggleWebcamTorch: () -> Unit,
+    onToggleVirtualMicOnly: () -> Unit,
+    onToggleReverseAudio: () -> Unit,
+    onReverseAudioVolume: (Float) -> Unit,
+    onReverseAudioMute: () -> Unit,
+    onReverseAudioRoute: (AudioOutputRoute) -> Unit,
+    onUpdateProximityLockPolicy: ((ProximityLockPolicy) -> ProximityLockPolicy) -> Unit
 ) {
     val notifEnabled = remember(refreshKey) {
         NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
@@ -658,6 +721,34 @@ private fun ContinuityHubContent(
         }
 
         item {
+            WirelessTrackpadLaunchCard(
+                isMacConnected = connection.isConnected,
+                macName = connection.activeMac?.displayLabel ?: "Mac",
+                onOpenTrackpad = onOpenTrackpad
+            )
+        }
+
+        item {
+            ReverseAudioControlCard(
+                state = reverseAudioState,
+                isMacConnected = connection.isConnected,
+                onStartStop = onToggleReverseAudio,
+                onVolumeChange = onReverseAudioVolume,
+                onToggleMute = onReverseAudioMute,
+                onSelectRoute = onReverseAudioRoute
+            )
+        }
+
+        item {
+            VirtualMicStandaloneCard(
+                state = webcamState,
+                isMacConnected = connection.isConnected,
+                onStartStopMicOnly = onToggleVirtualMicOnly,
+                onToggleMute = onToggleWebcamMic
+            )
+        }
+
+        item {
             VirtualWebcamControlCard(
                 state = webcamState,
                 isMacConnected = connection.isConnected,
@@ -666,6 +757,13 @@ private fun ContinuityHubContent(
                 onSelectResolution = onSelectWebcamResolution,
                 onToggleMic = onToggleWebcamMic,
                 onToggleTorch = onToggleWebcamTorch
+            )
+        }
+
+        item {
+            ProximityAutoLockCard(
+                state = proximityAutoLockState,
+                onUpdatePolicy = onUpdateProximityLockPolicy
             )
         }
 
@@ -1856,9 +1954,9 @@ private fun SettingsAndPermissionsTab(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("What's New in v2.0.0", style = MaterialTheme.typography.titleSmall)
+                        Text("What's New in v2.5.0", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Explore Mutual-TLS 1.3 QR pairing, Dual-Engine Reconnect, Virtual A/V Bridge, and Web Companion.",
+                            "Explore Wireless Trackpad, Reverse Mac Audio, Native CoreAudio Virtual Mic, and BLE Proximity Auto-Lock.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

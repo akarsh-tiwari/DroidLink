@@ -2,12 +2,14 @@ package com.macconnect.app.service
 
 import android.content.Context
 import android.os.Build
+import com.droidlink.app.audio.ReverseAudioPlayer
 import com.droidlink.app.communication.NotificationSyncModule
 import com.droidlink.app.communication.SmsAndCallModule
 import com.droidlink.app.connection.AndroidConnectionState
 import com.droidlink.app.connection.AutoReconnectEngine
 import com.droidlink.app.control.FindMyPhoneModule
 import com.droidlink.app.control.MediaAndRemoteModule
+import com.droidlink.app.input.WirelessTrackpadClient
 import com.droidlink.app.pairing.DeviceTrustStore
 import com.droidlink.app.pairing.NearbyMacDiscoveryManager
 import com.droidlink.app.pairing.PairedMacRecord
@@ -18,6 +20,7 @@ import com.droidlink.app.protocol.MessageTypes
 import com.droidlink.app.protocol.ProtocolCodec
 import com.droidlink.app.protocol.RawWireEnvelope
 import com.droidlink.app.proximity.BleProximityEngine
+import com.droidlink.app.proximity.ProximityAutoLockModule
 import com.droidlink.app.proximity.ProximityHandoffPayloadDescriptor
 import com.droidlink.app.proximity.ProximityPeerCandidate
 import com.droidlink.app.system.SystemSyncModule
@@ -37,7 +40,8 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.KSerializer
 
 /**
- * Bridges DroidLink v2.0.0 feature modules (Virtual Webcam, BLE Chipkao-Transfer,
+ * Bridges DroidLink v2.5.0 feature modules (Wireless Trackpad, Reverse Audio, Native Virtual Mic,
+ * BLE Proximity Auto-Lock, Virtual Webcam, BLE Chipkao-Transfer, Parallel Multi-Stream Chunked Transfer,
  * Parallel Multi-Stream Chunked Transfer with Room DB, Multi-Host Profiles,
  * FastQRScanner, and AutoReconnectEngine) onto the mutual-TLS 1.3 core.
  */
@@ -158,6 +162,24 @@ class DroidLinkV2Bridge(
         peerHostProvider = { resolveMacHost() }
     )
 
+    val trackpadClient = WirelessTrackpadClient(
+        router = router,
+        macHostProvider = { resolveMacHost() }
+    )
+    val reverseAudioPlayer = ReverseAudioPlayer(
+        context = appContext,
+        router = router
+    )
+    val proximityAutoLock = ProximityAutoLockModule(
+        context = appContext,
+        router = router,
+        localFingerprintProvider = { identityStore.certificateFingerprint },
+        activePeerFingerprintProvider = {
+            sessionManager.activeMac?.certFingerprint
+                ?: identityStore.loadTrustedDevices().firstOrNull()?.certFingerprint
+        }
+    )
+
     private val modules: List<DroidLinkFeatureModule> = listOf(
         notificationSync,
         smsAndCall,
@@ -168,7 +190,10 @@ class DroidLinkV2Bridge(
         systemSync,
         virtualAvBridge,
         bleProximity,
-        parallelChunkedTransfer
+        parallelChunkedTransfer,
+        trackpadClient,
+        reverseAudioPlayer,
+        proximityAutoLock
     )
 
     @Volatile
@@ -176,6 +201,9 @@ class DroidLinkV2Bridge(
 
     init {
         modules.forEach { reconnectEngine.registerModule(it) }
+        bleProximity.onVerifiedPeerRssi = { _, rssiDbm, _ ->
+            proximityAutoLock.onLocalBleRssiSample(rssiDbm)
+        }
         syncTrustedFromIdentityStore()
     }
 
@@ -202,6 +230,8 @@ class DroidLinkV2Bridge(
         fileAndFolderSync.stopAutoPhotoBackupObserver()
         systemSync.stopMonitoring()
         virtualAvBridge.stopStreaming(notifyMac = false)
+        trackpadClient.stopSession(notifyMac = false)
+        reverseAudioPlayer.stopStreaming(notifyMac = false)
         findMyPhone.stopRinging(notifyMac = false)
         bleProximity.stop()
         parallelChunkedTransfer.stopServer()

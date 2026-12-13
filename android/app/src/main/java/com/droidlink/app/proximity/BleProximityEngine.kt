@@ -326,6 +326,10 @@ class BleProximityEngine(
     private val _lastObservedRssi = MutableStateFlow<Int?>(null)
     val lastObservedRssi: StateFlow<Int?> = _lastObservedRssi.asStateFlow()
 
+    /** Optional hook forwarding verified peer RSSI samples to Phase 2 ProximityAutoLockModule. */
+    @Volatile
+    var onVerifiedPeerRssi: ((peerDeviceId: String, rssiDbm: Int, nowMs: Long) -> Unit)? = null
+
     private var advertiser: BluetoothLeAdvertiser? = null
     private var scanner: BluetoothLeScanner? = null
     private var rotationJob: Job? = null
@@ -450,6 +454,7 @@ class BleProximityEngine(
         } ?: return
 
         _lastObservedRssi.value = rssiDbm
+        onVerifiedPeerRssi?.invoke(matchedPeer.deviceId, rssiDbm, nowMs)
         val snapshot = rssiFilter.onSample(matchedPeer.deviceId, rssiDbm, nowMs)
         val cur = _overlayState.value
 

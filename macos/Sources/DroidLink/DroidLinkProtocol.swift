@@ -33,12 +33,18 @@ enum DroidLinkProtocol {
         static let bleProximityChipkaoV2 = "ble_proximity_chipkao_v2"
         static let parallelChunkedTransferV2 = "parallel_chunked_transfer_v2"
         static let multiHostPairingV2 = "multi_host_pairing_v2"
+        static let wirelessTrackpadV2 = "wireless_trackpad_v2"
+        static let reverseAudioV2 = "reverse_audio_v2"
+        static let nativeVirtualMicV2 = "native_virtual_mic_v2"
+        static let bleProximityAutoLockV2 = "ble_proximity_autolock_v2"
 
         static let defaultV2: [String] = [
             files, resume, folders, thumbnails, clipboardE2EE,
             notifications, calls, sms, battery,
             virtualWebcamV2, bleProximityChipkaoV2,
-            parallelChunkedTransferV2, multiHostPairingV2
+            parallelChunkedTransferV2, multiHostPairingV2,
+            wirelessTrackpadV2, reverseAudioV2,
+            nativeVirtualMicV2, bleProximityAutoLockV2
         ]
     }
 

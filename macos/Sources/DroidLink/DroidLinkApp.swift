@@ -27,7 +27,7 @@ final class MenuPopoverController: ObservableObject {
     @Published var dropTargeted = false
 }
 
-/// Native macOS Menu Bar + Continuity Ecosystem Application (`DroidLink` v2.0.0).
+/// Native macOS Menu Bar + Continuity Ecosystem Application (`DroidLink` v2.5.0).
 @main
 struct DroidLinkApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate

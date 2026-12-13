@@ -379,7 +379,7 @@ public struct DashboardWindowView: View {
                         .foregroundStyle(.secondary)
 
                     HStack {
-                        Button("What's New in v2.0.0") {
+                        Button("What's New in v2.5.0") {
                             showWhatsNewSheet = true
                         }
                         .buttonStyle(.bordered)
@@ -390,7 +390,7 @@ public struct DashboardWindowView: View {
                     LicenseAndCreditsView()
                         .padding(.top, 6)
 
-                    Text("DroidLink v2.0.0 • Protocol v\(DroidLinkPorts.protocolVersion) • Mutual TLS 1.3")
+                    Text("DroidLink v2.5.0 • Protocol v\(DroidLinkPorts.protocolVersion) • Mutual TLS 1.3")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                 }
@@ -424,7 +424,7 @@ public struct DashboardWindowView: View {
     private var sidebarFooter: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("DroidLink 2.0")
+                Text("DroidLink 2.5")
                     .font(.caption.weight(.semibold))
                 Text("\(trustStore.pairedDevices.count) paired device(s)")
                     .font(.caption2)

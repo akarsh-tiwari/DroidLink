@@ -7,6 +7,9 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import androidx.core.content.ContextCompat
 import com.droidlink.app.protocol.AvStreamConfigPayload
 import com.droidlink.app.protocol.AvStreamSdpPayload
@@ -18,6 +21,8 @@ import com.droidlink.app.protocol.DroidLinkTransportRouter
 import com.droidlink.app.protocol.MessageTypes
 import com.droidlink.app.protocol.ProtocolCodec
 import com.droidlink.app.protocol.RawWireEnvelope
+import com.droidlink.app.protocol.VirtualMicStatusPayload
+import kotlin.math.sqrt
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -38,6 +43,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 data class WebcamStreamUiState(
     val isStreaming: Boolean = false,
+    val isAudioOnly: Boolean = false,
     val sessionId: String? = null,
     val cameraFacing: String = "back",
     val resolutionPreset: WebcamResolutionPreset = WebcamResolutionPreset.HD_720P,
@@ -47,12 +53,18 @@ data class WebcamStreamUiState(
     val fps: Double = 0.0,
     val bitrateKbps: Int = 0,
     val pixelFormat: String = "h264",
+    val micLevel: Float = 0f,
+    val aecActive: Boolean = false,
+    val nsActive: Boolean = false,
+    val macVirtualMicInstalled: Boolean = false,
+    val macVirtualMicRegistered: Boolean = false,
     val lastError: String? = null
 )
 
 /**
  * Android low-latency Virtual Webcam (CameraX -> Hardware H.264 MediaCodec / NV12) +
- * Virtual Microphone (AudioRecord 48kHz 16-bit PCM) LAN streamer to macOS CoreMediaIO Camera Extension.
+ * Native Virtual Microphone (AudioRecord VOICE_COMMUNICATION + hardware AEC/NS/AGC, 48kHz 16-bit PCM)
+ * LAN streamer feeding macOS CoreMediaIO Camera Extension and native CoreAudio HAL DroidLinkAudio.driver.
  */
 class VirtualAvBridge(
     context: Context,
@@ -67,7 +79,8 @@ class VirtualAvBridge(
         MessageTypes.AV_STREAM_START,
         MessageTypes.AV_STREAM_STOP,
         MessageTypes.AV_STREAM_OFFER,
-        MessageTypes.AV_STREAM_CONFIG
+        MessageTypes.AV_STREAM_CONFIG,
+        MessageTypes.VIRTUAL_MIC_STATUS
     )
 
     private val _isStreaming = MutableStateFlow(false)
@@ -176,7 +189,55 @@ class VirtualAvBridge(
             MessageTypes.AV_STREAM_STOP -> {
                 stopStreaming(notifyMac = false)
             }
+
+            MessageTypes.VIRTUAL_MIC_STATUS -> {
+                val status = ProtocolCodec.decodePayload(envelope, VirtualMicStatusPayload.serializer())
+                _uiState.update {
+                    it.copy(
+                        macVirtualMicInstalled = status.driverInstalled,
+                        macVirtualMicRegistered = status.coreAudioRegistered
+                    )
+                }
+            }
         }
+    }
+
+    /**
+     * Starts an audio-only Virtual Microphone stream directly to macOS DroidLinkAudio.driver
+     * without turning on the phone camera.
+     */
+    fun startVirtualMicOnly(macPort: Int = DEFAULT_AV_MEDIA_PORT) {
+        val host = macHostProvider()
+        if (host.isNullOrBlank()) {
+            _uiState.update { it.copy(lastError = "Connect to a Mac before starting Virtual Microphone") }
+            return
+        }
+        val sessionId = UUID.randomUUID().toString()
+        val cfg = AvStreamStartPayload(
+            sessionId = sessionId,
+            video = false,
+            audio = true,
+            cameraFacing = _uiState.value.cameraFacing,
+            width = 1280,
+            height = 720,
+            fps = 0,
+            bitrateKbps = 768,
+            pixelFormat = "pcm16",
+            orientationDegrees = 0,
+            framingVersion = 2
+        )
+        pendingStartConfig = cfg
+        framingVersion = 2
+        scope.launch {
+            runCatching {
+                router.send(
+                    type = MessageTypes.AV_STREAM_START,
+                    payload = cfg,
+                    serializer = AvStreamStartPayload.serializer()
+                )
+            }
+        }
+        startStreaming(cfg, host, macPort, requesterDeviceId = null)
     }
 
     /**
@@ -295,6 +356,7 @@ class VirtualAvBridge(
                 _uiState.update {
                     it.copy(
                         isStreaming = true,
+                        isAudioOnly = !config.video && config.audio,
                         sessionId = config.sessionId,
                         cameraFacing = config.cameraFacing,
                         resolutionPreset = preset,
@@ -348,6 +410,24 @@ class VirtualAvBridge(
             minBuf * 2
         )
 
+        val sessionId = recorder.audioSessionId
+        val aec = if (AcousticEchoCanceler.isAvailable()) {
+            runCatching { AcousticEchoCanceler.create(sessionId)?.apply { enabled = true } }.getOrNull()
+        } else null
+        val ns = if (NoiseSuppressor.isAvailable()) {
+            runCatching { NoiseSuppressor.create(sessionId)?.apply { enabled = true } }.getOrNull()
+        } else null
+        val agc = if (AutomaticGainControl.isAvailable()) {
+            runCatching { AutomaticGainControl.create(sessionId)?.apply { enabled = true } }.getOrNull()
+        } else null
+
+        _uiState.update {
+            it.copy(
+                aecActive = aec?.enabled == true,
+                nsActive = ns?.enabled == true
+            )
+        }
+
         audioCaptureJob = scope.launch {
             val pcmBuf = ByteArray(1920) // 20ms @ 48kHz 16-bit mono
             runCatching {
@@ -356,6 +436,9 @@ class VirtualAvBridge(
                     val n = recorder.read(pcmBuf, 0, pcmBuf.size)
                     if (n > 0) {
                         val outBytes = if (micMuted) ByteArray(n) else pcmBuf.copyOf(n)
+                        val level = if (micMuted) 0f else computeNormalizedRms(outBytes, n)
+                        _uiState.update { it.copy(micLevel = level) }
+                        bytesSentCounter.addAndGet(n.toLong())
                         sendPacket(
                             WebcamFramePacket(
                                 kind = WebcamFrameCodec.KIND_PCM16,
@@ -368,11 +451,32 @@ class VirtualAvBridge(
                     }
                 }
             }
+            runCatching { aec?.release() }
+            runCatching { ns?.release() }
+            runCatching { agc?.release() }
             runCatching {
                 recorder.stop()
                 recorder.release()
             }
+            _uiState.update { it.copy(micLevel = 0f, aecActive = false, nsActive = false) }
         }
+    }
+
+    private fun computeNormalizedRms(pcm16Le: ByteArray, length: Int): Float {
+        val sampleCount = length / 2
+        if (sampleCount <= 0) return 0f
+        var sumSq = 0.0
+        var i = 0
+        while (i + 1 < length) {
+            val lo = pcm16Le[i].toInt() and 0xFF
+            val hi = pcm16Le[i + 1].toInt()
+            val sample = (hi shl 8) or lo
+            val norm = sample / 32768.0
+            sumSq += norm * norm
+            i += 2
+        }
+        val rms = sqrt(sumSq / sampleCount)
+        return (rms * 3.2).toFloat().coerceIn(0f, 1f)
     }
 
     private fun startTelemetryLoop(sessionId: String) {
@@ -466,9 +570,13 @@ class VirtualAvBridge(
         _uiState.update {
             it.copy(
                 isStreaming = false,
+                isAudioOnly = false,
                 sessionId = null,
                 fps = 0.0,
-                bitrateKbps = 0
+                bitrateKbps = 0,
+                micLevel = 0f,
+                aecActive = false,
+                nsActive = false
             )
         }
 

@@ -1,14 +1,14 @@
-# DroidLink `v2.0.0`
+# DroidLink `v2.5.0`
 
 > **Your Android. Your Mac. One Ecosystem.**
 
-![Version](https://img.shields.io/badge/version-2.0.0-2563EB?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-2.5.0-2563EB?style=for-the-badge)
 ![License](https://img.shields.io/badge/license-Source--Available_Dual_v1.0-10B981?style=for-the-badge)
 ![macOS](https://img.shields.io/badge/macOS-14%2B_Apple_Silicon-1E293B?style=for-the-badge&logo=apple)
 ![Android](https://img.shields.io/badge/Android-12%2B_(API_31%E2%80%9335)-0F172A?style=for-the-badge&logo=android)
 ![Security](https://img.shields.io/badge/Security-Mutual--TLS_1.3_%7C_Zero_Cloud-059669?style=for-the-badge)
 
-![DroidLink v2.0.0 Continuity Overview](docs/images/01-hero-banner.png)
+![DroidLink v2.5.0 Continuity Overview](docs/images/01-hero-banner.png)
 
 **DroidLink** is a native **macOS + Android Continuity Ecosystem** engineered for Apple Silicon Macs (macOS 14+) and Android smartphones (Android 12+ / API 31–35). Created by **Vaibhav Tripathi**, DroidLink delivers AirDrop-grade file and folder transfers, Universal Clipboard history, live notification mirroring, inline SMS threads, incoming call control, Keynote/media remote, hardware H.264 Virtual Camera & Mic streaming, Find My Phone, and a browser-based Web Companion — **with zero cloud servers, zero accounts, zero telemetry, and end-to-end Mutual-TLS 1.3 security**.
 
@@ -16,7 +16,7 @@
 
 ## Table of Contents
 
-1. [What's New in v2.0.0](#whats-new-in-v200)
+1. [What's New in v2.5.0](#whats-new-in-v250)
 2. [Zero-Cloud Mutual-TLS 1.3 Architecture](#zero-cloud-mutual-tls-13-architecture)
 3. [Feature-by-Feature Breakdown (Android & macOS)](#feature-by-feature-breakdown-android--macos)
 4. [Installation & Setup Guide](#installation--setup-guide)
@@ -27,9 +27,9 @@
 
 ---
 
-## What's New in v2.0.0
+## What's New in v2.5.0
 
-- **In-App Onboarding & License Credits:** Native **"What's New in DroidLink v2.0.0"** sheet on Android & macOS (`last_seen_version == "2.0.0"`), reopenable anytime from **Settings → What's New**, plus a dedicated **License & Credits** section.
+- **In-App Onboarding & License Credits:** Native **"What's New in DroidLink v2.5.0"** sheet on Android & macOS (`last_seen_version == "2.5.0"`), reopenable anytime from **Settings → What's New**, plus a dedicated **License & Credits** section.
 - **Protocol v2 (`protocol/protocol-spec-v2.json`):** Typed JSON control envelopes (`ProtocolV2.swift` / `ProtocolV2.kt`) across 9 synchronized continuity modules.
 - **Fast CameraX + ML Kit QR Pairing (`dl2://`):** Sub-second center-crop barcode scanning with haptic feedback and atomic SHA-256 certificate pin updates on re-pair.
 - **Dual-Engine Auto-Reconnect:** Seamless USB ADB (`127.0.0.1:47931/47932`) + Wi-Fi 5GHz (`47921/47922`) failover with `2s → 4s → 8s` backoff and instant network/Bonjour triggers.
@@ -70,7 +70,7 @@ Every byte exchanged between Mac and Android stays inside your local Wi-Fi LAN o
 
 ![Android Material 3 Dashboard](docs/images/04-android-dashboard.png)
 
-- **Android (`DashboardScreen.kt`, `Theme.kt`, `WhatsNewSheet.kt`):** Adaptive Material 3 & Pure Obsidian AMOLED UI with live mTLS tunnel telemetry, one-tap **Send Files / Folders**, **Send Clipboard**, **Latest Screenshot**, **Slide & Media Remote**, **Permission Health**, and **What's New in v2.0.0**.
+- **Android (`DashboardScreen.kt`, `Theme.kt`, `WhatsNewSheet.kt`):** Adaptive Material 3 & Pure Obsidian AMOLED UI with live mTLS tunnel telemetry, one-tap **Send Files / Folders**, **Send Clipboard**, **Latest Screenshot**, **Slide & Media Remote**, **Permission Health**, and **What's New in v2.5.0**.
 - **Zero-Open Share Sheet & Quick Tile:** Share directly from Gallery/Files (`InstantShareActivity`) or push selected text (`ClipboardSyncActivity`) and Quick Settings Tile (`MacConnectTileService` / `DroidLinkClipboardTileService`).
 
 ---
@@ -131,11 +131,11 @@ Every byte exchanged between Mac and Android stays inside your local Wi-Fi LAN o
 
 ## Installation & Setup Guide
 
-### Option A: Android Companion APK (`v2.0.0`)
+### Option A: Android Companion APK (`v2.5.0`)
 
-1. Download or copy [`dist/DroidLink-v2.0.0-debug.apk`](dist/DroidLink-v2.0.0-debug.apk) to your Android 12+ phone (or build from source below).
-2. Enable **Install unknown apps** for your file manager and install `DroidLink-v2.0.0-debug.apk`.
-3. Open **DroidLink** → review **What's New in v2.0.0** → open **Settings** to grant:
+1. Download or copy [`dist/DroidLink-v2.5.0-debug.apk`](dist/DroidLink-v2.5.0-debug.apk) to your Android 12+ phone (or build from source below).
+2. Enable **Install unknown apps** for your file manager and install `DroidLink-v2.5.0-debug.apk`.
+3. Open **DroidLink** → review **What's New in v2.5.0** → open **Settings** to grant:
    - **Notification Access** *(for Android 13+ sideloaded apps, tap **App Info → ⋮ → Allow restricted settings** first)*
    - **Camera** *(for fast QR pairing & Virtual Cam)*
    - **Phone / Contacts / SMS / Photos** *(optional, for Call/SMS continuity & Auto Photo Backup)*
@@ -215,7 +215,7 @@ Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. By
 
 ## License, Attribution & Commercial Royalty Terms
 
-**DroidLink v2.0.0** is created and maintained by **Vaibhav Tripathi** and released under the **[DroidLink Source-Available Dual License (v1.0)](LICENSE)**:
+**DroidLink v2.5.0** is created and maintained by **Vaibhav Tripathi** and released under the **[DroidLink Source-Available Dual License (v1.0)](LICENSE)**:
 
 - **Free Personal, Educational & Non-Commercial Use:**
   You may freely view, fork, build, modify, and use DroidLink for personal, educational, academic research, and non-commercial purposes — provided you retain copyright notices and display `"Built with DroidLink by Vaibhav Tripathi"` in source files and UI credits.

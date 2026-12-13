@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 public enum WhatsNewVersionStore {
-    public static let currentVersion = "2.0.0"
+    public static let currentVersion = "2.5.0"
     private static let key = "last_seen_version"
 
     public static func shouldShowOnLaunch(defaults: UserDefaults = .standard) -> Bool {
@@ -22,6 +22,26 @@ private struct WhatsNewFeatureItem: Identifiable {
 }
 
 private let v2Features: [WhatsNewFeatureItem] = [
+    WhatsNewFeatureItem(
+        symbol: "cursorarrow.motionlines",
+        title: "Wireless Trackpad & macOS Keyboard (v2.5.0)",
+        subtitle: "Sub-15ms UDP/WebSocket trackpad with acceleration, smooth scroll, pinch-to-zoom, drag-and-drop, and macOS shortcuts."
+    ),
+    WhatsNewFeatureItem(
+        symbol: "hifispeaker.and.homepodmini.fill",
+        title: "Reverse Audio Streaming: Mac → Phone (v2.5.0)",
+        subtitle: "Native ScreenCaptureKit audio-only capture streamed in low-latency Opus/PCM to Android speaker or Bluetooth headsets."
+    ),
+    WhatsNewFeatureItem(
+        symbol: "mic.badge.plus",
+        title: "Native Virtual Mic HAL Driver — No BlackHole (v2.5.0)",
+        subtitle: "Self-contained DroidLinkAudio.driver CoreAudio plug-in with lock-free shared memory IPC and one-click installer."
+    ),
+    WhatsNewFeatureItem(
+        symbol: "lock.shield.fill",
+        title: "BLE Proximity Auto-Lock & Biometric Auto-Unlock (v2.5.0)",
+        subtitle: "Kalman-filtered RSSI auto-lock with grace timer plus opt-in biometric-gated Keychain unlock."
+    ),
     WhatsNewFeatureItem(
         symbol: "qrcode.viewfinder",
         title: "Mutual-TLS 1.3 & Fast CameraX QR Pairing",
@@ -87,7 +107,7 @@ public struct WhatsNewModalView: View {
                     .background(cobalt.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("What's New in DroidLink v2.0.0")
+                    Text("What's New in DroidLink v2.5.0")
                         .font(.title2.bold())
                     Text("Zero-Cloud Continuity Ecosystem • Mutual-TLS 1.3")
                         .font(.subheadline)
@@ -137,7 +157,7 @@ public struct WhatsNewModalView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("Continue to DroidLink v2.0.0") {
+                Button("Continue to DroidLink v2.5.0") {
                     onDismiss()
                 }
                 .buttonStyle(.borderedProminent)
@@ -163,7 +183,7 @@ public struct LicenseAndCreditsView: View {
                 Text("License & Credits")
                     .font(.headline)
             }
-            Text("DroidLink v2.0.0 — Created by Vaibhav Tripathi. Source-Available Dual License: Free for personal & non-commercial use with attribution; commercial use requires a royalty license.")
+            Text("DroidLink v2.5.0 — Created by Vaibhav Tripathi. Source-Available Dual License: Free for personal & non-commercial use with attribution; commercial use requires a royalty license.")
                 .font(.subheadline)
                 .foregroundStyle(.primary)
             Text("Attribution: \"Built with DroidLink by Vaibhav Tripathi\" (Personal/Non-Commercial) • \"Powered by DroidLink — Created by Vaibhav Tripathi\" (Commercial).")

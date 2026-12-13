@@ -34,7 +34,7 @@ By submitting a pull request, patch, issue snippet, or documentation update to t
 ## 3. Bug Reports & Feature Requests
 
 When filing an issue, please include:
-- **App Version:** (e.g., `DroidLink v2.0.0`)
+- **App Version:** (e.g., `DroidLink v2.5.0`)
 - **Devices & OS Versions:** (e.g., MacBook Pro M3 macOS 15.2 + Pixel 8 Android 15)
 - **Transport Mode:** Wi-Fi LAN (`47921`/`47922`), USB ADB (`47931`/`47932`), or Web Companion (`47980`)
 - **Steps to Reproduce** and relevant logs (`adb logcat` or macOS Console).

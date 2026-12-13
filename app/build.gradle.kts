@@ -22,8 +22,8 @@ android {
         applicationId = "com.droidlink.app"
         minSdk = 31
         targetSdk = 35
-        versionCode = 200
-        versionName = "2.0.0"
+        versionCode = 250
+        versionName = "2.5.0"
 
         vectorDrawables {
             useSupportLibrary = true

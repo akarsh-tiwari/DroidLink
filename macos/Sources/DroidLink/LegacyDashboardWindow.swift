@@ -634,17 +634,27 @@ struct DashboardView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("Android Virtual Webcam & Proximity")
+                    Text("Webcam, Audio, Trackpad & Proximity")
                         .font(.system(size: 22, weight: .semibold))
-                    Text("CoreMediaIO System Extension for Zoom, Google Meet, Teams, and Photo Booth · BLE Chipkao-Transfer.")
+                    Text("Native CoreMediaIO Webcam · CoreAudio Virtual Mic (no BlackHole) · ScreenCaptureKit Reverse Audio · Wireless Trackpad · BLE Auto-Lock.")
                         .font(.system(size: 13))
                         .foregroundStyle(.secondary)
                 }
+
+                WirelessTrackpadStatusView(receiver: state.trackpadReceiver)
+
+                ReverseAudioControlView(
+                    streamer: state.reverseAudioStreamer,
+                    targetPhoneIp: state.continuityPeerHost.isEmpty ? nil : state.continuityPeerHost,
+                    peerDeviceId: state.activeContinuityDevice?.deviceId
+                )
 
                 VirtualAvBridgeView(
                     bridge: state.virtualAvBridge,
                     deviceId: state.activeContinuityDevice?.deviceId ?? ""
                 )
+
+                ProximityAutoLockSettingsView(manager: state.proximityAutoLockManager)
 
                 HStack(spacing: 12) {
                     Image(systemName: "wave.3.right.circle.fill")
@@ -1203,6 +1213,17 @@ struct DashboardView: View {
                 Toggle("Show live FPS counter in menu bar", isOn: $state.showFPS)
             }
 
+            Section("Native Virtual Microphone Driver (No BlackHole)") {
+                VirtualMicDriverCardView(
+                    manager: state.virtualMicDriverManager,
+                    isStreamingAudio: state.virtualAvBridge.isAudioStreaming
+                )
+            }
+
+            Section("BLE Proximity Auto-Lock & Auto-Unlock") {
+                ProximityAutoLockSettingsView(manager: state.proximityAutoLockManager)
+            }
+
             Section("Pairing & Trust Reset") {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -1225,7 +1246,7 @@ struct DashboardView: View {
                     set: { state.setLaunchAtLogin($0) }
                 ))
                 Toggle("Switch off Wireless ADB when quitting DroidLink", isOn: $state.autoDisableWirelessOnQuit)
-                Button("What's New in v2.0.0") {
+                Button("What's New in v2.5.0") {
                     controller.showWhatsNewSheet = true
                 }
             }

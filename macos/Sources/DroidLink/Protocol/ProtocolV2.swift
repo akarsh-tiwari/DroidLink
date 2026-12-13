@@ -7,6 +7,8 @@ public enum DroidLinkPorts {
     public static let discoveryUdpPort: UInt16 = 47923
     public static let usbWsPort: UInt16 = 47931
     public static let usbFilePort: UInt16 = 47932
+    public static let trackpadUdpPort: UInt16 = 47928
+    public static let reverseAudioPort: UInt16 = 47929
     public static let mdnsServiceType: String = "_droidlink._tcp"
 }
 
@@ -113,6 +115,27 @@ public enum MessageType: String, Codable, CaseIterable, Sendable {
 
     // Multi-Host Pairing
     case hostProfileSync = "host_profile_sync"
+
+    // Phase 2 (#6): Wireless Trackpad & Keyboard
+    case trackpadStart = "trackpad_start"
+    case trackpadStop = "trackpad_stop"
+    case trackpadStatus = "trackpad_status"
+    case trackpadPacket = "trackpad_packet"
+
+    // Phase 2 (#9): Reverse Audio Streaming (Mac -> Phone)
+    case reverseAudioStart = "reverse_audio_start"
+    case reverseAudioStop = "reverse_audio_stop"
+    case reverseAudioConfig = "reverse_audio_config"
+    case reverseAudioTelemetry = "reverse_audio_telemetry"
+
+    // Phase 2 (#10): Native Virtual Mic Status
+    case virtualMicStatus = "virtual_mic_status"
+
+    // Phase 2 (#15): BLE Proximity Auto-Lock & Biometric-Gated Auto-Unlock
+    case proximityLockConfig = "proximity_lock_config"
+    case proximityLockStatus = "proximity_lock_status"
+    case proximityUnlockChallenge = "proximity_unlock_challenge"
+    case proximityUnlockResponse = "proximity_unlock_response"
 
     // Error
     case error = "error"
@@ -1234,6 +1257,266 @@ public struct HostProfileSyncPayload: Codable, Sendable {
         self.friendlyLabel = friendlyLabel
         self.mdnsHostname = mdnsHostname
         self.priority = priority
+    }
+}
+
+// MARK: - Phase 2 Payloads (Trackpad, Reverse Audio, Virtual Mic, Proximity Lock/Unlock)
+
+public struct TrackpadStartPayload: Codable, Sendable {
+    public let udpPort: Int
+    public let sensitivity: Double
+    public let naturalScroll: Bool
+
+    public init(udpPort: Int = Int(DroidLinkPorts.trackpadUdpPort), sensitivity: Double = 1.35, naturalScroll: Bool = true) {
+        self.udpPort = udpPort
+        self.sensitivity = sensitivity
+        self.naturalScroll = naturalScroll
+    }
+}
+
+public struct TrackpadStopPayload: Codable, Sendable {
+    public let reason: String?
+    public init(reason: String? = nil) { self.reason = reason }
+}
+
+public struct TrackpadStatusPayload: Codable, Sendable {
+    public let active: Bool
+    public let accessibilityGranted: Bool
+    public let udpPort: Int
+    public let lastRttMs: Int?
+    public let guidanceMessage: String?
+
+    public init(
+        active: Bool,
+        accessibilityGranted: Bool,
+        udpPort: Int = Int(DroidLinkPorts.trackpadUdpPort),
+        lastRttMs: Int? = nil,
+        guidanceMessage: String? = nil
+    ) {
+        self.active = active
+        self.accessibilityGranted = accessibilityGranted
+        self.udpPort = udpPort
+        self.lastRttMs = lastRttMs
+        self.guidanceMessage = guidanceMessage
+    }
+}
+
+public struct TrackpadPacketFallbackPayload: Codable, Sendable {
+    public let binaryBase64: String
+    public let seq: Int
+    public init(binaryBase64: String, seq: Int = 0) {
+        self.binaryBase64 = binaryBase64
+        self.seq = seq
+    }
+}
+
+public struct ReverseAudioStartPayload: Codable, Sendable {
+    public let sessionId: String
+    public let targetHost: String
+    public let targetUdpPort: Int
+    public let preferredCodec: String
+    public let sampleRateHz: Int
+    public let channels: Int
+    public let frameDurationMs: Int
+    public let jitterTargetMs: Int
+
+    public init(
+        sessionId: String,
+        targetHost: String,
+        targetUdpPort: Int = Int(DroidLinkPorts.reverseAudioPort),
+        preferredCodec: String = "opus",
+        sampleRateHz: Int = 48_000,
+        channels: Int = 2,
+        frameDurationMs: Int = 10,
+        jitterTargetMs: Int = 30
+    ) {
+        self.sessionId = sessionId
+        self.targetHost = targetHost
+        self.targetUdpPort = targetUdpPort
+        self.preferredCodec = preferredCodec
+        self.sampleRateHz = sampleRateHz
+        self.channels = channels
+        self.frameDurationMs = frameDurationMs
+        self.jitterTargetMs = jitterTargetMs
+    }
+}
+
+public struct ReverseAudioStopPayload: Codable, Sendable {
+    public let sessionId: String
+    public let reason: String?
+    public init(sessionId: String, reason: String? = nil) {
+        self.sessionId = sessionId
+        self.reason = reason
+    }
+}
+
+public struct ReverseAudioConfigPayload: Codable, Sendable {
+    public let sessionId: String
+    public let volume: Double?
+    public let muted: Bool?
+    public let jitterTargetMs: Int?
+
+    public init(sessionId: String, volume: Double? = nil, muted: Bool? = nil, jitterTargetMs: Int? = nil) {
+        self.sessionId = sessionId
+        self.volume = volume
+        self.muted = muted
+        self.jitterTargetMs = jitterTargetMs
+    }
+}
+
+public struct ReverseAudioTelemetryPayload: Codable, Sendable {
+    public let sessionId: String
+    public let codec: String
+    public let sampleRateHz: Int
+    public let channels: Int
+    public let bitrateKbps: Int
+    public let jitterMs: Double
+    public let droppedPackets: Int
+    public let screenCaptureGranted: Bool
+
+    public init(
+        sessionId: String,
+        codec: String,
+        sampleRateHz: Int = 48_000,
+        channels: Int = 2,
+        bitrateKbps: Int = 0,
+        jitterMs: Double = 0,
+        droppedPackets: Int = 0,
+        screenCaptureGranted: Bool = true
+    ) {
+        self.sessionId = sessionId
+        self.codec = codec
+        self.sampleRateHz = sampleRateHz
+        self.channels = channels
+        self.bitrateKbps = bitrateKbps
+        self.jitterMs = jitterMs
+        self.droppedPackets = droppedPackets
+        self.screenCaptureGranted = screenCaptureGranted
+    }
+}
+
+public struct VirtualMicStatusPayload: Codable, Sendable {
+    public let driverInstalled: Bool
+    public let coreAudioRegistered: Bool
+    public let deviceName: String
+    public let isStreamingAudio: Bool
+    public let sampleRateHz: Int
+
+    public init(
+        driverInstalled: Bool,
+        coreAudioRegistered: Bool,
+        deviceName: String = "DroidLink Virtual Mic",
+        isStreamingAudio: Bool = false,
+        sampleRateHz: Int = 48_000
+    ) {
+        self.driverInstalled = driverInstalled
+        self.coreAudioRegistered = coreAudioRegistered
+        self.deviceName = deviceName
+        self.isStreamingAudio = isStreamingAudio
+        self.sampleRateHz = sampleRateHz
+    }
+}
+
+public struct ProximityLockConfigPayload: Codable, Sendable {
+    public let autoLockEnabled: Bool
+    public let autoUnlockEnabled: Bool
+    public let nearThresholdDbm: Double
+    public let farThresholdDbm: Double
+    public let awayGraceSeconds: Int
+    public let requireBiometricForUnlock: Bool
+
+    public init(
+        autoLockEnabled: Bool = false,
+        autoUnlockEnabled: Bool = false,
+        nearThresholdDbm: Double = -58.0,
+        farThresholdDbm: Double = -76.0,
+        awayGraceSeconds: Int = 10,
+        requireBiometricForUnlock: Bool = true
+    ) {
+        self.autoLockEnabled = autoLockEnabled
+        self.autoUnlockEnabled = autoUnlockEnabled
+        self.nearThresholdDbm = nearThresholdDbm
+        self.farThresholdDbm = farThresholdDbm
+        self.awayGraceSeconds = awayGraceSeconds
+        self.requireBiometricForUnlock = requireBiometricForUnlock
+    }
+}
+
+public struct ProximityLockStatusPayload: Codable, Sendable {
+    public let state: String
+    public let rawRssiDbm: Int?
+    public let filteredRssiDbm: Double?
+    public let awayCountdownSeconds: Int
+    public let macScreenLocked: Bool
+    public let keychainUnlockConfigured: Bool
+
+    public init(
+        state: String,
+        rawRssiDbm: Int? = nil,
+        filteredRssiDbm: Double? = nil,
+        awayCountdownSeconds: Int = 0,
+        macScreenLocked: Bool = false,
+        keychainUnlockConfigured: Bool = false
+    ) {
+        self.state = state
+        self.rawRssiDbm = rawRssiDbm
+        self.filteredRssiDbm = filteredRssiDbm
+        self.awayCountdownSeconds = awayCountdownSeconds
+        self.macScreenLocked = macScreenLocked
+        self.keychainUnlockConfigured = keychainUnlockConfigured
+    }
+}
+
+public struct ProximityUnlockChallengePayload: Codable, Sendable {
+    public let challengeId: String
+    public let nonceHex: String
+    public let macDeviceId: String
+    public let macName: String
+    public let issuedAtMs: Int64
+    public let expiresAtMs: Int64
+    public let requireBiometric: Bool
+
+    public init(
+        challengeId: String,
+        nonceHex: String,
+        macDeviceId: String,
+        macName: String,
+        issuedAtMs: Int64,
+        expiresAtMs: Int64,
+        requireBiometric: Bool = true
+    ) {
+        self.challengeId = challengeId
+        self.nonceHex = nonceHex
+        self.macDeviceId = macDeviceId
+        self.macName = macName
+        self.issuedAtMs = issuedAtMs
+        self.expiresAtMs = expiresAtMs
+        self.requireBiometric = requireBiometric
+    }
+}
+
+public struct ProximityUnlockResponsePayload: Codable, Sendable {
+    public let challengeId: String
+    public let approved: Bool
+    public let biometricVerified: Bool
+    public let hmacSignatureHex: String
+    public let respondedAtMs: Int64
+    public let reason: String?
+
+    public init(
+        challengeId: String,
+        approved: Bool,
+        biometricVerified: Bool,
+        hmacSignatureHex: String = "",
+        respondedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        reason: String? = nil
+    ) {
+        self.challengeId = challengeId
+        self.approved = approved
+        self.biometricVerified = biometricVerified
+        self.hmacSignatureHex = hmacSignatureHex
+        self.respondedAtMs = respondedAtMs
+        self.reason = reason
     }
 }
 

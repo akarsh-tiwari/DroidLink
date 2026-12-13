@@ -13,6 +13,8 @@ extension AppState {
         sessionManager.startServer()
         discovery.start()
         clipboardManager.startMonitoring()
+        virtualMicDriverManager.attach(router: v2TransportRouter)
+        trackpadReceiver.start()
         if bleProximityEnabled {
             bleProximityEngine.start()
         }
@@ -20,6 +22,15 @@ extension AppState {
         bleProximityEngine.onConfirmWifiHandoff = { [weak self] _, _ in
             Task { @MainActor in
                 self?.executeChipkaoWifiHandoff()
+            }
+        }
+        bleProximityEngine.onVerifiedPeerRssi = { [weak self] peerDeviceId, rssiDbm, nowMs in
+            Task { @MainActor in
+                self?.proximityAutoLockManager.ingestVerifiedPeerRssi(
+                    peerDeviceId: peerDeviceId,
+                    rssiDbm: rssiDbm,
+                    nowMs: nowMs
+                )
             }
         }
 
@@ -177,6 +188,7 @@ extension AppState {
                 s.negotiatedProtocolVersion = 1
                 s.negotiatedCapabilities = []
                 s.parallelChunkedTransfer.onNetworkDropped()
+                s.reverseAudioStreamer.stopStreaming(notifyPeer: false)
                 s.discovery.broadcastPresenceNow()
                 s.updateShareExtensionSnapshot()
             }
@@ -324,6 +336,15 @@ extension AppState {
                 }
                 if s.parallelChunkedTransfer.handledTypes.contains(envelope.type) {
                     await s.parallelChunkedTransfer.handle(envelope: envelope)
+                }
+                if s.trackpadReceiver.handledTypes.contains(envelope.type) {
+                    await s.trackpadReceiver.handle(envelope: envelope)
+                }
+                if s.reverseAudioStreamer.handledTypes.contains(envelope.type) {
+                    await s.reverseAudioStreamer.handle(envelope: envelope)
+                }
+                if s.proximityAutoLockManager.handledTypes.contains(envelope.type) {
+                    await s.proximityAutoLockManager.handle(envelope: envelope)
                 }
             }
         }
@@ -823,9 +844,9 @@ final class SessionV2TransportRouter: DroidLinkTransportRouter, @unchecked Senda
         toDeviceId targetDeviceId: String?
     ) async throws {
         guard let sessionManager else { return }
-        let data = try ProtocolCodec.encodeEnvelope(
+        let data = try ProtocolCodec.encode(
             type: type,
-            senderDeviceId: localDeviceId,
+            deviceId: localDeviceId,
             targetDeviceId: targetDeviceId,
             payload: payload
         )

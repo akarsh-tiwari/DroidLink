@@ -21,21 +21,23 @@ EXECUTABLE="DroidLink"
 EXT_NAME="DroidLinkShareExtension"
 CAM_EXT_NAME="DroidLinkCameraExtension"
 CAM_EXT_BUNDLE_ID="com.droidlink.macos.camera-extension"
+AUDIO_DRIVER_NAME="DroidLinkAudio"
 BUILD_DIR="build"
 APP="$BUILD_DIR/$APP_NAME.app"
 APPEX="$APP/Contents/PlugIns/$EXT_NAME.appex"
 SYSX="$APP/Contents/Library/SystemExtensions/$CAM_EXT_BUNDLE_ID.systemextension"
+AUDIO_DRV="$APP/Contents/Library/Audio/$AUDIO_DRIVER_NAME.driver"
 ENGINE="${ENGINE:-bundled}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 INSTALL="${INSTALL:-1}"
 
-echo "==> 1/6 Compiling DroidLink host application (swift build -c release)…"
+echo "==> 1/6 Compiling DroidLink v2.5.0 host application (swift build -c release)…"
 swift build -c release
 BIN_PATH="$(swift build -c release --show-bin-path)/$EXECUTABLE"
 
-echo "==> 2/6 Assembling $APP_NAME.app bundle, Share Extension ($EXT_NAME.appex) & Camera System Extension…"
+echo "==> 2/6 Assembling $APP_NAME.app bundle, Share Extension, Camera System Extension & Virtual Mic HAL Driver…"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APPEX/Contents/MacOS" "$SYSX/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APPEX/Contents/MacOS" "$SYSX/Contents/MacOS" "$AUDIO_DRV/Contents/MacOS"
 cp "$BIN_PATH" "$APP/Contents/MacOS/$EXECUTABLE"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/"
@@ -66,6 +68,17 @@ swiftc -O \
     Sources/DroidLinkCameraExtension/main.swift \
     -o "$SYSX/Contents/MacOS/$CAM_EXT_NAME"
 cp Resources/DroidLinkCameraExtension-Info.plist "$SYSX/Contents/Info.plist"
+
+echo "    Compiling CoreAudio HAL Virtual Microphone Driver ($AUDIO_DRIVER_NAME.driver)…"
+clang -O2 -std=c11 -bundle \
+    -isysroot "$SDK_PATH" \
+    -arch "$ARCH" \
+    -mmacosx-version-min=13.0 \
+    -framework CoreAudio \
+    -framework CoreFoundation \
+    Sources/DroidLinkAudioDriver/DroidLinkAudioDriver.c \
+    -o "$AUDIO_DRV/Contents/MacOS/$AUDIO_DRIVER_NAME"
+cp Sources/DroidLinkAudioDriver/Info.plist "$AUDIO_DRV/Contents/Info.plist"
 
 if [ "$ENGINE" = "bundled" ]; then
     echo "==> 3/6 Fetching & SHA-256 verifying scrcpy + adb engine…"
@@ -109,6 +122,7 @@ fi
 
 codesign --force --sign "$SIGN_IDENTITY" --options runtime $TIMESTAMP "$APPEX"
 codesign --force --sign "$SIGN_IDENTITY" --options runtime $TIMESTAMP $CAM_ENT_FLAGS "$SYSX"
+codesign --force --sign "$SIGN_IDENTITY" --options runtime $TIMESTAMP "$AUDIO_DRV"
 if [ "$ENGINE" = "bundled" ]; then
     codesign --force --sign "$SIGN_IDENTITY" --options runtime $TIMESTAMP "$APP/Contents/Helpers/scrcpy"
     codesign --verify --strict "$APP/Contents/Helpers/adb"

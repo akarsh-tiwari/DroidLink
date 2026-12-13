@@ -36,8 +36,12 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
     @Published public var resolutionPreset: WebcamResolutionPreset = .hd720p
     @Published public var torchEnabled: Bool = false
     @Published public var micMuted: Bool = false
+    @Published public var monitorMicLocally: Bool = false
+    @Published public private(set) var isAudioStreaming: Bool = false
 
     public let cameraExtensionManager: CameraExtensionManager
+    public let virtualMicDriverManager: VirtualMicDriverManager
+    public let sharedMicRing: SharedMicRingBuffer
 
     public let handledTypes: Set<MessageType> = [
         .avStreamStart,
@@ -64,13 +68,18 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
     private var frameCounter = 0
     private var lastFpsTick = Date()
     private nonisolated(unsafe) var latestOrientationDeg: Int = 0
+    private nonisolated(unsafe) var monitorLocallyFlag: Bool = false
 
     public init(
         router: DroidLinkTransportRouter? = nil,
-        cameraExtensionManager: CameraExtensionManager = CameraExtensionManager()
+        cameraExtensionManager: CameraExtensionManager = CameraExtensionManager(),
+        virtualMicDriverManager: VirtualMicDriverManager = VirtualMicDriverManager(),
+        sharedMicRing: SharedMicRingBuffer = SharedMicRingBuffer()
     ) {
         self.router = router
         self.cameraExtensionManager = cameraExtensionManager
+        self.virtualMicDriverManager = virtualMicDriverManager
+        self.sharedMicRing = sharedMicRing
         decoder.onPixelBuffer = { [weak self] pixelBuffer, ptsUs in
             guard let self else { return }
             let cmTime = CMTime(value: ptsUs, timescale: 1_000_000)
@@ -86,6 +95,11 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
 
     public func attach(router: DroidLinkTransportRouter) {
         self.router = router
+        self.virtualMicDriverManager.attach(router: router)
+    }
+
+    public func startVirtualMicOnly(deviceId: String) {
+        startStream(deviceId: deviceId, video: false, audio: true)
     }
 
     public func startStream(
@@ -104,7 +118,14 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
 
         startMediaListener()
         if audio {
-            audioRouter.start()
+            sharedMicRing.openOrCreate()
+            sharedMicRing.setStreaming(true)
+            isAudioStreaming = true
+            monitorLocallyFlag = monitorMicLocally
+            if monitorMicLocally {
+                audioRouter.start()
+            }
+            virtualMicDriverManager.broadcastStatus(isStreamingAudio: true, toDeviceId: deviceId)
         }
 
         let localIp = QRPairingController.discoverLocalIPv4Addresses().first ?? "127.0.0.1"
@@ -144,11 +165,14 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
         activeMediaConnection = nil
         mediaListener?.cancel()
         mediaListener = nil
+        sharedMicRing.setStreaming(false)
+        isAudioStreaming = false
         audioRouter.stop()
         decoder.reset()
         cameraExtensionManager.markStreamStopped()
         previewImage = nil
         receivedFps = 0
+        virtualMicDriverManager.broadcastStatus(isStreamingAudio: false, toDeviceId: deviceId)
 
         if let sid {
             Task {
@@ -183,7 +207,7 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
     public func handle(envelope: RawWireEnvelope) async {
         switch envelope.type {
         case .avStreamStart:
-            if let cfg = try? ProtocolCodec.decodePayload(envelope, as: AvStreamStartPayload.self) {
+            if let cfg = try? envelope.decodePayload(AvStreamStartPayload.self) {
                 activeSessionId = cfg.sessionId
                 cameraFacing = cfg.cameraFacing
                 resolutionPreset = (cfg.width >= 1920 || cfg.height >= 1080) ? .fhd1080p : .hd720p
@@ -191,10 +215,17 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
                 latestOrientationDeg = cfg.orientationDegrees
                 isStreaming = true
                 startMediaListener()
-                if cfg.audio { audioRouter.start() }
+                if cfg.audio {
+                    sharedMicRing.openOrCreate()
+                    sharedMicRing.setStreaming(true)
+                    isAudioStreaming = true
+                    monitorLocallyFlag = monitorMicLocally
+                    if monitorMicLocally { audioRouter.start() }
+                    virtualMicDriverManager.broadcastStatus(isStreamingAudio: true, toDeviceId: envelope.deviceId)
+                }
             }
         case .avStreamConfig:
-            if let cfg = try? ProtocolCodec.decodePayload(envelope, as: AvStreamConfigPayload.self) {
+            if let cfg = try? envelope.decodePayload(AvStreamConfigPayload.self) {
                 if let deg = cfg.orientationDegrees {
                     orientationDegrees = deg
                     latestOrientationDeg = deg
@@ -205,7 +236,7 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
                 }
             }
         case .avStreamTelemetry:
-            if let tel = try? ProtocolCodec.decodePayload(envelope, as: AvStreamTelemetryPayload.self) {
+            if let tel = try? envelope.decodePayload(AvStreamTelemetryPayload.self) {
                 orientationDegrees = tel.orientationDegrees
                 latestOrientationDeg = tel.orientationDegrees
             }
@@ -305,7 +336,11 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
             if kind == 1 {
                 self.decoder.decodeAnnexBFrame(payload, ptsUs: ptsUs)
             } else if kind == 2 {
-                self.audioRouter.enqueuePcm16(payload)
+                // Feed directly into native CoreAudio HAL DroidLink Virtual Mic shared ring buffer (zero BlackHole)
+                self.sharedMicRing.writePcm16(payload, inputChannels: 1)
+                if self.monitorLocallyFlag {
+                    self.audioRouter.enqueuePcm16(payload)
+                }
             } else if kind == 3 {
                 // Raw NV12 frame fallback
                 if let bgra = self.convertNv12ToBgraPixelBuffer(payload) {
@@ -728,16 +763,31 @@ public struct VirtualAvBridgeView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(.red)
                 } else {
+                    Button("Mic Only") {
+                        bridge.startVirtualMicOnly(deviceId: deviceId)
+                    }
+                    .buttonStyle(.bordered)
+
                     Button("Start Webcam + Mic") {
                         bridge.startStream(deviceId: deviceId)
                     }
                     .buttonStyle(.borderedProminent)
                 }
             }
+
+            Divider()
+
+            VirtualMicDriverCardView(
+                manager: bridge.virtualMicDriverManager,
+                isStreamingAudio: bridge.isAudioStreaming
+            )
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 14).fill(Color(nsColor: .controlBackgroundColor)))
-        .onAppear { extManager.refreshInstalledState() }
+        .onAppear {
+            extManager.refreshInstalledState()
+            bridge.virtualMicDriverManager.refreshStatus()
+        }
     }
 
     private var statusColor: Color {

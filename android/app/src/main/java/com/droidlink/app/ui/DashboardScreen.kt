@@ -102,7 +102,7 @@ fun DashboardScreen(
     var autoBackupEnabled by remember { mutableStateOf(fileSyncModule.autoPhotoBackupEnabled) }
     val whatsNewPrefs = remember(context) { context.getSharedPreferences("macconnect_prefs", Context.MODE_PRIVATE) }
     var showWhatsNew by remember {
-        mutableStateOf(whatsNewPrefs.getString("last_seen_version", null) != "2.0.0")
+        mutableStateOf(whatsNewPrefs.getString("last_seen_version", null) != "2.5.0")
     }
 
     val multiFilePicker = rememberLauncherForActivityResult(
@@ -313,7 +313,7 @@ fun DashboardScreen(
 
         if (showWhatsNew) {
             WhatsNewSheet(onDismiss = {
-                whatsNewPrefs.edit().putString("last_seen_version", "2.0.0").apply()
+                whatsNewPrefs.edit().putString("last_seen_version", "2.5.0").apply()
                 showWhatsNew = false
             })
         }
@@ -617,9 +617,9 @@ private fun PermissionManagerTab(onOpenWhatsNew: () -> Unit = {}) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("What's New in v2.0.0", style = MaterialTheme.typography.titleMedium)
+                        Text("What's New in v2.5.0", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Explore v2.0.0 upgrades: mTLS 1.3 QR, Dual-Engine Reconnect, Virtual A/V Bridge, Web Companion.",
+                            "Explore v2.5.0 upgrades: Wireless Trackpad, Reverse Mac Audio, Native Virtual Mic, BLE Proximity Auto-Lock.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

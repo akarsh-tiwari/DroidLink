@@ -1,0 +1,276 @@
+package com.droidlink.app.input
+
+import android.util.Base64
+import com.droidlink.app.protocol.DroidLinkFeatureModule
+import com.droidlink.app.protocol.DroidLinkPorts
+import com.droidlink.app.protocol.DroidLinkTransportRouter
+import com.droidlink.app.protocol.MessageTypes
+import com.droidlink.app.protocol.ProtocolCodec
+import com.droidlink.app.protocol.RawWireEnvelope
+import com.droidlink.app.protocol.TrackpadPacketFallbackPayload
+import com.droidlink.app.protocol.TrackpadStartPayload
+import com.droidlink.app.protocol.TrackpadStatusPayload
+import com.droidlink.app.protocol.TrackpadStopPayload
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.util.concurrent.atomic.AtomicInteger
+
+data class TrackpadUiState(
+    val isActive: Boolean = false,
+    val isDragLocked: Boolean = false,
+    val accessibilityGranted: Boolean = true,
+    val accessibilityGuidance: String? = null,
+    val sensitivity: Float = 1.35f,
+    val naturalScroll: Boolean = true,
+    val transportMode: String = "UDP",
+    val rttMs: Int? = null,
+    val packetsSent: Long = 0L
+)
+
+/**
+ * Low-latency Wireless Trackpad & Keyboard sender over UDP (port 47928) with automatic
+ * WebSocket binary-envelope fallback when UDP is blocked by a captive network.
+ */
+class WirelessTrackpadClient(
+    private val router: DroidLinkTransportRouter,
+    private val macHostProvider: () -> String?
+) : DroidLinkFeatureModule {
+
+    override val handledTypes: Set<String> = setOf(
+        MessageTypes.TRACKPAD_STATUS
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val seqCounter = AtomicInteger(0)
+
+    val accelerationCurve = PointerAccelerationCurve()
+    val gestureInterpreter = TrackpadGestureInterpreter(curve = accelerationCurve)
+
+    private val _uiState = MutableStateFlow(TrackpadUiState())
+    val uiState: StateFlow<TrackpadUiState> = _uiState.asStateFlow()
+
+    @Volatile private var udpSocket: DatagramSocket? = null
+    @Volatile private var targetAddress: InetAddress? = null
+    @Volatile private var targetPort: Int = DroidLinkPorts.TRACKPAD_UDP_PORT
+    @Volatile private var useWebsocketFallback: Boolean = false
+
+    private var heartbeatJob: Job? = null
+    private var receiveJob: Job? = null
+
+    fun startSession() {
+        val host = macHostProvider()?.trim()
+        if (host.isNullOrEmpty()) return
+        val st = _uiState.value
+
+        scope.launch {
+            runCatching {
+                targetAddress = InetAddress.getByName(host)
+                val sock = DatagramSocket().apply {
+                    soTimeout = 1_500
+                    trafficClass = 0x10 // IPTOS_LOWDELAY
+                }
+                udpSocket?.close()
+                udpSocket = sock
+                useWebsocketFallback = false
+            }.onFailure {
+                useWebsocketFallback = true
+            }
+
+            _uiState.update {
+                it.copy(
+                    isActive = true,
+                    transportMode = if (useWebsocketFallback) "WebSocket" else "UDP"
+                )
+            }
+
+            runCatching {
+                router.send(
+                    type = MessageTypes.TRACKPAD_START,
+                    payload = TrackpadStartPayload(
+                        udpPort = targetPort,
+                        sensitivity = st.sensitivity.toDouble(),
+                        naturalScroll = st.naturalScroll
+                    ),
+                    serializer = TrackpadStartPayload.serializer()
+                )
+            }
+
+            startHeartbeatAndPongListener()
+        }
+    }
+
+    fun stopSession(notifyMac: Boolean = true) {
+        heartbeatJob?.cancel()
+        heartbeatJob = null
+        receiveJob?.cancel()
+        receiveJob = null
+        runCatching { udpSocket?.close() }
+        udpSocket = null
+        gestureInterpreter.reset()
+        _uiState.update { it.copy(isActive = false, isDragLocked = false, rttMs = null) }
+
+        if (notifyMac) {
+            scope.launch {
+                runCatching {
+                    router.send(
+                        type = MessageTypes.TRACKPAD_STOP,
+                        payload = TrackpadStopPayload(reason = "Closed trackpad"),
+                        serializer = TrackpadStopPayload.serializer()
+                    )
+                }
+            }
+        }
+    }
+
+    fun setSensitivity(value: Float) {
+        val clamped = value.coerceIn(0.5f, 2.8f)
+        accelerationCurve.sensitivity = clamped
+        _uiState.update { it.copy(sensitivity = clamped) }
+    }
+
+    fun setNaturalScroll(enabled: Boolean) {
+        gestureInterpreter.naturalScroll = enabled
+        _uiState.update { it.copy(naturalScroll = enabled) }
+    }
+
+    fun toggleDragLock() {
+        val next = !_uiState.value.isDragLocked
+        _uiState.update { it.copy(isDragLocked = next) }
+        if (next) {
+            sendPacket(TrackpadPacket.LeftDown(nextSeq()))
+        } else {
+            sendPacket(TrackpadPacket.LeftUp(nextSeq()))
+        }
+    }
+
+    fun dispatchGestureActions(actions: List<TrackpadGestureInterpreter.GestureAction>) {
+        for (action in actions) {
+            when (action) {
+                is TrackpadGestureInterpreter.GestureAction.Move ->
+                    sendPacket(TrackpadPacket.Move(nextSeq(), action.dx, action.dy))
+                is TrackpadGestureInterpreter.GestureAction.LeftClick ->
+                    sendPacket(TrackpadPacket.LeftClick(nextSeq(), action.count))
+                TrackpadGestureInterpreter.GestureAction.RightClick ->
+                    sendPacket(TrackpadPacket.RightClick(nextSeq(), 1))
+                TrackpadGestureInterpreter.GestureAction.DragStart -> {
+                    _uiState.update { it.copy(isDragLocked = true) }
+                    sendPacket(TrackpadPacket.LeftDown(nextSeq()))
+                }
+                TrackpadGestureInterpreter.GestureAction.DragEnd -> {
+                    _uiState.update { it.copy(isDragLocked = false) }
+                    sendPacket(TrackpadPacket.LeftUp(nextSeq()))
+                }
+                is TrackpadGestureInterpreter.GestureAction.Scroll ->
+                    sendPacket(TrackpadPacket.Scroll(nextSeq(), action.dx, action.dy))
+                is TrackpadGestureInterpreter.GestureAction.Pinch ->
+                    sendPacket(TrackpadPacket.PinchZoom(nextSeq(), action.scaleDelta))
+            }
+        }
+    }
+
+    fun sendLeftClick(count: Int = 1) {
+        sendPacket(TrackpadPacket.LeftClick(nextSeq(), count))
+    }
+
+    fun sendRightClick() {
+        sendPacket(TrackpadPacket.RightClick(nextSeq(), 1))
+    }
+
+    fun sendKeyCombo(macKeyCode: Int, modifiersMask: Int = MacKeyModifiers.NONE) {
+        sendPacket(TrackpadPacket.KeyEvent(nextSeq(), macKeyCode, modifiersMask, isDown = true))
+        sendPacket(TrackpadPacket.KeyEvent(nextSeq(), macKeyCode, modifiersMask, isDown = false))
+    }
+
+    fun sendUnicodeText(text: String) {
+        if (text.isEmpty()) return
+        sendPacket(TrackpadPacket.UnicodeText(nextSeq(), text))
+    }
+
+    fun sendMediaKey(nxKeyType: Int) {
+        sendPacket(TrackpadPacket.MediaKey(nextSeq(), nxKeyType))
+    }
+
+    fun sendPacket(packet: TrackpadPacket) {
+        val raw = TrackpadBinaryCodec.encode(packet)
+        _uiState.update { it.copy(packetsSent = it.packetsSent + 1) }
+
+        scope.launch {
+            val sock = udpSocket
+            val addr = targetAddress
+            if (!useWebsocketFallback && sock != null && !sock.isClosed && addr != null) {
+                val udpOk = runCatching {
+                    sock.send(DatagramPacket(raw, raw.size, addr, targetPort))
+                }.isSuccess
+                if (udpOk) return@launch
+                useWebsocketFallback = true
+                _uiState.update { it.copy(transportMode = "WebSocket") }
+            }
+
+            // WebSocket fallback
+            val b64 = Base64.encodeToString(raw, Base64.NO_WRAP)
+            runCatching {
+                router.send(
+                    type = MessageTypes.TRACKPAD_PACKET,
+                    payload = TrackpadPacketFallbackPayload(binaryBase64 = b64, seq = packet.seq),
+                    serializer = TrackpadPacketFallbackPayload.serializer()
+                )
+            }
+        }
+    }
+
+    private fun startHeartbeatAndPongListener() {
+        receiveJob?.cancel()
+        receiveJob = scope.launch {
+            val buf = ByteArray(64)
+            while (isActive && _uiState.value.isActive) {
+                val sock = udpSocket ?: break
+                if (sock.isClosed) break
+                runCatching {
+                    val dgram = DatagramPacket(buf, buf.size)
+                    sock.receive(dgram)
+                    val decoded = TrackpadBinaryCodec.decode(buf.copyOf(dgram.length))
+                    if (decoded is TrackpadPacket.HeartbeatPong) {
+                        val rtt = (System.currentTimeMillis() - decoded.echoTimestampMs).coerceIn(1L, 999L).toInt()
+                        _uiState.update { it.copy(rttMs = rtt, transportMode = "UDP") }
+                    }
+                }
+            }
+        }
+
+        heartbeatJob?.cancel()
+        heartbeatJob = scope.launch {
+            while (isActive && _uiState.value.isActive) {
+                sendPacket(TrackpadPacket.HeartbeatPing(nextSeq(), System.currentTimeMillis()))
+                delay(2_000L)
+            }
+        }
+    }
+
+    override suspend fun handle(envelope: RawWireEnvelope) {
+        if (envelope.type == MessageTypes.TRACKPAD_STATUS) {
+            val status = ProtocolCodec.decodePayload(envelope, TrackpadStatusPayload.serializer())
+            targetPort = status.udpPort
+            _uiState.update {
+                it.copy(
+                    accessibilityGranted = status.accessibilityGranted,
+                    accessibilityGuidance = status.guidanceMessage,
+                    rttMs = status.lastRttMs ?: it.rttMs
+                )
+            }
+        }
+    }
+
+    private fun nextSeq(): Int = seqCounter.incrementAndGet()
+}

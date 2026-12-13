@@ -17,9 +17,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>2.0.0</string>
+    <string>2.5.0</string>
     <key>CFBundleVersion</key>
-    <string>200</string>
+    <string>250</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -33,13 +33,15 @@
     <key>NSLocalNetworkUsageDescription</key>
     <string>DroidLink discovers and connects to your paired Android phones and serves the local iPhone Web Companion over your Wi-Fi network.</string>
     <key>NSAppleEventsUsageDescription</key>
-    <string>DroidLink uses Apple Events to integrate Presentation Remote controls and macOS Focus shortcuts.</string>
+    <string>DroidLink uses Apple Events to integrate Presentation Remote controls, macOS Focus shortcuts, and authorized Virtual Mic HAL driver installation.</string>
     <key>NSCameraUsageDescription</key>
     <string>DroidLink bridges your Android camera feed as a local webcam preview and CoreMediaIO virtual camera stream.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>DroidLink routes audio between your Android device and macOS virtual audio devices such as BlackHole.</string>
+    <string>DroidLink routes audio between your Android device and the native DroidLink Virtual Mic CoreAudio HAL driver.</string>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>DroidLink uses macOS ScreenCaptureKit audio-only capture to stream Mac system audio to your paired Android phone with low latency.</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>DroidLink uses Bluetooth Low Energy proximity sensing (Chipkao-Transfer) with rotating encrypted beacons to detect when your paired Android phone is tapped next to this Mac.</string>
+    <string>DroidLink uses Bluetooth Low Energy proximity sensing for Chipkao-Transfer and configurable Auto-Lock / biometric-gated Auto-Unlock.</string>
     <key>NSSystemExtensionUsageDescription</key>
     <string>DroidLink installs a CoreMediaIO Camera System Extension so your Android camera appears natively as DroidLink Virtual Camera in Zoom, Google Meet, Teams, and Photo Booth.</string>
     <key>NSUserNotificationAlertStyle</key>

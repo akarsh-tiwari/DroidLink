@@ -496,11 +496,12 @@ public final class AutoReconnectEngine: ObservableObject, DroidLinkTransportRout
             deviceModel: "AppleSiliconMac",
             platform: "macos",
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-            appVersion: "2.0.0",
+            appVersion: "2.5.0",
             certFingerprint: localCertFingerprint,
             capabilities: [
                 "notifications", "sms", "calls", "media", "presentation",
-                "find_phone", "clipboard", "files", "photo_backup", "links", "battery_dnd", "av_stream"
+                "find_phone", "clipboard", "files", "photo_backup", "links", "battery_dnd", "av_stream",
+                "wireless_trackpad_v2", "reverse_audio_v2", "native_virtual_mic_v2", "ble_proximity_autolock_v2"
             ]
         )
         if let data = try? ProtocolCodec.encode(

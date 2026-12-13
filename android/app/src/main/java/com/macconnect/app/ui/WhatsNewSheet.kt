@@ -54,6 +54,26 @@ private data class WhatsNewFeatureItem(
 
 private val whatsNewV2Features = listOf(
     WhatsNewFeatureItem(
+        icon = Icons.Default.AutoAwesome,
+        title = "Wireless Trackpad & macOS Keyboard (v2.5.0)",
+        description = "Sub-15ms cursor acceleration, tap/two-finger click, smooth scroll, pinch-to-zoom, drag-and-drop & macOS shortcut bar."
+    ),
+    WhatsNewFeatureItem(
+        icon = Icons.Default.Slideshow,
+        title = "Reverse Audio Streaming: Mac → Phone (v2.5.0)",
+        description = "Native ScreenCaptureKit system audio streamed in low-latency Opus/PCM to Android speakers, Bluetooth, or wired headsets."
+    ),
+    WhatsNewFeatureItem(
+        icon = Icons.Default.Videocam,
+        title = "Native CoreAudio Virtual Mic — Zero BlackHole (v2.5.0)",
+        description = "Self-contained DroidLinkAudio.driver HAL plugin with shared-memory ring buffer & Android AEC/noise suppression."
+    ),
+    WhatsNewFeatureItem(
+        icon = Icons.Default.VerifiedUser,
+        title = "BLE Proximity Auto-Lock & Biometric Auto-Unlock (v2.5.0)",
+        description = "Kalman-filtered RSSI auto-lock with configurable grace timer and opt-in biometric-gated Mac unlock."
+    ),
+    WhatsNewFeatureItem(
         icon = Icons.Default.QrCodeScanner,
         title = "Mutual-TLS 1.3 & Fast CameraX QR Pairing",
         description = "Sub-second ML Kit CameraX QR scan with ECDSA P-256 certificate pinning and zero cloud trust."
@@ -136,7 +156,7 @@ fun WhatsNewSheet(onDismiss: () -> Unit) {
                 }
                 Column {
                     Text(
-                        text = "What's New in DroidLink v2.0.0",
+                        text = "What's New in DroidLink v2.5.0",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -212,7 +232,7 @@ fun WhatsNewSheet(onDismiss: () -> Unit) {
                     .height(48.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Text("Continue to DroidLink v2.0.0")
+                Text("Continue to DroidLink v2.5.0")
             }
         }
     }
@@ -247,7 +267,7 @@ fun LicenseAndCreditsCard(modifier: Modifier = Modifier) {
                 )
             }
             Text(
-                text = "DroidLink v2.0.0 — Created by Vaibhav Tripathi. Source-Available Dual License: Free for personal & non-commercial use with attribution; commercial use requires a royalty license.",
+                text = "DroidLink v2.5.0 — Created by Vaibhav Tripathi. Source-Available Dual License: Free for personal & non-commercial use with attribution; commercial use requires a royalty license.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface
             )

@@ -7,7 +7,12 @@ import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.provider.MediaStore
+import com.droidlink.app.audio.AudioOutputRoute
+import com.droidlink.app.audio.ReverseAudioUiState
+import com.droidlink.app.input.WirelessTrackpadClient
+import com.droidlink.app.proximity.ProximityAutoLockUiState
 import com.droidlink.app.proximity.ProximityHandoffPayloadDescriptor
+import com.droidlink.app.proximity.ProximityLockPolicy
 import com.droidlink.app.proximity.ProximityOverlayState
 import com.droidlink.app.system.WebcamResolutionPreset
 import com.droidlink.app.system.WebcamStreamUiState
@@ -110,11 +115,44 @@ class MacConnectRepository(context: Context) {
     }
 
     val webcamState: StateFlow<WebcamStreamUiState> get() = v2Bridge.virtualAvBridge.uiState
+    val trackpadClient: WirelessTrackpadClient get() = v2Bridge.trackpadClient
+    val reverseAudioState: StateFlow<ReverseAudioUiState> get() = v2Bridge.reverseAudioPlayer.uiState
+    val proximityAutoLockState: StateFlow<ProximityAutoLockUiState> get() = v2Bridge.proximityAutoLock.uiState
     val proximityOverlayState: StateFlow<ProximityOverlayState> get() = v2Bridge.bleProximity.overlayState
     val isBleProximityActive: StateFlow<Boolean> get() = v2Bridge.bleProximity.isBleActive
     val chunkedTelemetry: StateFlow<Map<String, TransferTelemetry>> get() = v2Bridge.parallelChunkedTransfer.activeTelemetry
     fun observeTransferHistory(query: String = ""): Flow<List<TransferRecordEntity>> =
         v2Bridge.parallelChunkedTransfer.observeHistory(query)
+
+    fun startOrStopVirtualMicOnly() {
+        val st = v2Bridge.virtualAvBridge.uiState.value
+        if (st.isStreaming && st.isAudioOnly) {
+            v2Bridge.virtualAvBridge.stopStreaming(notifyMac = true)
+        } else {
+            v2Bridge.virtualAvBridge.startVirtualMicOnly()
+        }
+    }
+
+    fun startOrStopReverseAudio() {
+        if (v2Bridge.reverseAudioPlayer.uiState.value.isStreaming) {
+            v2Bridge.reverseAudioPlayer.stopStreaming(notifyMac = true)
+        } else {
+            v2Bridge.reverseAudioPlayer.startStreaming()
+        }
+    }
+
+    fun setReverseAudioVolume(volume: Float) = v2Bridge.reverseAudioPlayer.setVolume(volume)
+    fun toggleReverseAudioMute() = v2Bridge.reverseAudioPlayer.setMuted(!v2Bridge.reverseAudioPlayer.uiState.value.isMuted)
+    fun selectReverseAudioRoute(route: AudioOutputRoute) = v2Bridge.reverseAudioPlayer.selectOutputRoute(route)
+
+    fun updateProximityLockPolicy(transform: (ProximityLockPolicy) -> ProximityLockPolicy) =
+        v2Bridge.proximityAutoLock.updatePolicy(transform)
+
+    fun approveProximityUnlock(biometricVerified: Boolean) =
+        v2Bridge.proximityAutoLock.approvePendingChallenge(biometricVerified)
+
+    fun denyProximityUnlock(reason: String) =
+        v2Bridge.proximityAutoLock.denyPendingChallenge(reason)
 
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<AppSettings> = _settings.asStateFlow()
@@ -1072,6 +1110,6 @@ class MacConnectRepository(context: Context) {
 
     companion object {
         private const val KEY_LAST_SEEN_VERSION = "last_seen_version"
-        private const val CURRENT_RELEASE_VERSION = "2.0.0"
+        private const val CURRENT_RELEASE_VERSION = "2.5.0"
     }
 }

@@ -160,13 +160,23 @@ final class AppState: ObservableObject {
     let clipboardManager = ClipboardSyncManager()
     let notificationManager = NotificationSyncManager()
     let cameraExtensionManager = CameraExtensionManager()
+    let virtualMicDriverManager = VirtualMicDriverManager()
+    let sharedMicRing = SharedMicRingBuffer()
     lazy var v2TransportRouter: SessionV2TransportRouter = SessionV2TransportRouter(
         localDeviceId: keychain.localDeviceId,
         sessionManager: sessionManager
     )
     lazy var virtualAvBridge = VirtualAvBridge(
         router: v2TransportRouter,
-        cameraExtensionManager: cameraExtensionManager
+        cameraExtensionManager: cameraExtensionManager,
+        virtualMicDriverManager: virtualMicDriverManager,
+        sharedMicRing: sharedMicRing
+    )
+    lazy var trackpadReceiver = WirelessTrackpadReceiver(router: v2TransportRouter)
+    lazy var reverseAudioStreamer = ReverseAudioStreamer(router: v2TransportRouter)
+    lazy var proximityAutoLockManager = ProximityAutoLockManager(
+        keychain: keychain,
+        router: v2TransportRouter
     )
     lazy var bleProximityEngine = BleProximityEngine(
         keychain: keychain,
@@ -673,7 +683,7 @@ final class AppState: ObservableObject {
     func showPairing()   { PairingWindowController.shared.show() }
     func showSetup()     { SetupWindowController.shared.show() }
 
-    static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.0.0"
+    static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.5.0"
 
     func setLaunchAtLogin(_ enabled: Bool) {
         do {

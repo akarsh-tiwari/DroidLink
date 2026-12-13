@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>DroidLinkAudio</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.droidlink.audio.driver</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>DroidLinkAudio</string>
+	<key>CFBundlePackageType</key>
+	<string>BNDL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>2.5.0</string>
+	<key>CFBundleVersion</key>
+	<string>250</string>
+	<key>CFPlugInFactories</key>
+	<dict>
+		<key>7D92A4C1-3F8B-4A1E-9C4D-5E1B2F3A4C5D</key>
+		<string>DroidLinkAudio_Create</string>
+	</dict>
+	<key>CFPlugInTypes</key>
+	<dict>
+		<key>443ABAB8-E7B3-49DF-B985-BEB9187030DB</key>
+		<array>
+			<string>7D92A4C1-3F8B-4A1E-9C4D-5E1B2F3A4C5D</string>
+		</array>
+	</dict>
+	<key>AudioServerPlugIn_Usage</key>
+	<string>Virtual Microphone input device receiving Android microphone audio from DroidLink</string>
+</dict>
+</plist>

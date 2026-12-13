@@ -15,7 +15,7 @@ import javax.crypto.spec.SecretKeySpec
 
 object WireProtocol {
     const val APP_NAME = "DroidLink"
-    const val APP_VERSION = "2.0.0"
+    const val APP_VERSION = "2.5.0"
     const val VERSION = 2
     const val MAX_SUPPORTED_VERSION = 2
     const val MIN_COMPATIBLE_VERSION = 1
@@ -37,12 +37,18 @@ object WireProtocol {
         const val BLE_PROXIMITY_CHIPKAO_V2 = "ble_proximity_chipkao_v2"
         const val PARALLEL_CHUNKED_TRANSFER_V2 = "parallel_chunked_transfer_v2"
         const val MULTI_HOST_PAIRING_V2 = "multi_host_pairing_v2"
+        const val WIRELESS_TRACKPAD_V2 = "wireless_trackpad_v2"
+        const val REVERSE_AUDIO_V2 = "reverse_audio_v2"
+        const val NATIVE_VIRTUAL_MIC_V2 = "native_virtual_mic_v2"
+        const val BLE_PROXIMITY_AUTOLOCK_V2 = "ble_proximity_autolock_v2"
 
         val defaultV2: List<String> = listOf(
             FILES, RESUME, FOLDERS, THUMBNAILS, CLIPBOARD_E2EE,
             NOTIFICATIONS, CALLS, SMS, BATTERY,
             VIRTUAL_WEBCAM_V2, BLE_PROXIMITY_CHIPKAO_V2,
-            PARALLEL_CHUNKED_TRANSFER_V2, MULTI_HOST_PAIRING_V2
+            PARALLEL_CHUNKED_TRANSFER_V2, MULTI_HOST_PAIRING_V2,
+            WIRELESS_TRACKPAD_V2, REVERSE_AUDIO_V2,
+            NATIVE_VIRTUAL_MIC_V2, BLE_PROXIMITY_AUTOLOCK_V2
         )
     }
 

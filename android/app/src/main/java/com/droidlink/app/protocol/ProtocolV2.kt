@@ -17,6 +17,8 @@ object DroidLinkPorts {
     const val DISCOVERY_UDP_PORT: Int = 47923
     const val USB_WS_PORT: Int = 47931
     const val USB_FILE_PORT: Int = 47932
+    const val TRACKPAD_UDP_PORT: Int = 47928
+    const val REVERSE_AUDIO_PORT: Int = 47929
     const val MDNS_SERVICE_TYPE: String = "_droidlink._tcp."
 }
 
@@ -126,6 +128,27 @@ object MessageTypes {
     // Many-to-Many Host Profile Sync
     const val HOST_PROFILE_SYNC = "host_profile_sync"
     const val HOST_PROFILE_UPDATE = "host_profile_update"
+
+    // Phase 2 (#6): Wireless Trackpad & Keyboard
+    const val TRACKPAD_START = "trackpad_start"
+    const val TRACKPAD_STOP = "trackpad_stop"
+    const val TRACKPAD_STATUS = "trackpad_status"
+    const val TRACKPAD_PACKET = "trackpad_packet"
+
+    // Phase 2 (#9): Reverse Audio Streaming (Mac -> Phone)
+    const val REVERSE_AUDIO_START = "reverse_audio_start"
+    const val REVERSE_AUDIO_STOP = "reverse_audio_stop"
+    const val REVERSE_AUDIO_CONFIG = "reverse_audio_config"
+    const val REVERSE_AUDIO_TELEMETRY = "reverse_audio_telemetry"
+
+    // Phase 2 (#10): Native Virtual Mic Status & Control
+    const val VIRTUAL_MIC_STATUS = "virtual_mic_status"
+
+    // Phase 2 (#15): BLE Proximity Auto-Lock & Biometric-Gated Auto-Unlock
+    const val PROXIMITY_LOCK_CONFIG = "proximity_lock_config"
+    const val PROXIMITY_LOCK_STATUS = "proximity_lock_status"
+    const val PROXIMITY_UNLOCK_CHALLENGE = "proximity_unlock_challenge"
+    const val PROXIMITY_UNLOCK_RESPONSE = "proximity_unlock_response"
 
     // Error
     const val ERROR = "error"
@@ -858,6 +881,121 @@ data class HostProfileSyncPayload(
     val friendlyLabel: String,
     val mdnsHostname: String? = null,
     val connectionPriority: Int = 0
+)
+
+@Serializable
+data class TrackpadStartPayload(
+    val udpPort: Int = DroidLinkPorts.TRACKPAD_UDP_PORT,
+    val sensitivity: Double = 1.35,
+    val naturalScroll: Boolean = true
+)
+
+@Serializable
+data class TrackpadStopPayload(
+    val reason: String? = null
+)
+
+@Serializable
+data class TrackpadStatusPayload(
+    val active: Boolean,
+    val accessibilityGranted: Boolean,
+    val udpPort: Int = DroidLinkPorts.TRACKPAD_UDP_PORT,
+    val lastRttMs: Int? = null,
+    val guidanceMessage: String? = null
+)
+
+@Serializable
+data class TrackpadPacketFallbackPayload(
+    val binaryBase64: String,
+    val seq: Int = 0
+)
+
+@Serializable
+data class ReverseAudioStartPayload(
+    val sessionId: String,
+    val targetHost: String,
+    val targetUdpPort: Int = DroidLinkPorts.REVERSE_AUDIO_PORT,
+    val preferredCodec: String = "opus", // "opus" or "pcm16"
+    val sampleRateHz: Int = 48_000,
+    val channels: Int = 2,
+    val frameDurationMs: Int = 10,
+    val jitterTargetMs: Int = 30
+)
+
+@Serializable
+data class ReverseAudioStopPayload(
+    val sessionId: String,
+    val reason: String? = null
+)
+
+@Serializable
+data class ReverseAudioConfigPayload(
+    val sessionId: String,
+    val volume: Double? = null,
+    val muted: Boolean? = null,
+    val jitterTargetMs: Int? = null
+)
+
+@Serializable
+data class ReverseAudioTelemetryPayload(
+    val sessionId: String,
+    val codec: String,
+    val sampleRateHz: Int = 48_000,
+    val channels: Int = 2,
+    val bitrateKbps: Int = 0,
+    val jitterMs: Double = 0.0,
+    val droppedPackets: Int = 0,
+    val screenCaptureGranted: Boolean = true
+)
+
+@Serializable
+data class VirtualMicStatusPayload(
+    val driverInstalled: Boolean,
+    val coreAudioRegistered: Boolean,
+    val deviceName: String = "DroidLink Virtual Mic",
+    val isStreamingAudio: Boolean = false,
+    val sampleRateHz: Int = 48_000
+)
+
+@Serializable
+data class ProximityLockConfigPayload(
+    val autoLockEnabled: Boolean = false,
+    val autoUnlockEnabled: Boolean = false,
+    val nearThresholdDbm: Double = -58.0,
+    val farThresholdDbm: Double = -76.0,
+    val awayGraceSeconds: Int = 10,
+    val requireBiometricForUnlock: Boolean = true
+)
+
+@Serializable
+data class ProximityLockStatusPayload(
+    val state: String, // "unknown", "present", "away_grace", "locked_away", "unlock_pending"
+    val rawRssiDbm: Int? = null,
+    val filteredRssiDbm: Double? = null,
+    val awayCountdownSeconds: Int = 0,
+    val macScreenLocked: Boolean = false,
+    val keychainUnlockConfigured: Boolean = false
+)
+
+@Serializable
+data class ProximityUnlockChallengePayload(
+    val challengeId: String,
+    val nonceHex: String,
+    val macDeviceId: String,
+    val macName: String,
+    val issuedAtMs: Long,
+    val expiresAtMs: Long,
+    val requireBiometric: Boolean = true
+)
+
+@Serializable
+data class ProximityUnlockResponsePayload(
+    val challengeId: String,
+    val approved: Boolean,
+    val biometricVerified: Boolean,
+    val hmacSignatureHex: String = "",
+    val respondedAtMs: Long = System.currentTimeMillis(),
+    val reason: String? = null
 )
 
 @Serializable

@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>SYSX</string>
 	<key>CFBundleShortVersionString</key>
-	<string>2.0.0</string>
+	<string>2.5.0</string>
 	<key>CFBundleVersion</key>
-	<string>200</string>
+	<string>250</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>CMIOExtension</key>

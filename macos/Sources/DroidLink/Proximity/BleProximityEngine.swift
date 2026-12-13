@@ -259,6 +259,8 @@ public final class BleProximityEngine: NSObject, ObservableObject, DroidLinkFeat
     ]
 
     public var onConfirmWifiHandoff: ((_ peerDeviceId: String, _ payloadTitle: String) -> Void)?
+    /// Optional hook forwarding verified peer RSSI samples to Phase 2 `ProximityAutoLockManager`.
+    public var onVerifiedPeerRssi: ((_ peerDeviceId: String, _ rssiDbm: Int, _ nowMs: Int64) -> Void)?
 
     private weak var router: DroidLinkTransportRouter?
     private let keychain: DroidLinkKeychain
@@ -356,6 +358,7 @@ public final class BleProximityEngine: NSObject, ObservableObject, DroidLinkFeat
         }) else { return }
 
         lastObservedRssiDbm = rssiDbm
+        onVerifiedPeerRssi?(matched.deviceId, rssiDbm, Int64(now * 1000.0))
         let snap = rssiFilter.onSample(peerId: matched.deviceId, rssiDbm: rssiDbm, timestamp: now)
         if snap.isTriggered {
             let summary = activePayloadSummaryProvider()
@@ -438,7 +441,7 @@ public final class BleProximityEngine: NSObject, ObservableObject, DroidLinkFeat
     public func handle(envelope: RawWireEnvelope) async {
         switch envelope.type {
         case .proximityHandoffIntent:
-            if let intent = try? ProtocolCodec.decodePayload(envelope, as: ProximityHandoffIntentPayload.self) {
+            if let intent = try? envelope.decodePayload(ProximityHandoffIntentPayload.self) {
                 let name = keychain.trustedDevice(byId: envelope.deviceId)?.name ?? "Android Phone"
                 overlayState = .nearbyReady(
                     handoffId: intent.handoffId,
@@ -452,7 +455,7 @@ public final class BleProximityEngine: NSObject, ObservableObject, DroidLinkFeat
                 ChipkaoOverlayPanelController.shared.present(engine: self)
             }
         case .proximityHandoffConfirm:
-            if let confirm = try? ProtocolCodec.decodePayload(envelope, as: ProximityHandoffConfirmPayload.self), confirm.accepted {
+            if let confirm = try? envelope.decodePayload(ProximityHandoffConfirmPayload.self), confirm.accepted {
                 onConfirmWifiHandoff?(envelope.deviceId, activePayloadSummaryProvider())
             }
         case .proximityHandoffReject:
