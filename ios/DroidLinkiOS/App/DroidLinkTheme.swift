@@ -1,25 +1,65 @@
 // Built with DroidLink by Vaibhav Tripathi.
 
 import SwiftUI
+import UIKit
 
-/// DroidLink v2.5.0 unified light/dark visual design system for iOS 16+.
-/// Matches macOS & Android brand tokens: Cobalt (#2563EB), Emerald (#10B981), translucent cards.
+/// DroidLink v2.5.0 unified Light/Dark visual design system for iOS 16+.
+/// Dark mode: #0B0F17 obsidian-slate canvas, #131A26 elevated cards, #1E293B 1px hairline borders,
+/// #10B981 crisp emerald live connection indicators, and #38BDF8 subtle sky-blue active highlights.
+/// Light mode switches automatically without breaking any ViewModels or SwiftUI previews/tests.
 public enum DroidLinkTheme {
-    public static let cobalt = Color(red: 0.15, green: 0.39, blue: 0.92)
-    public static let emerald = Color(red: 0.06, green: 0.73, blue: 0.51)
-    public static let amber = Color(red: 0.96, green: 0.62, blue: 0.04)
-    public static let crimson = Color(red: 0.94, green: 0.27, blue: 0.27)
+    private static func adaptive(dark: UIColor, light: UIColor) -> Color {
+        Color(UIColor { traits in
+            traits.userInterfaceStyle == .dark ? dark : light
+        })
+    }
+
+    public static let canvas = adaptive(
+        dark: UIColor(red: 0.043, green: 0.059, blue: 0.090, alpha: 1.0),   // #0B0F17
+        light: UIColor(red: 0.973, green: 0.980, blue: 0.988, alpha: 1.0)  // #F8FAFC
+    )
+
+    public static let cardSurface = adaptive(
+        dark: UIColor(red: 0.075, green: 0.102, blue: 0.149, alpha: 1.0),  // #131A26
+        light: UIColor(red: 1.000, green: 1.000, blue: 1.000, alpha: 1.0)  // #FFFFFF
+    )
+
+    public static let elevatedSurface = adaptive(
+        dark: UIColor(red: 0.094, green: 0.133, blue: 0.196, alpha: 1.0),  // #182232
+        light: UIColor(red: 0.945, green: 0.961, blue: 0.976, alpha: 1.0)  // #F1F5F9
+    )
+
+    public static let hairlineBorder = adaptive(
+        dark: UIColor(red: 0.118, green: 0.161, blue: 0.231, alpha: 1.0),  // #1E293B
+        light: UIColor(red: 0.886, green: 0.910, blue: 0.941, alpha: 1.0)  // #E2E8F0
+    )
+
+    public static let skyBlue = adaptive(
+        dark: UIColor(red: 0.220, green: 0.741, blue: 0.973, alpha: 1.0),  // #38BDF8
+        light: UIColor(red: 0.008, green: 0.518, blue: 0.780, alpha: 1.0)  // #0284C7
+    )
+
+    public static let cobalt = skyBlue
+    public static let emerald = Color(red: 0.063, green: 0.725, blue: 0.506) // #10B981
+    public static let amber = Color(red: 0.961, green: 0.620, blue: 0.043)   // #F59E0B
+    public static let crimson = Color(red: 0.937, green: 0.267, blue: 0.267) // #EF4444
     public static let slateMuted = Color.secondary
-    public static let cardCornerRadius: CGFloat = 16
-    public static let hairlineOpacity: Double = 0.10
+    public static let cardCornerRadius: CGFloat = 18
+    public static let hairlineOpacity: Double = 1.0
 }
 
 public struct DroidLinkCard<Content: View>: View {
     private let padding: CGFloat
+    private let borderColor: Color?
     private let content: Content
 
-    public init(padding: CGFloat = 16, @ViewBuilder content: () -> Content) {
+    public init(
+        padding: CGFloat = 16,
+        borderColor: Color? = nil,
+        @ViewBuilder content: () -> Content
+    ) {
         self.padding = padding
+        self.borderColor = borderColor
         self.content = content()
     }
 
@@ -27,10 +67,13 @@ public struct DroidLinkCard<Content: View>: View {
         content
             .padding(padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: DroidLinkTheme.cardCornerRadius, style: .continuous))
+            .background(
+                RoundedRectangle(cornerRadius: DroidLinkTheme.cardCornerRadius, style: .continuous)
+                    .fill(DroidLinkTheme.cardSurface)
+            )
             .overlay(
                 RoundedRectangle(cornerRadius: DroidLinkTheme.cardCornerRadius, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(DroidLinkTheme.hairlineOpacity), lineWidth: 1)
+                    .strokeBorder(borderColor ?? DroidLinkTheme.hairlineBorder, lineWidth: 1)
             )
     }
 }

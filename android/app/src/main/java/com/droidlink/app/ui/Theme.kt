@@ -12,25 +12,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
 object DroidLinkColors {
-    // Dark palette (#0B0F17 canvas, refined neutral-slate + cobalt/emerald)
+    // Dark Obsidian-Slate Continuity Palette (#0B0F17 canvas, #131A26 cards, #1E293B 1px borders)
     val DarkBackground = Color(0xFF0B0F17)
-    val DarkSurface = Color(0xFF111827)
-    val DarkSurfaceVariant = Color(0xFF1E293B)
-    val DarkOutline = Color(0xFF334155)
+    val DarkSurface = Color(0xFF131A26)
+    val DarkSurfaceVariant = Color(0xFF182232)
+    val DarkOutline = Color(0xFF1E293B)
     val DarkOnSurface = Color(0xFFF1F5F9)
     val DarkOnSurfaceVariant = Color(0xFF94A3B8)
 
-    // Light palette (#F8FAFC canvas, crisp hairline surfaces)
+    // Light Alabaster-Slate Palette
     val LightBackground = Color(0xFFF8FAFC)
     val LightSurface = Color(0xFFFFFFFF)
     val LightSurfaceVariant = Color(0xFFF1F5F9)
     val LightOutline = Color(0xFFE2E8F0)
     val LightOnSurface = Color(0xFF0F172A)
-    val LightOnSurfaceVariant = Color(0xFF64748B)
+    val LightOnSurfaceVariant = Color(0xFF475569)
 
-    // Continuity Accents
-    val CobaltDark = Color(0xFF3B82F6)
-    val CobaltLight = Color(0xFF2563EB)
+    // Continuity Accents (Emerald #10B981 live status + Sky-Blue #38BDF8 active highlights)
+    val CobaltDark = Color(0xFF38BDF8)
+    val CobaltLight = Color(0xFF0284C7)
+    val SkyHighlight = Color(0xFF38BDF8)
     val EmeraldDark = Color(0xFF10B981)
     val EmeraldLight = Color(0xFF059669)
     val Amber = Color(0xFFF59E0B)
@@ -38,10 +39,10 @@ object DroidLinkColors {
 }
 
 private val DarkColors = darkColorScheme(
-    primary = DroidLinkColors.CobaltDark,
-    onPrimary = Color.White,
-    primaryContainer = Color(0xFF1E3A5F),
-    onPrimaryContainer = Color(0xFFDBEAFE),
+    primary = DroidLinkColors.SkyHighlight,
+    onPrimary = Color(0xFF041A2B),
+    primaryContainer = Color(0xFF0C2A42),
+    onPrimaryContainer = Color(0xFFE0F2FE),
     secondary = DroidLinkColors.EmeraldDark,
     onSecondary = Color(0xFF022C22),
     secondaryContainer = Color(0xFF064E3B),
@@ -50,28 +51,34 @@ private val DarkColors = darkColorScheme(
     onBackground = DroidLinkColors.DarkOnSurface,
     surface = DroidLinkColors.DarkSurface,
     onSurface = DroidLinkColors.DarkOnSurface,
+    surfaceContainer = DroidLinkColors.DarkSurface,
+    surfaceContainerHigh = DroidLinkColors.DarkSurfaceVariant,
     surfaceVariant = DroidLinkColors.DarkSurfaceVariant,
     onSurfaceVariant = DroidLinkColors.DarkOnSurfaceVariant,
     outline = DroidLinkColors.DarkOutline,
+    outlineVariant = DroidLinkColors.DarkOutline,
     error = DroidLinkColors.Danger
 )
 
 private val LightColors = lightColorScheme(
     primary = DroidLinkColors.CobaltLight,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFDBEAFE),
-    onPrimaryContainer = Color(0xFF1E3A8A),
+    primaryContainer = Color(0xFFE0F2FE),
+    onPrimaryContainer = Color(0xFF0C4A6E),
     secondary = DroidLinkColors.EmeraldLight,
     onSecondary = Color.White,
-    secondaryContainer = Color(0xFFD1FAE5),
+    secondaryContainer = Color(0xFFECFDF5),
     onSecondaryContainer = Color(0xFF064E3B),
     background = DroidLinkColors.LightBackground,
     onBackground = DroidLinkColors.LightOnSurface,
     surface = DroidLinkColors.LightSurface,
     onSurface = DroidLinkColors.LightOnSurface,
+    surfaceContainer = DroidLinkColors.LightSurface,
+    surfaceContainerHigh = DroidLinkColors.LightSurfaceVariant,
     surfaceVariant = DroidLinkColors.LightSurfaceVariant,
     onSurfaceVariant = DroidLinkColors.LightOnSurfaceVariant,
     outline = DroidLinkColors.LightOutline,
+    outlineVariant = DroidLinkColors.LightOutline,
     error = DroidLinkColors.Danger
 )
 

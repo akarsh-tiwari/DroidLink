@@ -98,6 +98,7 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     val reverseAudioState by repository.reverseAudioState.collectAsState()
     val proximityAutoLockState by repository.proximityAutoLockState.collectAsState()
     val proximityOverlayState by repository.proximityOverlayState.collectAsState()
+    val isBleProximityActive by repository.isBleProximityActive.collectAsState()
     val chunkedTelemetry by repository.chunkedTelemetry.collectAsState()
     val findMacState by repository.findMacState.collectAsState()
     val quickNotes by repository.quickNotes.collectAsState()
@@ -376,6 +377,52 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     onReverseAudioMute = { repository.toggleReverseAudioMute() },
                     onReverseAudioRoute = { repository.selectReverseAudioRoute(it) },
                     onUpdateProximityLockPolicy = { repository.updateProximityLockPolicy(it) },
+                    bentoHeaderContent = {
+                        ContinuityFloatingPillStrip(
+                            proximityOverlayState = proximityOverlayState,
+                            isBleProximityActive = isBleProximityActive,
+                            screenshotConfig = screenshotConfig,
+                            dndDirection = dndDirection,
+                            isMacConnected = connectionState.isConnected,
+                            onTriggerBleSend = {
+                                if (proximityOverlayState is com.droidlink.app.proximity.ProximityOverlayState.NearbyReady) {
+                                    repository.confirmProximityHandoff()
+                                } else {
+                                    filePicker.launch(arrayOf("*/*"))
+                                }
+                            },
+                            onOpenLatestScreenshot = { triggerLatestPhotoOneTap() },
+                            onCopyClipboard = { repository.sendClipboardNow() },
+                            onCycleDndDirection = {
+                                val dirs = com.droidlink.app.system.DndSyncDirection.entries
+                                val next = dirs[(dirs.indexOf(dndDirection) + 1) % dirs.size]
+                                repository.setDndSyncDirection(next)
+                            }
+                        )
+                        Phase5BentoDashboardSection(
+                            context = context,
+                            connection = connectionState,
+                            trustedMacs = trustedMacs,
+                            webcamState = webcamState,
+                            chunkedTelemetry = chunkedTelemetry,
+                            batteryPct = batteryStatus?.percent,
+                            batteryCharging = batteryStatus?.isCharging == true,
+                            storageStatus = storageStatus,
+                            findMacState = findMacState,
+                            notesCount = quickNotes.size,
+                            onSelectMac = { repository.switchOrConnectMac(it) },
+                            onPairNewMac = { showQrScanner = true },
+                            onOpenTrackpad = { showTrackpadScreen = true },
+                            onSendFile = { filePicker.launch(arrayOf("*/*")) },
+                            onOpenQuickNotes = { showQuickNotesScreen = true },
+                            onRingOrStopMac = {
+                                if (findMacState.isRinging) repository.stopRingingPairedMac()
+                                else repository.ringPairedMac()
+                            },
+                            onToggleWebcam = { triggerWebcamStartOrStop() },
+                            onRefreshStorage = { repository.refreshStorageStatus() }
+                        )
+                    },
                     phase3Content = {
                         pendingDialRequest?.let { dialNum ->
                             PendingMacDialConfirmationBanner(
@@ -664,6 +711,7 @@ private fun ContinuityHubContent(
     onReverseAudioMute: () -> Unit,
     onReverseAudioRoute: (AudioOutputRoute) -> Unit,
     onUpdateProximityLockPolicy: ((ProximityLockPolicy) -> ProximityLockPolicy) -> Unit,
+    bentoHeaderContent: @Composable ColumnScope.() -> Unit = {},
     phase3Content: @Composable ColumnScope.() -> Unit = {}
 ) {
     val notifEnabled = remember(refreshKey) {
@@ -702,6 +750,13 @@ private fun ContinuityHubContent(
                 },
                 onDisconnect = onDisconnect
             )
+        }
+
+        // Phase 5: Floating Pill Banners & Scannable Bento Continuity Cards
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                bentoHeaderContent()
+            }
         }
 
         // Transient Handoff Status Notice

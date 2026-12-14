@@ -1,0 +1,45 @@
+name: Feature Request
+description: Propose a new continuity capability, UX improvement, or platform enhancement for DroidLink
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea to make **DroidLink** even better across Android, macOS, and iOS?
+        Keep in mind DroidLink's core principles: **zero cloud, zero telemetry, local mTLS 1.3 security, and native platform ergonomics**.
+
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: Target Platform(s)
+      options:
+        - label: Android
+        - label: macOS
+        - label: iOS / iPadOS
+        - label: Protocol v2 / DroidLinkCore
+        - label: Web Companion
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement / Use Case
+      description: Describe the workflow friction or missing capability you want to solve.
+      placeholder: "When working across two Macs, I'd like..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Explain how the feature should look and behave for end users.
+    validations:
+      required: true
+
+  - type: textarea
+    id: privacy_permissions
+    attributes:
+      label: Permissions, Security & Offline Considerations
+      description: Would this require new OS permissions, Protocol v2 message types, or mTLS/BLE considerations?
+      placeholder: "No new runtime permissions needed; reuses existing mTLS control plane..."

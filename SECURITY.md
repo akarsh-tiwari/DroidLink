@@ -1,61 +1,76 @@
-# DroidLink Security Architecture
+# DroidLink Security Policy & Threat Model (`v2.5.0`)
 
-DroidLink connects your Android smartphone and Apple Silicon MacBook over local networks and USB. Every layer is designed around **mutual cryptographic authentication, least privilege, strict input validation, and zero cloud dependency**.
-
----
-
-## 1. Cryptographic Identity & Mutual TLS Pinning
-
-- **Key Generation & Hardware Backing**:
-  - **macOS**: Generates an ECDSA P-256 (`secp256r1`) keypair and v3 self-signed X.509 certificate stored inside the user's **macOS Keychain** (`kSecClassKey` / `kSecClassCertificate`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`). Trusted Android peers are persisted in macOS Keychain (`kSecClassGenericPassword`, service `com.droidlink.macos`).
-  - **Android**: Generates an ECDSA P-256 (`secp256r1`) keypair and self-signed X.509 certificate inside hardware-backed **Android Keystore** (`"AndroidKeyStore"`).
-- **Mandatory Mutual TLS (mTLS)**:
-  - Both the TLS WebSocket Control Server (`47921`) and TLS TCP File Transfer Server (`47922`) enforce TLS 1.2/1.3 with **mandatory client certificate presentation** (`sec_protocol_options_set_peer_authentication_required(true)` on macOS; `SSLServerSocket.needClientAuth = true` on Android).
-  - Peer identity is bound directly to the **64-character uppercase SHA-256 digest of the peer's DER X.509 certificate** extracted from the live TLS handshake — never from unverified JSON claims.
+DroidLink connects your **Android** smartphone, **iPhone / iPad**, and **Apple Silicon Mac** strictly over local networks and USB-C. Every layer is engineered around **mutual cryptographic authentication, hardware-backed keys, zero cloud infrastructure, strict input validation, and explicit user-presence boundaries**.
 
 ---
 
-## 2. Explicit Pairing & Anti-MITM Verification
+## 1. Threat Model & Security Boundaries
 
-Unpaired peers cannot send clipboard, notification, call, SMS, or file transfer frames. Pairing requires one of two explicit user authorizations:
-
-1. **QR Code Out-of-Band Pairing (`droidlink://pair`)**:
-   - The QR code rendered on the Mac embeds the Mac's exact X.509 SHA-256 fingerprint (`fp`) and a freshly rotated 24-character cryptographic secret (`token`).
-   - Android verifies that the TLS server's certificate matches `fp` before sending `pair_request` with `HMAC-SHA256(token, clientFp + ":" + serverFp)`. Tokens rotate immediately upon use.
-2. **Interactive 6-Digit SAS Verification (Bonjour / mDNS)**:
-   - Both devices independently compute a deterministic 6-digit Short Authentication String (`SHA256(min(fpA, fpB) + ":" + max(fpA, fpB)) mod 1_000_000`) and require the receiving user to click **Trust & Pair**.
-
-Users can **Disconnect** or **Revoke Trust** (`pair_revoke`) from either Mac or Android at any time, immediately wiping pinned certificates.
-
----
-
-## 3. Network Boundary & Zero Shell Execution
-
-- **Private LAN & USB Loopback Enforcement**:
-  - Every IPv4 address is validated (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, or `127.0.0.1` for USB `adb forward`). Public Internet addresses, octal-leading octets (`010.x`), network `.0`, and broadcast `.255` addresses are rejected.
-- **Zero Remote Shell Execution**:
-  - DroidLink **never** executes arbitrary shell commands from network payloads.
-  - Local `adb`, `scrcpy`, and `/sbin/ping` invocations on macOS use `Process.executableURL` + argument arrays (`[String]`) with a sanitized environment — never `/bin/sh -c`.
-  - Bundled `adb` and `scrcpy` inside `DroidLink.app/Contents/Helpers` are verified against `SecStaticCodeCheckValidity` (`kSecCSCheckNestedCode`) before execution so tampered binaries refuse to launch.
+| Threat Scenario | DroidLink Mitigation |
+|---|---|
+| **Rogue device on shared / café / office Wi-Fi** | Mandatory **Mutual-TLS 1.3** (`needClientAuth = true`) with per-host 64-character `SHA-256` DER X.509 certificate pinning; unauthenticated connections are rejected at the TLS handshake before parsing any `protocolVersion: 2` frame. |
+| **Man-in-the-Middle (MITM) during initial pairing** | Out-of-band `dl2://` QR code carries exact `SHA-256` fingerprint + single-use 24-char HMAC token; Bonjour fallback enforces a deterministic 6-digit Short Authentication String (SAS) verified visually on both screens. |
+| **Multi-Mac compromise / lateral trust bleed** | Each paired Mac (`Home Mac`, `Office Mac`, etc.) stores an isolated trust record, independent certificate pin, and unique pairwise BLE beacon key; revoking one Mac never affects or exposes another. |
+| **Passive BLE tracking by third-party scanners** | BLE advertisements rotate every **15 minutes** using `Truncate64(HMAC-SHA256(pairwiseSecret, epoch))`; no static MAC or persistent device identifier is ever broadcast. |
+| **Unauthorized Mac unlock via BLE spoofing or replay** | Walk-away Auto-Lock uses RSSI hysteresis (`<-82 dBm` for 12s), while **Auto-Unlock** is never triggered by BLE RSSI alone — it requires an active mTLS session, a single-use 32-byte cryptographic nonce (TTL `30s`), and hardware **`BiometricPrompt`** / user-presence verification on the phone. |
+| **Malicious filenames, path traversal, or corrupted files** | All inbound filenames are sanitized against `/`, `\`, `..`, leading dots, ASCII control bytes, and Unicode bidi spoofing; files stream into `.part` files with per-chunk and full-file `SHA-256` verification, non-destructive `O_EXCL` collision renaming, and macOS `LSQuarantineTypeOtherDownload` tagging. |
+| **Clipboard password leakage** | macOS excludes `org.nspasteboard.ConcealedType` and `AutoGeneratedType` (1Password, Keychain, Bitwarden); Android 13+ excludes clips marked `ClipDescription.EXTRA_IS_SENSITIVE`. |
+| **Command injection / tampered helper binaries** | Zero remote shell execution (`/bin/sh -c` is never used). Local `adb`/`scrcpy` invocations pass explicit argument arrays and verify bundled binary signatures via `SecStaticCodeCheckValidity` (`kSecCSCheckNestedCode`). |
 
 ---
 
-## 4. File Transfer Safety & Directory Traversal Protection
+## 2. Cryptographic Identity & Mutual TLS 1.3 Pinning
 
-- **Filename Sanitization**:
-  - Incoming filenames are stripped of all path separators (`/`, `\`), parent references (`..`), leading dots (`.hidden`), ASCII control characters (`0x00–0x1F`, `0x7F–0x9F`), and Unicode bidi spoofing overrides (`U+202A–U+202E`, `U+2066–U+2069`).
-- **Non-Destructive Writes (`O_EXCL` & Collision Naming)**:
-  - Existing files in `Downloads` are **never overwritten**. Colliding names automatically increment (`report.pdf` → `report (2).pdf`).
-- **Streaming SHA-256 Verification & Cleanup**:
-  - Inbound files stream into temporary `.part` files while computing `SHA-256`. Any premature disconnect or SHA-256 mismatch immediately deletes the `.part` file before promotion.
-  - Completed downloads on macOS receive `LSQuarantineTypeOtherDownload` so Gatekeeper inspects executables/scripts normally.
+- **Hardware-Backed Keys (`ECDSA P-256` / `secp256r1`):**
+  - **Android:** Generates keypairs inside hardware-backed **`AndroidKeyStore`** (`IdentityStore.kt`) and exports a self-signed X.509 certificate + `SHA-256` fingerprint.
+  - **macOS & iOS:** Stores identities and pinned peer certificates in the platform **Keychain** (`kSecClassKey` / `kSecClassGenericPassword`, `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`) via `DroidLinkCore/Security`.
+- **Mandatory Mutual TLS on All Planes:**
+  - Control Plane WebSocket (`47921` Wi-Fi / `47931` USB ADB) and Parallel Data Plane TCP (`47922` Wi-Fi / `47932` USB ADB) enforce TLS 1.2/1.3 with mandatory client certificates.
+  - Peer identity is bound exclusively to the live TLS handshake's DER X.509 `SHA-256` digest — never to self-declared JSON fields.
+- **Instant Trust Revocation:**
+  - Either side can revoke trust (`pair_revoke`) at any time, immediately terminating sockets and purging pinned certificates and pairwise BLE secrets from Keychain / Keystore.
 
 ---
 
-## 5. Privacy & Zero Telemetry
+## 3. Keychain, Biometric Auto-Unlock & Local IPC Boundaries
 
-- **Sensitive Clipboard Protection**:
-  - macOS ignores `org.nspasteboard.ConcealedType` / `AutoGeneratedType` (1Password, Keychain, Bitwarden).
-  - Android 13+ ignores clips flagged with `ClipDescription.EXTRA_IS_SENSITIVE`.
-- **Zero Cloud, Zero Telemetry**:
-  - No account, no analytics, no crash reporting servers, and no background internet requests. All data stays strictly between your Mac and your Android phone.
+- **Biometric Auto-Unlock Boundary:**
+  - Unlocking a locked Mac is strictly opt-in and off by default.
+  - Even when enabled, BLE proximity (`> -62 dBm`) only initiates a challenge request. The Mac generates a fresh 32-byte random nonce (`expiresAt = now + 30s`, single-use), transmits it over pinned mTLS, and requires a valid `ECDSA P-256` signature unlocked by `BiometricPrompt` (`BIOMETRIC_STRONG | DEVICE_CREDENTIAL`) on Android.
+  - DroidLink never stores your macOS login password in plaintext on Android or iOS.
+- **Native macOS Extension & Driver IPC Boundaries:**
+  - **CoreMediaIO Camera Extension (`com.droidlink.macos.camera-extension`):** Runs sandboxed as a macOS System Extension reading strictly bounded YUV/BGRA pixel frames from `SharedFrameIPC` — no network sockets or file system access inside the extension.
+  - **CoreAudio HAL Virtual Mic (`DroidLinkAudio.driver`):** Runs inside `coreaudiod` reading strictly bounded 48 kHz PCM float samples from a fixed-size lock-free POSIX shared ring buffer (`DroidLinkAudioSharedRing.h`) — zero heap allocation or IPC parsing on the real-time audio thread.
+- **Network Boundary Enforcement:**
+  - All peer endpoints are strictly validated against private RFC 1918 LAN ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) and USB loopback (`127.0.0.1`). Public Internet IPs, octal-obfuscated octets, network `.0`, and broadcast `.255` addresses are rejected.
+
+---
+
+## 4. Zero Cloud & Zero Telemetry
+
+DroidLink has **no backend servers, no user accounts, no analytics SDKs, and no crash-reporting endpoints**. All clipboard snippets, notifications, SMS/call states, quick notes, photos, audio, and video streams remain strictly on your local LAN or USB cable.
+
+---
+
+## 5. Supported Versions
+
+| Version | Supported |
+|---|---|
+| `2.5.x` | Yes (Active security & feature releases) |
+| `< 2.5.0` | No — please upgrade to `v2.5.0` |
+
+---
+
+## 6. Reporting a Vulnerability
+
+If you discover a security vulnerability in DroidLink (Android, macOS, iOS, `DroidLinkCore`, Camera Extension, or Audio HAL driver), please report it responsibly **without** opening a public GitHub issue:
+
+1. **Private Report:** Use **GitHub Security Advisories** (**Security → Advisories → Report a vulnerability**) on this repository, or contact maintainer **Vaibhav Tripathi** directly via GitHub profile channels with subject `[SECURITY] DroidLink v2.5.0`.
+2. **What to Include:**
+   - Affected platform(s) and version (`Android`, `macOS`, `iOS`, `DroidLinkCore`)
+   - Step-by-step reproduction steps or proof-of-concept
+   - Impact assessment (e.g., auth bypass, local privilege escalation, memory safety in C11 Audio HAL)
+3. **Response Timeline:**
+   - Initial acknowledgement within **72 hours**
+   - Triage & remediation plan within **7 days**
+   - Coordinated disclosure after a patch release is verified across affected platforms

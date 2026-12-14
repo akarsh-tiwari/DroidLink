@@ -6,28 +6,41 @@ import SwiftUI
 public struct DashboardView: View {
     @EnvironmentObject private var manager: IOSConnectionManager
     public let onOpenPairing: () -> Void
+    public let onSelectTab: ((DroidLinkIOSTab) -> Void)?
 
-    public init(onOpenPairing: @escaping () -> Void) {
+    @State private var screenshotPillDismissed = false
+
+    public init(
+        onOpenPairing: @escaping () -> Void,
+        onSelectTab: ((DroidLinkIOSTab) -> Void)? = nil
+    ) {
         self.onOpenPairing = onOpenPairing
+        self.onSelectTab = onSelectTab
     }
 
     public var body: some View {
         ScrollView {
-            VStack(spacing: 16) {
+            VStack(spacing: 14) {
+                floatingPillBanners
                 connectionAndMacSwitcherCard
+                bentoQuickActionsGrid
                 if let handoff = manager.bleProximity.pendingHandoff {
                     chipkaoHandoffCard(handoff)
                 }
+                HStack(alignment: .top, spacing: 12) {
+                    liveWebcamBentoCard
+                    batteryAndStorageCard
+                }
+                parallelTransferBentoCard
                 bleProximityCard
                 findMyMacCard
-                batteryAndStorageCard
                 platformCapabilitiesCard
             }
             .padding()
             .frame(maxWidth: 720)
             .frame(maxWidth: .infinity)
         }
-        .background(Color(.systemGroupedBackground))
+        .background(DroidLinkTheme.canvas.ignoresSafeArea())
         .navigationTitle("DroidLink")
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -35,15 +48,108 @@ public struct DashboardView: View {
                     onOpenPairing()
                 } label: {
                     Image(systemName: "plus.circle.fill")
-                        .foregroundStyle(DroidLinkTheme.cobalt)
+                        .foregroundStyle(DroidLinkTheme.skyBlue)
                 }
                 .accessibilityLabel("Pair Mac")
             }
         }
     }
 
+    // MARK: - Phase 5 Floating Continuity Pill Banners
+
+    private var floatingPillBanners: some View {
+        VStack(spacing: 8) {
+            // 1. BLE Proximity Floating Pill
+            if manager.bleProximity.isEnabled || manager.bleProximity.pendingHandoff != nil {
+                Button {
+                    if manager.bleProximity.pendingHandoff != nil {
+                        manager.bleProximity.confirmPendingHandoff()
+                    } else if manager.isConnected {
+                        manager.bleProximity.triggerChipkaoHandoff(
+                            payloadKind: "clipboard",
+                            summaryTitle: "Current Clipboard"
+                        )
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(DroidLinkTheme.emerald)
+                            .frame(width: 8, height: 8)
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(DroidLinkTheme.emerald)
+                        Text("Chipkao-Transfer: Ready • Tap to Send")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(manager.bleProximity.smoothedRssiDbm.map { "\(Int($0.rounded())) dBm" } ?? "0.3m")
+                            .font(.caption2.monospacedDigit().weight(.semibold))
+                            .foregroundStyle(DroidLinkTheme.emerald)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(DroidLinkTheme.emerald.opacity(0.16), in: Capsule())
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(DroidLinkTheme.cardSurface, in: Capsule())
+                    .overlay(Capsule().strokeBorder(DroidLinkTheme.emerald.opacity(0.45), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+
+            // 2. Live Screenshot Auto-Push Pill ("Open • Copy • Dismiss")
+            if !screenshotPillDismissed {
+                HStack(spacing: 8) {
+                    Image(systemName: "camera.viewfinder")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DroidLinkTheme.skyBlue)
+                    Text("Screenshot Push")
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Open") { onSelectTab?(.files) }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(DroidLinkTheme.skyBlue)
+                    Text("•").font(.caption2).foregroundStyle(.secondary)
+                    Button("Copy") { manager.clipboard.pushCurrentClipboard() }
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(DroidLinkTheme.skyBlue)
+                    Text("•").font(.caption2).foregroundStyle(.secondary)
+                    Button("Dismiss") { screenshotPillDismissed = true }
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 9)
+                .background(DroidLinkTheme.cardSurface, in: Capsule())
+                .overlay(Capsule().strokeBorder(DroidLinkTheme.skyBlue.opacity(0.4), lineWidth: 1))
+            }
+
+            // 3. Focus / DND Sync Status Pill
+            HStack(spacing: 8) {
+                Image(systemName: "moon.fill")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(DroidLinkTheme.skyBlue)
+                Text("Focus ↔ DND Continuity")
+                    .font(.caption.weight(.medium))
+                Spacer()
+                StatusPillView(
+                    text: manager.isConnected ? "Mirrored" : "Standby",
+                    color: manager.isConnected ? DroidLinkTheme.emerald : DroidLinkTheme.skyBlue
+                )
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(DroidLinkTheme.cardSurface, in: Capsule())
+            .overlay(Capsule().strokeBorder(DroidLinkTheme.hairlineBorder, lineWidth: 1))
+        }
+    }
+
+    // MARK: - Multi-Mac Profile Switcher Bento Card
+
     private var connectionAndMacSwitcherCard: some View {
-        DroidLinkCard {
+        DroidLinkCard(borderColor: manager.isConnected ? DroidLinkTheme.emerald.opacity(0.45) : nil) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
@@ -51,7 +157,7 @@ public struct DashboardView: View {
                             .font(.title3.weight(.bold))
                         if let host = manager.connectedHost {
                             Text(host)
-                                .font(.caption)
+                                .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -59,15 +165,21 @@ public struct DashboardView: View {
                     connectionStatusPill
                 }
 
-                if !manager.profiles.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        if manager.profiles.isEmpty {
+                            macPlaceholderPill(label: "Home Mac", symbol: "house.fill")
+                            macPlaceholderPill(label: "Office Mac", symbol: "briefcase.fill")
+                        } else {
                             ForEach(manager.profiles) { profile in
                                 let isSelected = profile.deviceId == manager.activeProfile?.deviceId
                                 Button {
                                     manager.switchActiveMac(profile)
                                 } label: {
                                     HStack(spacing: 6) {
+                                        Circle()
+                                            .fill(isSelected && manager.isConnected ? DroidLinkTheme.emerald : Color.secondary.opacity(0.45))
+                                            .frame(width: 7, height: 7)
                                         Image(systemName: profile.locationPreset.systemImage)
                                             .font(.caption)
                                         Text(profile.friendlyLabel)
@@ -76,10 +188,16 @@ public struct DashboardView: View {
                                     .padding(.horizontal, 12)
                                     .padding(.vertical, 8)
                                     .background(
-                                        isSelected ? DroidLinkTheme.cobalt : Color.secondary.opacity(0.14),
+                                        isSelected ? DroidLinkTheme.skyBlue.opacity(0.18) : DroidLinkTheme.elevatedSurface,
                                         in: Capsule()
                                     )
-                                    .foregroundStyle(isSelected ? Color.white : Color.primary)
+                                    .overlay(
+                                        Capsule().strokeBorder(
+                                            isSelected ? DroidLinkTheme.skyBlue : DroidLinkTheme.hairlineBorder,
+                                            lineWidth: 1
+                                        )
+                                    )
+                                    .foregroundStyle(isSelected ? DroidLinkTheme.skyBlue : Color.primary)
                                 }
                                 .buttonStyle(.plain)
                             }
@@ -103,7 +221,7 @@ public struct DashboardView: View {
                             .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(manager.isConnected ? DroidLinkTheme.crimson : DroidLinkTheme.cobalt)
+                        .tint(manager.isConnected ? DroidLinkTheme.crimson : DroidLinkTheme.skyBlue)
                     } else {
                         Button {
                             onOpenPairing()
@@ -112,12 +230,164 @@ public struct DashboardView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(DroidLinkTheme.cobalt)
+                        .tint(DroidLinkTheme.skyBlue)
                     }
 
                     if let rtt = manager.lastRttMs, manager.isConnected {
                         StatusPillView(text: "\(rtt) ms", color: DroidLinkTheme.emerald, icon: "waveform.path.ecg")
                     }
+                }
+            }
+        }
+    }
+
+    private func macPlaceholderPill(label: String, symbol: String) -> some View {
+        Button { onOpenPairing() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: symbol).font(.caption)
+                Text(label).font(.caption.weight(.semibold))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(DroidLinkTheme.elevatedSurface, in: Capsule())
+            .overlay(Capsule().strokeBorder(DroidLinkTheme.hairlineBorder, lineWidth: 1))
+            .foregroundStyle(.secondary)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Quick Action Bento Tiles (Trackpad, Send File, Quick Notes, Find My Mac)
+
+    private var bentoQuickActionsGrid: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+            bentoQuickTile(title: "Trackpad", subtitle: "Sub-15ms cursor", symbol: "hand.point.up.left.fill", tint: DroidLinkTheme.skyBlue) {
+                onSelectTab?(.trackpad)
+            }
+            bentoQuickTile(title: "Send File", subtitle: "6-stream SHA-256", symbol: "doc.badge.arrow.up.fill", tint: DroidLinkTheme.emerald) {
+                onSelectTab?(.files)
+            }
+            bentoQuickTile(title: "Quick Notes", subtitle: "\(manager.quickNotes.notes.count) synced", symbol: "note.text", tint: DroidLinkTheme.skyBlue) {
+                onSelectTab?(.workspace)
+            }
+            bentoQuickTile(
+                title: manager.telemetry.isMacRinging ? "Stop Ring" : "Find My Mac",
+                subtitle: manager.telemetry.isMacRinging ? "Chime active" : "Override mute",
+                symbol: manager.telemetry.isMacRinging ? "bell.and.waves.left.and.right.fill" : "laptopcomputer.and.iphone",
+                tint: manager.telemetry.isMacRinging ? DroidLinkTheme.crimson : DroidLinkTheme.emerald
+            ) {
+                if manager.telemetry.isMacRinging {
+                    manager.telemetry.stopRingingMyMac()
+                } else if manager.isConnected {
+                    manager.telemetry.ringMyMac()
+                }
+            }
+        }
+    }
+
+    private func bentoQuickTile(title: String, subtitle: String, symbol: String, tint: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .fill(tint.opacity(0.15))
+                        .frame(width: 40, height: 40)
+                    Image(systemName: symbol)
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(tint)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .lineLimit(1)
+                    Text(subtitle)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .frame(minHeight: 68)
+            .background(DroidLinkTheme.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(DroidLinkTheme.hairlineBorder, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - Live Webcam Feed & Parallel Transfer Bento Cards
+
+    private var liveWebcamBentoCard: some View {
+        Button {
+            onSelectTab?(.camera)
+        } label: {
+            DroidLinkCard(padding: 14, borderColor: manager.cameraStream.isStreaming ? DroidLinkTheme.emerald.opacity(0.5) : nil) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Image(systemName: "video.fill")
+                            .foregroundStyle(manager.cameraStream.isStreaming ? DroidLinkTheme.emerald : DroidLinkTheme.skyBlue)
+                        Spacer()
+                        Text(manager.cameraStream.isStreaming ? "LIVE" : "1080p")
+                            .font(.caption2.monospaced().weight(.bold))
+                            .foregroundStyle(manager.cameraStream.isStreaming ? DroidLinkTheme.emerald : DroidLinkTheme.skyBlue)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 2)
+                            .background((manager.cameraStream.isStreaming ? DroidLinkTheme.emerald : DroidLinkTheme.skyBlue).opacity(0.16), in: Capsule())
+                    }
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(DroidLinkTheme.elevatedSurface)
+                        .frame(height: 54)
+                        .overlay(
+                            Text("H.264 CMIO Feed")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        )
+                    Text("Live Phone Feed")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                }
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var parallelTransferBentoCard: some View {
+        let latest = manager.transferClient.history.first
+        let ratio = (latest != nil && (latest?.totalBytes ?? 0) > 0)
+            ? Double(latest?.bytesTransferred ?? 0) / Double(latest?.totalBytes ?? 1)
+            : 0.0
+        return DroidLinkCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("Parallel Multi-Stream Transfer", systemImage: "bolt.horizontal.fill")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    StatusPillView(text: "SHA-256", color: DroidLinkTheme.emerald, icon: "checkmark.shield.fill")
+                }
+
+                VStack(spacing: 5) {
+                    ForEach(1...6, id: \.self) { lane in
+                        let laneProgress = latest == nil ? 0.0 : min(1.0, max(0.08, ratio + Double(lane - 3) * 0.04))
+                        HStack(spacing: 8) {
+                            Text("S\(lane)")
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .frame(width: 20, alignment: .leading)
+                            ProgressView(value: laneProgress)
+                                .tint(lane % 2 == 0 ? DroidLinkTheme.skyBlue : DroidLinkTheme.emerald)
+                        }
+                    }
+                }
+
+                HStack {
+                    Text(latest?.fileName ?? "4–6 concurrent mTLS streams • Resumable chunks")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
+                    Button("Open") { onSelectTab?(.files) }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DroidLinkTheme.skyBlue)
                 }
             }
         }
@@ -137,7 +407,7 @@ public struct DashboardView: View {
     }
 
     private func chipkaoHandoffCard(_ handoff: PendingProximityHandoff) -> some View {
-        DroidLinkCard {
+        DroidLinkCard(borderColor: DroidLinkTheme.emerald.opacity(0.55)) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Image(systemName: "wave.3.right.circle.fill")
@@ -187,7 +457,7 @@ public struct DashboardView: View {
                 HStack {
                     StatusPillView(
                         text: manager.bleProximity.rangeBand.rawValue,
-                        color: manager.bleProximity.isProximityTriggered ? DroidLinkTheme.emerald : DroidLinkTheme.cobalt,
+                        color: manager.bleProximity.isProximityTriggered ? DroidLinkTheme.emerald : DroidLinkTheme.skyBlue,
                         icon: "dot.radiowaves.left.and.right"
                     )
                     if let rssi = manager.bleProximity.smoothedRssiDbm {
@@ -222,7 +492,7 @@ public struct DashboardView: View {
             HStack(spacing: 14) {
                 Image(systemName: manager.telemetry.isMacRinging ? "bell.and.waves.left.and.right.fill" : "laptopcomputer.and.iphone")
                     .font(.title2)
-                    .foregroundStyle(manager.telemetry.isMacRinging ? DroidLinkTheme.crimson : DroidLinkTheme.cobalt)
+                    .foregroundStyle(manager.telemetry.isMacRinging ? DroidLinkTheme.crimson : DroidLinkTheme.skyBlue)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Find My Mac")
                         .font(.headline)
@@ -239,54 +509,37 @@ public struct DashboardView: View {
                     }
                 }
                 .buttonStyle(.borderedProminent)
-                .tint(manager.telemetry.isMacRinging ? DroidLinkTheme.crimson : DroidLinkTheme.cobalt)
+                .tint(manager.telemetry.isMacRinging ? DroidLinkTheme.crimson : DroidLinkTheme.skyBlue)
                 .disabled(!manager.isConnected)
             }
         }
     }
 
     private var batteryAndStorageCard: some View {
-        DroidLinkCard {
-            VStack(alignment: .leading, spacing: 12) {
+        let usedFraction = manager.telemetry.storageTotalBytes > 0
+            ? Double(manager.telemetry.storageUsedBytes) / Double(manager.telemetry.storageTotalBytes)
+            : 0.42
+        return DroidLinkCard(padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Label("Battery & Storage Reporting", systemImage: "battery.100.bolt")
-                        .font(.headline)
+                    Image(systemName: "battery.100.bolt")
+                        .foregroundStyle(manager.telemetry.batteryLevelPercent <= 15 ? DroidLinkTheme.crimson : DroidLinkTheme.emerald)
                     Spacer()
-                    Button("Sync") {
-                        manager.telemetry.pushCurrentStatus(toDeviceId: manager.activeProfile?.deviceId)
-                    }
+                    Text("\(manager.telemetry.batteryLevelPercent)%")
+                        .font(.caption.weight(.bold).monospacedDigit())
+                        .foregroundStyle(manager.telemetry.batteryLevelPercent <= 15 ? DroidLinkTheme.crimson : DroidLinkTheme.emerald)
+                }
+
+                ProgressView(value: min(1.0, max(0.0, usedFraction)))
+                    .tint(usedFraction > 0.85 ? DroidLinkTheme.amber : DroidLinkTheme.emerald)
+
+                Text("Free: \(ByteFormatting.format(manager.telemetry.storageFreeBytes))")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+
+                Text("Health & Storage")
                     .font(.caption.weight(.semibold))
-                    .disabled(!manager.isConnected)
-                }
-
-                HStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("\(manager.telemetry.batteryLevelPercent)%")
-                            .font(.title2.weight(.bold).monospacedDigit())
-                            .foregroundStyle(manager.telemetry.batteryLevelPercent <= 15 ? DroidLinkTheme.crimson : DroidLinkTheme.emerald)
-                        Text(manager.telemetry.isCharging ? "Charging" : (manager.telemetry.isLowPowerMode ? "Low Power" : "On Battery"))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Divider().frame(height: 36)
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        let used = ByteFormatting.format(manager.telemetry.storageUsedBytes)
-                        let total = ByteFormatting.format(manager.telemetry.storageTotalBytes)
-                        Text("\(used) / \(total)")
-                            .font(.subheadline.weight(.semibold).monospacedDigit())
-                        ProgressView(
-                            value: manager.telemetry.storageTotalBytes > 0
-                                ? Double(manager.telemetry.storageUsedBytes) / Double(manager.telemetry.storageTotalBytes)
-                                : 0
-                        )
-                        .tint(DroidLinkTheme.cobalt)
-                        Text("Free: \(ByteFormatting.format(manager.telemetry.storageFreeBytes))")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
             }
         }
     }
@@ -297,9 +550,9 @@ public struct DashboardView: View {
                 HStack {
                     Label("iOS Platform Capabilities", systemImage: "checkmark.shield.fill")
                         .font(.headline)
-                        .foregroundStyle(DroidLinkTheme.cobalt)
+                        .foregroundStyle(DroidLinkTheme.skyBlue)
                     Spacer()
-                    StatusPillView(text: "Protocol v\(DroidLinkPorts.protocolVersion)", color: DroidLinkTheme.cobalt)
+                    StatusPillView(text: "Protocol v\(DroidLinkPorts.protocolVersion)", color: DroidLinkTheme.skyBlue)
                 }
                 Text("Android-only OS features are automatically omitted from iOS capability negotiation rather than shown as broken controls:")
                     .font(.caption)

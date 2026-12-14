@@ -88,8 +88,8 @@ struct DashboardView: View {
     @ObservedObject var controller: DashboardWindowController
     @EnvironmentObject private var state: AppState
 
-    private let cobaltAccent = Color(red: 0.15, green: 0.39, blue: 0.92)
-    private let emeraldAccent = Color(red: 0.06, green: 0.72, blue: 0.50)
+    private let cobaltAccent = ContinuityTheme.skyBlue
+    private let emeraldAccent = ContinuityTheme.emerald
 
     var body: some View {
         NavigationSplitView {

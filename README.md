@@ -1,215 +1,336 @@
 # DroidLink `v2.5.0`
 
-> **Your Android. Your Mac. One Ecosystem.**
+> **Your Android. Your iPhone. Your Mac. One Zero-Cloud Continuity Ecosystem.**
 
-![Version](https://img.shields.io/badge/version-2.5.0-2563EB?style=for-the-badge)
-![License](https://img.shields.io/badge/license-Source--Available_Dual_v1.0-10B981?style=for-the-badge)
-![macOS](https://img.shields.io/badge/macOS-14%2B_Apple_Silicon-1E293B?style=for-the-badge&logo=apple)
-![Android](https://img.shields.io/badge/Android-12%2B_(API_31%E2%80%9335)-0F172A?style=for-the-badge&logo=android)
-![Security](https://img.shields.io/badge/Security-Mutual--TLS_1.3_%7C_Zero_Cloud-059669?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-2.5.0-38BDF8?style=for-the-badge)
+![Platforms](https://img.shields.io/badge/Platforms-Android_%E2%80%A2_macOS_%E2%80%A2_iOS-0B0F17?style=for-the-badge)
+![Security](https://img.shields.io/badge/Security-mTLS_1.3_%2B_BLE-10B981?style=for-the-badge)
+![Protocol](https://img.shields.io/badge/Protocol-v2-1E293B?style=for-the-badge)
+![License](https://img.shields.io/badge/License-Source--Available_Dual_v1.0-059669?style=for-the-badge)
 
-![DroidLink v2.5.0 Continuity Overview](docs/images/01-hero-banner.png)
-
-**DroidLink** is a native **macOS + Android Continuity Ecosystem** engineered for Apple Silicon Macs (macOS 14+) and Android smartphones (Android 12+ / API 31–35). Created by **Vaibhav Tripathi**, DroidLink delivers AirDrop-grade file and folder transfers, Universal Clipboard history, live notification mirroring, inline SMS threads, incoming call control, Keynote/media remote, hardware H.264 Virtual Camera & Mic streaming, Find My Phone, and a browser-based Web Companion — **with zero cloud servers, zero accounts, zero telemetry, and end-to-end Mutual-TLS 1.3 security**.
+**DroidLink v2.5.0** is a native **Android + macOS + iOS Continuity Ecosystem** created by **Vaibhav Tripathi**. Engineered with **zero cloud servers, zero accounts, zero telemetry, hardware-backed Mutual-TLS 1.3, and `protocolVersion: 2`**, DroidLink delivers 20 tightly integrated continuity features: a native macOS CoreMediaIO Virtual Webcam, a zero-driver CoreAudio HAL Virtual Microphone, BLE proximity `"Chipkao-Transfer"` & biometric Auto-Lock/Unlock, 6-stream parallel SHA-256 chunked file transfers, Multi-Mac profile switching, Universal Clipboard with pinned items & file copy-paste, wireless precision trackpad, Focus ↔ Do Not Disturb sync, reverse Mac-to-phone audio streaming, scheduled nighttime photo backup, and a native SwiftUI iOS companion app powered by the shared `DroidLinkCore` Swift Package.
 
 ---
 
 ## Table of Contents
 
-1. [What's New in v2.5.0](#whats-new-in-v250)
-2. [Zero-Cloud Mutual-TLS 1.3 Architecture](#zero-cloud-mutual-tls-13-architecture)
-3. [Feature-by-Feature Breakdown (Android & macOS)](#feature-by-feature-breakdown-android--macos)
-4. [Installation & Setup Guide](#installation--setup-guide)
-5. [Keyboard Shortcuts & Ports Reference](#keyboard-shortcuts--ports-reference)
-6. [Troubleshooting](#troubleshooting)
-7. [Contributing & Community](#contributing--community)
-8. [License, Attribution & Commercial Royalty Terms](#license-attribution--commercial-royalty-terms)
+1. [20-Feature Cross-Platform Matrix](#20-feature-cross-platform-matrix)
+2. [Feature Showcase (20 Visual Previews)](#feature-showcase-20-visual-previews)
+3. [System Architecture (Protocol v2 & mTLS 1.3)](#system-architecture-protocol-v2--mtls-13)
+4. [Build & Installation Guide](#build--installation-guide)
+5. [Permissions & Troubleshooting](#permissions--troubleshooting)
+6. [Documentation & Security](#documentation--security)
+7. [License, Attribution & Commercial Royalty Terms](#license-attribution--commercial-royalty-terms)
 
 ---
 
-## What's New in v2.5.0
+## 20-Feature Cross-Platform Matrix
 
-- **In-App Onboarding & License Credits:** Native **"What's New in DroidLink v2.5.0"** sheet on Android & macOS (`last_seen_version == "2.5.0"`), reopenable anytime from **Settings → What's New**, plus a dedicated **License & Credits** section.
-- **Protocol v2 (`protocol/protocol-spec-v2.json`):** Typed JSON control envelopes (`ProtocolV2.swift` / `ProtocolV2.kt`) across 9 synchronized continuity modules.
-- **Fast CameraX + ML Kit QR Pairing (`dl2://`):** Sub-second center-crop barcode scanning with haptic feedback and atomic SHA-256 certificate pin updates on re-pair.
-- **Dual-Engine Auto-Reconnect:** Seamless USB ADB (`127.0.0.1:47931/47932`) + Wi-Fi 5GHz (`47921/47922`) failover with `2s → 4s → 8s` backoff and instant network/Bonjour triggers.
-- **Web Companion (`:47980`):** Zero-install local browser portal on macOS for iPhone, iPad, Windows, or Linux file & clipboard sharing.
-- **Virtual A/V Bridge, Slide Remote & Find My Phone:** Stream 1080p hardware H.264 video + 48 kHz PCM audio, drive Keynote/PowerPoint presentations, and ring silent Android phones with full-screen lockscreen alert + LED torch strobe.
-
----
-
-## Zero-Cloud Mutual-TLS 1.3 Architecture
-
-![Mutual-TLS 1.3 Architecture](docs/images/02-architecture-tls.png)
-
-Every byte exchanged between Mac and Android stays inside your local Wi-Fi LAN or USB cable:
-
-1. **Hardware-Backed ECDSA P-256 Identity:**
-   - **Android:** Generates an ECDSA P-256 keypair inside `AndroidKeyStore` (`IdentityStore.kt`) and exports its self-signed X.509 certificate + SHA-256 fingerprint.
-   - **macOS:** Stores the local identity and pinned Android certificates in the macOS Keychain (`DroidLinkKeychain.swift` + `DeviceTrustStore.swift`).
-2. **Strict Mutual-TLS 1.3 Certificate Pinning:**
-   - Both endpoints enforce client and server X.509 certificates (`needClientAuth = true`) on Control Plane WebSockets (`47921` / `47931`) and Data Plane TCP streams (`47922` / `47932`).
-   - Unknown or mismatched SHA-256 certificate fingerprints are rejected immediately before any payload is processed.
-3. **Ephemeral Forward-Secret Payload Sealing & Path Guards:**
-   - Sensitive clipboard updates are sealed via `SessionCipher` (AES-GCM), and all incoming file offers validate relative paths against traversal (`..`, symlinks, null bytes) and verify `SHA-256` digests before committing to disk.
-
----
-
-## Feature-by-Feature Breakdown (Android & macOS)
-
-### 1. macOS Translucent Menu Bar & Continuity Dashboard
-
-![macOS Menu Bar & Continuity Dashboard](docs/images/03-macos-menubar.png)
-
-- **macOS (`MenuBarPopoverView.swift`, `DashboardWindow.swift`, `DroidLinkApp.swift`):** Built with SwiftUI and `NSVisualEffectView` (`.ultraThinMaterial`). Features a multi-device switcher, live circular battery ring, USB/Wi-Fi latency pill, drag-and-drop AirDrop target, and 1-click tiles for Screen Mirroring, Files, Clipboard, Virtual Cam, Slide Remote, and Find My Phone.
-- **Native Finder Integration:** Drag files onto `DroidLink.app`, use **Finder → Quick Actions / Services → Send to Android with DroidLink**, or drag Android files straight out of the dashboard via file promises.
+| # | Feature | Android (12–15) | macOS (14+ Apple Silicon) | iOS (16+ iPhone / iPad) | Notes |
+|---:|---|:---:|:---:|:---:|---|
+| 1 | **Native macOS Virtual Webcam** | Sender (CameraX H.264) | CMIO System Extension | Sender (AVFoundation H.264) | Native `"DroidLink Virtual Camera"` in Zoom, Meet, Teams & OBS |
+| 2 | **BLE Proximity "Chipkao-Transfer"** | Zero-Location BLE | CoreBluetooth Radar | CoreBluetooth Radar | Rotating 15m HMAC beacons (`0.3m • Tap to Send`) |
+| 3 | **Parallel 6-Stream Chunked Transfer** | Room Resume Bitmap | SQLite3 + mTLS TCP | SQLite3 + Share Extension | Per-stream progress, `SHA-256`, Pause/Resume & History |
+| 4 | **Per-App Notification Filter** | Launcher App Rules | Mirror & Toggle Sync | — *(iOS sandbox)* | Allow WhatsApp/Slack/Telegram, mute noisy apps |
+| 5 | **Mac Dialer & Synced Call Log** | Telephony / Telecom | Dialpad & Call History | — *(iOS sandbox)* | Incoming, Outgoing & Missed call sync + Answer/Decline |
+| 6 | **Wireless Trackpad & Keyboard** | Full-Screen Touchpad | `CGEvent` Host Injector | Full-Screen Touchpad | Multi-touch gestures + macOS shortcut bar (`Cmd+C/V/Tab`, `Esc`) |
+| 7 | **Android Material You Home Widget** | Jetpack Glance Widget | Target Host | — *(Android widget)* | 1-tap Send File, Push Clipboard, Ring Mac & live battery |
+| 8 | **Bidirectional Focus ↔ DND Sync** | Notification Policy | Focus Shortcuts Sync | — *(iOS Focus native)* | Instant mirror with loop-prevention sequence tokens |
+| 9 | **Reverse Audio Streaming (Mac → Phone)** | Low-Latency `AudioTrack` | `ScreenCaptureKit` Audio | — *(Android audio sink)* | Listen to Mac system audio on phone speaker/earphones |
+| 10 | **Native Virtual Mic (Zero External Drivers)** | 48 kHz PCM Stream | CoreAudio HAL `.driver` | 48 kHz PCM Stream | Built-in `DroidLinkAudio.driver` — no BlackHole needed |
+| 11 | **Battery (<15%) & Storage Dashboard** | Telemetry Reporter | Alert + Storage Gauge | Battery & Storage View | Cycle-throttled `<15%` critical alert + category breakdown |
+| 12 | **Universal Clipboard (Pinned & Files)** | Focus / Tile / ProcessText | `NSPasteboard` (25 items) | Clipboard Sync + Pinned | Concealed/sensitive password clips strictly excluded |
+| 13 | **Find My Mac** | 1-Tap `"Ring My Mac"` | Full-Screen Chime Overlay | 1-Tap `"Ring My Mac"` | Overrides mute safely with `"Found It / Stop"` button |
+| 14 | **Rich Notification Inline Actions** | `RemoteInput` Executor | Reply / Read / Archive | — *(iOS sandbox)* | Reply to chats directly from macOS notification banners |
+| 15 | **BLE Auto-Lock & Biometric Auto-Unlock** | `BiometricPrompt` Signer | Hysteresis Policy Host | Proximity Lock Monitor | Walk-away lock (`<-82 dBm`, 12s) + nonce biometric unlock |
+| 16 | **Live Screenshot Auto-Push** | `MediaStore` Observer | Corner Preview Toast | Manual Share Sheet | Instant Mac toast: **Open • Copy • Save • Dismiss** |
+| 17 | **Multi-Mac Pairing & Profile Switcher** | `Home Mac` / `Office Mac` | Independent mTLS Host | `Home Mac` / `Office Mac` | Isolated ECDSA P-256 certificate pins per paired Mac |
+| 18 | **Shared Real-Time Quick Notes** | Live Compose Scratchpad | Live SwiftUI Scratchpad | Live SwiftUI Scratchpad | Bidirectional conflict-safe scratchpad synced over mTLS |
+| 19 | **Scheduled Nighttime Auto Photo Backup** | `WorkManager` (11PM–6AM) | Incremental Receiver | `BGProcessingTask` | Runs strictly on unmetered Wi-Fi + Charging |
+| 20 | **Native iOS Companion & Share Extension** | Companion Peer | Companion Host | SwiftUI App + `.appex` | Powered by shared `DroidLinkCore` Swift Package |
 
 ---
 
-### 2. Android Material 3 Dashboard & Quick Actions
+## Feature Showcase (20 Visual Previews)
 
-![Android Material 3 Dashboard](docs/images/04-android-dashboard.png)
+> All 20 previews are generated directly from the unified DroidLink v2.5.0 Obsidian-Slate design system (`scripts/generate_showcase_assets.py`).
 
-- **Android (`DashboardScreen.kt`, `Theme.kt`, `WhatsNewSheet.kt`):** Adaptive Material 3 & Pure Obsidian AMOLED UI with live mTLS tunnel telemetry, one-tap **Send Files / Folders**, **Send Clipboard**, **Latest Screenshot**, **Slide & Media Remote**, **Permission Health**, and **What's New in v2.5.0**.
-- **Zero-Open Share Sheet & Quick Tile:** Share directly from Gallery/Files (`InstantShareActivity`) or push selected text (`ClipboardSyncActivity`) and Quick Settings Tile (`MacConnectTileService` / `DroidLinkClipboardTileService`).
+### 1. Core Hardware & Media Continuity
+
+<table>
+  <tr>
+    <td width="50%">
+      <strong>01 · Native macOS Virtual Webcam (CMIO Extension)</strong><br/>
+      <img src="docs/assets/features/01-virtual-webcam.png" alt="01 Native macOS Virtual Webcam" width="100%"/>
+    </td>
+    <td width="50%">
+      <strong>09 · Reverse Audio Streaming (Mac → Phone)</strong><br/>
+      <img src="docs/assets/features/09-reverse-audio-streaming.png" alt="09 Reverse Audio Streaming" width="100%"/>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>10 · Native Virtual Mic (CoreAudio HAL — No BlackHole)</strong><br/>
+      <img src="docs/assets/features/10-native-virtual-mic.png" alt="10 Native Virtual Mic" width="100%"/>
+    </td>
+    <td width="50%">
+      <strong>11 · Low-Battery Alert (&lt;15%) &amp; Storage Dashboard</strong><br/>
+      <img src="docs/assets/features/11-battery-storage-dashboard.png" alt="11 Battery and Storage Dashboard" width="100%"/>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>16 · Live Screenshot Auto-Push Toast</strong><br/>
+      <img src="docs/assets/features/16-screenshot-auto-push.png" alt="16 Live Screenshot Auto-Push" width="100%"/>
+    </td>
+    <td width="50%">
+      <strong>19 · Scheduled Nighttime Auto Photo Backup</strong><br/>
+      <img src="docs/assets/features/19-scheduled-auto-backup.png" alt="19 Scheduled Nighttime Auto Photo Backup" width="100%"/>
+    </td>
+  </tr>
+</table>
+
+### 2. High-Speed Transfers, Proximity & Multi-Mac Pairing
+
+<table>
+  <tr>
+    <td width="50%">
+      <strong>02 · BLE Proximity "Chipkao-Transfer" (0.3m Radar)</strong><br/>
+      <img src="docs/assets/features/02-ble-chipkao-transfer.png" alt="02 BLE Proximity Chipkao-Transfer" width="100%"/>
+    </td>
+    <td width="50%">
+      <strong>03 · Parallel 6-Stream Chunked Transfer + SHA-256</strong><br/>
+      <img src="docs/assets/features/03-parallel-chunked-transfer.png" alt="03 Parallel 6-Stream Chunked Transfer" width="100%"/>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>12 · Universal Clipboard Pinned Snippets &amp; File Copy-Paste</strong><br/>
+      <img src="docs/assets/features/12-clipboard-pinned-files.png" alt="12 Universal Clipboard Pinned Snippets and Files" width="100%"/>
+    </td>
+    <td width="50%">
+      <strong>17 · Multi-Mac Pairing &amp; Profile Switcher</strong><br/>
+      <img src="docs/assets/features/17-multi-mac-pairing.png" alt="17 Multi-Mac Pairing and Profile Switcher" width="100%"/>
+    </td>
+  </tr>
+</table>
+
+### 3. Productivity, Notifications, Calls & Control
+
+<table>
+  <tr>
+    <td width="50%">
+      <strong>04 · Per-App Notification Filter</strong><br/>
+      <img src="docs/assets/features/04-notification-filter.png" alt="04 Per-App Notification Filter" width="100%"/>
+    </td>
+    <td width="50%">
+      <strong>05 · Mac Dialer &amp; Synced Call Log</strong><br/>
+      <img src="docs/assets/features/05-mac-dialer-call-log.png" alt="05 Mac Dialer and Synced Call Log" width="100%"/>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>06 · Wireless Precision Trackpad &amp; macOS Shortcut Bar</strong><br/>
+      <img src="docs/assets/features/06-wireless-trackpad-keyboard.png" alt="06 Wireless Trackpad and Keyboard" width="100%"/>
+    </td>
+    <td width="50%">
+      <strong>07 · Android Material You Glance Home Widget</strong><br/>
+      <img src="docs/assets/features/07-android-home-widget.png" alt="07 Android Material You Home Widget" width="100%"/>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>14 · Rich Notification Inline Actions (Reply / Read / Archive)</strong><br/>
+      <img src="docs/assets/features/14-notification-actions.png" alt="14 Notification Inline Actions" width="100%"/>
+    </td>
+    <td width="50%">
+      <strong>18 · Shared Real-Time Quick Notes / Scratchpad</strong><br/>
+      <img src="docs/assets/features/18-shared-quick-notes.png" alt="18 Shared Real-Time Quick Notes" width="100%"/>
+    </td>
+  </tr>
+</table>
+
+### 4. Security, Focus Continuity & iOS Ecosystem
+
+<table>
+  <tr>
+    <td width="50%">
+      <strong>08 · Bidirectional macOS Focus ↔ Android DND Sync</strong><br/>
+      <img src="docs/assets/features/08-dnd-focus-sync.png" alt="08 Bidirectional Focus and DND Sync" width="100%"/>
+    </td>
+    <td width="50%">
+      <strong>13 · Find My Mac ("Ring My Mac" + Full-Screen Overlay)</strong><br/>
+      <img src="docs/assets/features/13-find-my-mac.png" alt="13 Find My Mac" width="100%"/>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <strong>15 · BLE Auto-Lock &amp; Biometric-Gated Auto-Unlock</strong><br/>
+      <img src="docs/assets/features/15-ble-auto-unlock.png" alt="15 BLE Auto-Lock and Biometric Auto-Unlock" width="100%"/>
+    </td>
+    <td width="50%">
+      <strong>20 · Native SwiftUI iOS Companion App &amp; Share Extension</strong><br/>
+      <img src="docs/assets/features/20-ios-companion-app.png" alt="20 Native SwiftUI iOS Companion App" width="100%"/>
+    </td>
+  </tr>
+</table>
 
 ---
 
-### 3. Fast CameraX QR Pairing & Dual-Engine Auto-Reconnect
+## System Architecture (Protocol v2 & mTLS 1.3)
 
-![Fast CameraX QR & Dual-Engine Reconnect](docs/images/05-qr-dual-reconnect.png)
+```mermaid
+flowchart LR
+    subgraph Android["Android 12–15 (Kotlin + Jetpack Compose)"]
+        A_UI["Bento Dashboard & Glance Widget"]
+        A_SEC["AndroidKeyStore ECDSA P-256"]
+        A_XFER["Room 6-Stream Transfer + WorkManager Backup"]
+        A_AV["CameraX H.264 / 48kHz PCM / AudioTrack"]
+        A_BLE["Zero-Location BLE Rotating Beacons"]
+    end
 
-- **Android (`FastQRScannerModule.kt`, `AutoReconnectEngine.kt`, `PeerSessionManager.kt`):** CameraX `720p` analysis paired with ML Kit Barcode Scanning reads compact `dl2://` QR URIs in milliseconds. `AutoReconnectEngine` listens on `NsdManager` (`_droidlink._tcp.`) + UDP subnet beacon (`47923`) + `ConnectivityManager` callbacks.
-- **macOS (`QRPairingModule.swift`, `AutoReconnectEngine.swift`, `DeviceTrustStore.swift`):** Generates crisp `dl2://` QR cards and automatically prioritizes `adb forward` (`127.0.0.1:47931/47932`) over Wi-Fi, failing over seamlessly with `2s → 4s → 8s` backoff and atomic pin replacement when a device is reinstalled.
+    subgraph iOS["iOS 16+ (SwiftUI + Share Extension)"]
+        I_UI["iPhone/iPad Dashboard & App Group Spool"]
+        I_CORE["Shared DroidLinkCore SwiftPM"]
+    end
 
----
+    subgraph macOS["macOS 14+ Apple Silicon (SwiftUI + AppKit)"]
+        M_CORE["Shared DroidLinkCore SwiftPM"]
+        M_SRV["Network.framework mTLS 1.3 Host"]
+        M_CAM["CoreMediaIO Virtual Camera (.systemextension)"]
+        M_MIC["CoreAudio HAL Virtual Mic (DroidLinkAudio.driver)"]
+        M_AUD["ScreenCaptureKit Reverse Audio"]
+        M_WEB["Local Web Companion (:47980)"]
+    end
 
-### 4. High-Speed TCP File, Folder Sync & Auto Photo Backup
+    Android <-->|"mTLS 1.3 WSS :47921 / USB :47931\n(Protocol v2 JSON Envelopes)"| M_SRV
+    Android <-->|"mTLS 1.3 6-Stream TCP :47922 / USB :47932\n(SHA-256 Resumable Chunks)"| M_SRV
+    Android <-.->|"BLE 15m HMAC Beacons\n(Chipkao-Transfer & Auto-Lock/Unlock)"| M_CORE
+    iOS <-->|"mTLS 1.3 :47921/:47922 + BLE"| M_SRV
+    M_SRV -->|"Zero-Copy SharedFrameIPC"| M_CAM
+    M_SRV -->|"Lock-Free POSIX Ring Buffer"| M_MIC
+    M_AUD -->|"48kHz Low-Latency Stream"| M_SRV
+    M_CORE --- M_SRV
+    I_UI --- I_CORE
+```
 
-![File & Folder Sync](docs/images/06-file-folder-sync.png)
-
-- **Android (`FileAndFolderSyncModule.kt`, `TransferCoordinator.kt`):** Streams files and recursive SAF directory trees in 128 KB chunks over mTLS TCP (`47922`/`47932`) with live `MB/s` + ETA notifications and a `MediaStore` observer for automatic Wi-Fi Photo Backup.
-- **macOS (`FileAndFolderSyncModule.swift`, `DroidLinkTransferEngine.swift`):** Verifies SHA-256 checksums, writes collision-safe filenames to `~/Downloads/DroidLink` and `~/Pictures/DroidLink Backup`, and performs delta folder manifest diffing.
-
----
-
-### 5. Universal Clipboard History
-
-![Universal Clipboard](docs/images/07-universal-clipboard.png)
-
-- **macOS (`ClipboardHistoryModule.swift`, `ClipboardSyncManager.swift`):** Monitors `NSPasteboard` changes, maintains a 25-item searchable history, and respects `org.nspasteboard.ConcealedType` so password-manager secrets never leave your Mac.
-- **Android (`ClipboardHistoryModule.kt`, `ClipboardBridge.kt`):** Writes incoming clipboard updates silently in the background, syncs outbound on focus/resume, Quick Settings Tile, or `ACTION_PROCESS_TEXT`, and skips `EXTRA_IS_SENSITIVE` OTP/password clips.
-
----
-
-### 6. Live Notification Mirroring, SMS Threads & Call Alerts
-
-![Notifications, SMS & Calls](docs/images/08-notifications-calls.png)
-
-- **Android (`NotificationSyncModule.kt`, `SmsAndCallModule.kt`, `MacConnectNotificationListener.kt`):** Captures active notifications and executes `RemoteInput` `PendingIntent` inline replies directly from Mac; reads/sends SMS via `SmsManager` + `ContactsContract` and monitors calls via `TelephonyCallback` + `TelecomManager`.
-- **macOS (`NotificationSyncModule.swift`, `SmsAndCallModule.swift`):** Surfaces native `UNUserNotificationCenter` banners with **Reply** & **Dismiss**, full multi-thread SMS/MMS inbox UI, and incoming call Answer/Decline controls.
-
----
-
-### 7. Presentation Slide Remote, Media Controls & Virtual Camera/Mic Bridge
-
-![Media Remote & Virtual A/V Bridge](docs/images/09-media-av-bridge.png)
-
-- **Slide & Media Remote (`MediaAndRemoteModule.kt` / `.swift`):** Control Keynote, PowerPoint, or PDF slides (Next/Previous/Start/End + trackpad laser pointer), sync Now Playing metadata, and adjust macOS playback & volume from Android.
-- **Virtual Camera & Mic (`VirtualAvBridge.kt` / `.swift`):** Captures Android Camera2 hardware H.264 1080p video (with front/rear switch & LED torch) and 48 kHz 16-bit PCM microphone audio, streaming to macOS preview and virtual audio/video sinks (such as BlackHole).
+Read the full deep dive in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** and our threat model in **[SECURITY.md](SECURITY.md)**.
 
 ---
 
-### 8. Find My Phone & Local Web Companion
+## Build & Installation Guide
 
-![Find My Phone & Web Companion](docs/images/10-find-phone-web.png)
+### 1. Android App (Gradle — Kotlin + Jetpack Compose)
 
-- **Find My Phone (`FindMyPhoneModule.kt` / `.swift`):** Rings your Android phone at maximum `STREAM_ALARM` volume even in Silent/DND mode, launches `FindMyPhoneAlertActivity` over the lockscreen, and strobes the rear CameraX LED flashlight.
-- **Web Companion (`LocalWebCompanionServer.swift`, `web-companion/index.html`):** Serves a lightweight, session-token-authenticated portal on local port `47980` so iPhone, iPad, Linux, or Windows browsers can upload/download files and exchange clipboard snippets with your Mac via QR scan.
-
----
-
-## Installation & Setup Guide
-
-### Option A: Android Companion APK (`v2.5.0`)
-
-1. Download or copy [`dist/DroidLink-v2.5.0-debug.apk`](dist/DroidLink-v2.5.0-debug.apk) to your Android 12+ phone (or build from source below).
-2. Enable **Install unknown apps** for your file manager and install `DroidLink-v2.5.0-debug.apk`.
-3. Open **DroidLink** → review **What's New in v2.5.0** → open **Settings** to grant:
-   - **Notification Access** *(for Android 13+ sideloaded apps, tap **App Info → ⋮ → Allow restricted settings** first)*
-   - **Camera** *(for fast QR pairing & Virtual Cam)*
-   - **Phone / Contacts / SMS / Photos** *(optional, for Call/SMS continuity & Auto Photo Backup)*
-
-### Option B: macOS App & `.dmg` (`Apple Silicon macOS 14+`)
-
-1. Build on Apple Silicon Mac (requires Xcode / Swift 5.10+):
-   ```bash
-   cd macos
-   swift test
-   ./build.sh
-   ```
-2. Copy the built `DroidLink.app` to `/Applications/DroidLink.app` (or package a drag-and-drop `.dmg` via `hdiutil create` from your build staging folder).
-3. Launch **DroidLink** from `/Applications`, click **Pair Phone** to show the `dl2://` QR code, and scan it with DroidLink on Android.
-
-### Option C: USB ADB High-Speed Tunnel Setup
-
-1. On Android: **Settings → About phone → tap Build number 7 times → Developer options → enable USB debugging**.
-2. Connect your phone via USB-C cable and accept the **Allow USB debugging** RSA prompt.
-3. DroidLink on macOS automatically runs `adb forward` on ports `47931` (Control WSS) and `47932` (Data TCP), prioritizing wired gigabit-class transfers with automatic Wi-Fi failover when unplugged.
-
-### Building Android from Source
+Requires **JDK 17+** and Android SDK 35 (compileSdk 35 / minSdk 31):
 
 ```bash
+# Run all JVM unit tests and build the debug APK
 cd android
 ./gradlew testDebugUnitTest assembleDebug
+
+# Output APK:
+# android/app/build/outputs/apk/debug/app-debug.apk
 ```
-*(On Termux ARM64, run `./android/build-termux.sh`.)*
+
+*(From the repository root, `./gradlew :app:testDebugUnitTest :app:assembleDebug` also builds and tests the Android module. On Termux ARM64, run `./android/build-termux.sh`.)*
 
 ---
 
-## Keyboard Shortcuts & Ports Reference
+### 2. Shared Swift Package (`DroidLinkCore`)
 
-### macOS Shortcuts (Continuity Dashboard & Slide Remote)
+Verify all shared protocol, security, pairing, proximity, and parallel transfer tests on macOS:
 
-| Shortcut / Action | Context | Function |
-|---|---|---|
-| `⌘,` / Settings Tab | Dashboard Window | Open Settings, What's New & License Credits |
-| `Esc` | Pairing / What's New Sheet | Dismiss active modal sheet |
-| `→` / `Space` / `PageDown` | Presentation Remote | Advance slide in Keynote / PowerPoint / PDF |
-| `←` / `PageUp` | Presentation Remote | Previous slide |
-| `F5` / `Esc` (via Remote) | Presentation Remote | Start / End slideshow |
+```bash
+cd DroidLinkCore
+swift test
+```
 
-### Network Ports & Service Discovery
+---
 
-| Port / Service | Protocol | Plane | Purpose |
+### 3. macOS Host App + Camera Extension + CoreAudio HAL Virtual Mic
+
+Requires **macOS 14+ (Apple Silicon)** and **Xcode 15.4+ / Swift 5.10+**:
+
+```bash
+cd macos
+
+# 1. Run macOS unit tests
+swift test
+
+# 2. Build DroidLink.app, Finder Share Extension (.appex),
+#    CoreMediaIO Camera System Extension (.systemextension),
+#    and CoreAudio HAL Virtual Mic (DroidLinkAudio.driver)
+./build.sh
+
+# Optional: build into macos/build/DroidLink.app without installing to /Applications
+INSTALL=0 ./build.sh
+```
+
+#### Activating Native Virtual Camera & Virtual Mic on macOS
+
+1. **CoreMediaIO Virtual Camera (`com.droidlink.macos.camera-extension`):**
+   - Launch `/Applications/DroidLink.app` (signed with a Developer ID / Apple Development team for system extensions via `SIGN_IDENTITY="Developer ID Application: ..."`).
+   - Open **DroidLink → Virtual Camera → Activate Camera Extension**, then approve **DroidLink** under **System Settings → General → Login Items & Extensions → Camera Extensions**.
+   - Select **"DroidLink Virtual Camera"** in Zoom, Google Meet, Microsoft Teams, OBS, or Photo Booth.
+2. **CoreAudio HAL Virtual Mic (`DroidLinkAudio.driver` — No BlackHole Needed):**
+   - Install the bundled HAL plugin from `DroidLink.app/Contents/Library/Audio/DroidLinkAudio.driver` (either via **DroidLink → Settings → Install Virtual Mic Driver** or manually):
+     ```bash
+     sudo cp -R /Applications/DroidLink.app/Contents/Library/Audio/DroidLinkAudio.driver /Library/Audio/Plug-Ins/HAL/
+     sudo killall coreaudiod
+     ```
+   - Select **"DroidLink Virtual Mic"** under **System Settings → Sound → Input**.
+
+---
+
+### 4. iOS & iPadOS Companion App (`XcodeGen` + Xcode)
+
+Requires **Xcode 15.4+** and **[XcodeGen](https://github.com/yonaskolb/XcodeGen)** (`brew install xcodegen`):
+
+```bash
+cd ios
+xcodegen generate
+open DroidLinkiOS.xcodeproj
+```
+
+1. In Xcode, select your Apple Development Team for both **`DroidLinkiOS`** (`com.droidlink.ios`) and **`DroidLinkiOSShareExtension`** (`com.droidlink.ios.share-extension`) and ensure the shared App Group matches your team prefix.
+2. Run on iPhone or iPad (iOS 16+) — `DroidLinkCore` is linked automatically via `../DroidLinkCore`.
+3. Pair with one or more Macs using `dl2://` QR scan or Bonjour 6-digit SAS verification.
+
+---
+
+### 5. Optional USB-C High-Speed Tunnel (`adb forward`)
+
+1. Enable **USB Debugging** on Android (**Settings → Developer options**).
+2. Connect via USB-C and approve the Mac RSA prompt.
+3. DroidLink automatically tunnels `127.0.0.1:47931` (Control WSS) and `127.0.0.1:47932` (6-Stream Data TCP) and fails over seamlessly to Wi-Fi when unplugged.
+
+---
+
+## Permissions & Troubleshooting
+
+See **[docs/PERMISSIONS.md](docs/PERMISSIONS.md)** for the full platform-by-platform permission and graceful fallback reference.
+
+| Symptom / Area | Platform | Likely Cause | Fix |
 |---|---|---|---|
-| `_droidlink._tcp` | Bonjour / NSD (mDNS) | Discovery | Zero-config LAN device discovery |
-| `47921` | Mutual-TLS 1.3 WebSocket | Control (Wi-Fi) | Envelopes: auth, notifs, SMS, calls, media, clipboard, AV signaling |
-| `47922` | Mutual-TLS 1.3 TCP | Data (Wi-Fi) | Chunked SHA-256 verified file & folder streams |
-| `47923` | UDP Broadcast | Discovery | Subnet discovery fallback when mDNS multicast is filtered |
-| `47931` | Mutual-TLS 1.3 WebSocket | Control (USB ADB) | Loopback `127.0.0.1:47931` forwarded control plane |
-| `47932` | Mutual-TLS 1.3 TCP | Data (USB ADB) | Loopback `127.0.0.1:47932` forwarded high-speed file transfers |
-| `47980` | Local HTTP + Token | Web Companion | Browser-based QR file & clipboard sharing (LAN only) |
+| **Devices don't discover each other on Wi-Fi** | All | Guest Wi-Fi client isolation or VPN blocking LAN | Connect to the same non-isolated Wi-Fi SSID, allow DroidLink in macOS Firewall, or plug in USB-C |
+| **Android 13+ greys out Notification Access** | Android | Android sideloaded Restricted Settings guard | **Settings → Apps → DroidLink → ⋮ → Allow restricted settings**, then enable Notification Access |
+| **Virtual Camera missing in Zoom / Meet** | macOS | Camera System Extension not approved or ad-hoc signed | Build with a signed Apple Team (`SIGN_IDENTITY`), approve in **Login Items & Extensions → Camera Extensions**, and relaunch the video call app |
+| **Virtual Mic missing in Sound Input** | macOS | `DroidLinkAudio.driver` not copied or `coreaudiod` not reloaded | Copy `DroidLinkAudio.driver` to `/Library/Audio/Plug-Ins/HAL/` and run `sudo killall coreaudiod` |
+| **Wireless Trackpad moves don't register** | macOS | Accessibility permission not granted | Enable `DroidLink.app` in **System Settings → Privacy & Security → Accessibility** |
+| **Reverse Audio silent on phone** | macOS | Screen & System Audio Recording denied | Grant **System Audio Recording** to `DroidLink.app` under **Privacy & Security** |
+| **BLE Chipkao-Transfer / Auto-Lock inactive** | Android / macOS / iOS | Bluetooth off or Nearby Devices denied | Grant `BLUETOOTH_SCAN`/`ADVERTISE` (Android 12+, zero location) and macOS/iOS Bluetooth access |
+| **Certificate mismatch after app reinstall** | All | Old pinned X.509 fingerprint still stored | Use **Reset & Re-Pair** in Settings or scan a fresh `dl2://` QR code to atomically update the host pin |
 
 ---
 
-## Troubleshooting
+## Documentation & Security
 
-| Symptom | Likely Cause | Fix |
-|---|---|---|
-| **Phone & Mac don't see each other on Wi-Fi** | Guest Wi-Fi / AP client isolation or VPN blocking LAN | Connect both to the same non-isolated Wi-Fi SSID, or plug in USB-C with USB Debugging enabled |
-| **Android 13+ blocks Notification Access toggle** | Android sideloaded "Restricted Settings" policy | Open Android **Settings → Apps → DroidLink → ⋮ (top right) → Allow restricted settings**, then re-enable Notification Access |
-| **Reinstalled app shows certificate mismatch** | Old pinned X.509 fingerprint cached after reinstall | Tap **Reset & Re-Pair** in Settings (or scan the new `dl2://` QR code to atomically overwrite the pin) |
-| **Android → Mac clipboard doesn't trigger in background** | Android 10+ restricts background `ClipboardManager` reads | Open DroidLink briefly, tap the **Sync Clipboard** Quick Settings Tile, or highlight text → **Send to Mac Clipboard** |
-| **USB mode not activating** | USB Debugging disabled or RSA prompt unaccepted | Re-toggle **USB debugging** in Developer Options and tap **Always allow from this computer** |
-| **Web Companion (`:47980`) unreachable from iPhone** | macOS Firewall blocking incoming local connections | Allow `DroidLink.app` in **System Settings → Network → Firewall** |
-
----
-
-## Contributing & Community
-
-Contributions, bug reports, protocol tests, and UI enhancements are always welcome!
-Please read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. By contributing to this repository, you agree that your submissions are governed by the same dual-license terms in [LICENSE](LICENSE).
+- **[CHANGELOG.md](CHANGELOG.md)** — Full `v2.5.0` release notes (`Added`, `Changed`, `Security`, `Architecture`)
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — `protocolVersion: 2`, multi-Mac mTLS pinning, BLE RSSI hysteresis, 6-stream SHA-256 transfer engine, CMIO Camera + CoreAudio HAL IPC, `DroidLinkCore`
+- **[docs/PERMISSIONS.md](docs/PERMISSIONS.md)** — Complete Android, macOS & iOS permissions table and graceful fallback behavior
+- **[SECURITY.md](SECURITY.md)** — Threat model, mTLS, biometric Auto-Unlock boundaries & vulnerability reporting
+- **[CONTRIBUTING.md](CONTRIBUTING.md)** — Contribution workflow & coding standards
 
 ---
 

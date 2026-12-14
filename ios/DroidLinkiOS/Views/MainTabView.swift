@@ -73,7 +73,10 @@ public struct MainTabView: View {
     private func tabContent(_ tab: DroidLinkIOSTab) -> some View {
         switch tab {
         case .dashboard:
-            DashboardView(onOpenPairing: { showingPairingSheet = true })
+            DashboardView(
+                onOpenPairing: { showingPairingSheet = true },
+                onSelectTab: { target in selectedTab = target }
+            )
         case .files:
             FileTransferView()
         case .trackpad:

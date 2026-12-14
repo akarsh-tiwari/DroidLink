@@ -48,8 +48,8 @@ public struct DashboardWindowView: View {
     @State private var showWhatsNewSheet: Bool = false
     @State private var isRadarDropTargeted: Bool = false
 
-    private let emerald = Color(red: 0.06, green: 0.73, blue: 0.51)
-    private let cobalt = Color(red: 0.15, green: 0.39, blue: 0.92)
+    private let emerald = ContinuityTheme.emerald
+    private let cobalt = ContinuityTheme.skyBlue
 
     public init(appState: DroidLinkAppState, initialSection: DashboardSection = .overview) {
         self.appState = appState
@@ -74,7 +74,7 @@ public struct DashboardWindowView: View {
         } detail: {
             detailContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color(nsColor: .windowBackgroundColor))
+                .background(ContinuityTheme.canvas)
         }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
@@ -238,13 +238,28 @@ public struct DashboardWindowView: View {
                     IncomingCallBannerView(module: appState.smsAndCall, deviceId: deviceId)
                 }
 
+                // Phase 5: Floating Continuity Pill Banners (BLE Proximity, Screenshot Auto-Push, Focus/DND)
+                ContinuityFloatingBannersBar(appState: appState, deviceId: deviceId)
+
+                // Phase 5: Scannable Continuity Bento Overview Grid
+                ContinuityBentoOverviewGrid(
+                    appState: appState,
+                    deviceId: deviceId,
+                    onNavigate: { section in selectedSection = section },
+                    onOpenPairing: { showPairingSheet = true }
+                )
+
                 // AirDrop Radar Card
                 ZStack {
                     RoundedRectangle(cornerRadius: 18, style: .continuous)
                         .fill(.ultraThinMaterial)
+                        .background(
+                            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                                .fill(ContinuityTheme.cardSurface.opacity(0.75))
+                        )
                         .overlay(
                             RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .stroke(isRadarDropTargeted ? cobalt : Color.primary.opacity(0.08), lineWidth: isRadarDropTargeted ? 1.5 : 0.5)
+                                .stroke(isRadarDropTargeted ? ContinuityTheme.skyBlue : ContinuityTheme.hairlineBorder, lineWidth: isRadarDropTargeted ? 1.5 : 1)
                         )
 
                     VStack(spacing: 16) {

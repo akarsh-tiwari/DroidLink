@@ -1,0 +1,75 @@
+name: Bug Report
+description: Report a crash, connection issue, UI glitch, or protocol bug in DroidLink v2.5.0
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping improve **DroidLink**! Please fill out the details below so we can reproduce the issue quickly.
+        **Security vulnerabilities** should be reported privately via Security Advisories (see `SECURITY.md`).
+
+  - type: checkboxes
+    id: platforms
+    attributes:
+      label: Affected Platform(s)
+      description: Select every platform involved in this bug.
+      options:
+        - label: Android (Kotlin / Jetpack Compose)
+        - label: macOS Host App (SwiftUI / AppKit)
+        - label: macOS Virtual Camera Extension (CoreMediaIO)
+        - label: macOS Virtual Mic Driver (CoreAudio HAL)
+        - label: iOS / iPadOS Companion App & Share Extension
+        - label: DroidLinkCore Swift Package / Protocol v2
+        - label: Local Web Companion (:47980)
+
+  - type: input
+    id: version
+    attributes:
+      label: DroidLink Version & OS Versions
+      description: Include DroidLink version and exact OS versions (e.g., macOS 15.2 Apple Silicon, Android 15 Pixel 9, iOS 18.2).
+      placeholder: "DroidLink v2.5.0 | macOS 15.2 (M3) | Android 15 (API 35)"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: transport
+    attributes:
+      label: Connection Transport
+      options:
+        - Wi-Fi LAN (mTLS 47921/47922)
+        - USB-C ADB Forward (127.0.0.1:47931/47932)
+        - BLE Proximity (Chipkao-Transfer / Auto-Lock)
+        - Both Wi-Fi and USB-C
+        - Not applicable
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the bug clearly, including what you expected to happen instead.
+      placeholder: "Parallel 6-stream transfer stalled at 68% when switching from USB-C to Wi-Fi..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      description: Provide concise step-by-step instructions to trigger the bug.
+      value: |
+        1. Open DroidLink on Mac and phone
+        2. Go to '...'
+        3. Trigger '...'
+        4. Observe '...'
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs, Screenshots, or Crash Output
+      description: Paste relevant Logcat / Console.app logs (please redact private IPs, phone numbers, or SMS text).
+      render: text
