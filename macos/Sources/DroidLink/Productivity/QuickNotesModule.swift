@@ -1,76 +1,7 @@
+import DroidLinkCore
 import Foundation
 import SwiftData
 import SwiftUI
-
-/// SwiftData persistent model for Shared Quick Notes (#18) on macOS 14+.
-@Model
-public final class QuickNoteRecord {
-    @Attribute(.unique) public var noteId: String
-    public var title: String
-    public var bodyMarkdown: String
-    public var updatedAtMs: Int64
-    public var createdAtMs: Int64
-    public var isPinned: Bool
-    public var isDeleted: Bool
-    public var authorDeviceId: String
-
-    public init(
-        noteId: String,
-        title: String,
-        bodyMarkdown: String,
-        updatedAtMs: Int64,
-        createdAtMs: Int64,
-        isPinned: Bool,
-        isDeleted: Bool,
-        authorDeviceId: String
-    ) {
-        self.noteId = noteId
-        self.title = title
-        self.bodyMarkdown = bodyMarkdown
-        self.updatedAtMs = updatedAtMs
-        self.createdAtMs = createdAtMs
-        self.isPinned = isPinned
-        self.isDeleted = isDeleted
-        self.authorDeviceId = authorDeviceId
-    }
-
-    public func toWireItem() -> QuickNoteItem {
-        QuickNoteItem(
-            noteId: noteId,
-            title: title,
-            bodyMarkdown: bodyMarkdown,
-            updatedAtMs: updatedAtMs,
-            createdAtMs: createdAtMs,
-            isPinned: isPinned,
-            isDeleted: isDeleted,
-            authorDeviceId: authorDeviceId
-        )
-    }
-
-    public func update(from item: QuickNoteItem) {
-        self.title = item.title
-        self.bodyMarkdown = item.bodyMarkdown
-        self.updatedAtMs = item.updatedAtMs
-        self.createdAtMs = item.createdAtMs
-        self.isPinned = item.isPinned
-        self.isDeleted = item.isDeleted
-        self.authorDeviceId = item.authorDeviceId
-    }
-}
-
-/// Pure deterministic Last-Write-Wins conflict resolver shared between live sync and unit tests.
-public enum QuickNoteSyncEngine {
-    public static func merge(local: QuickNoteItem?, incoming: QuickNoteItem) -> QuickNoteItem {
-        guard let local else { return incoming }
-        if incoming.updatedAtMs > local.updatedAtMs { return incoming }
-        if local.updatedAtMs > incoming.updatedAtMs { return local }
-        // Equal timestamp tie-break: tombstone wins; otherwise lexical note/author order.
-        if incoming.isDeleted != local.isDeleted {
-            return incoming.isDeleted ? incoming : local
-        }
-        return incoming.authorDeviceId >= local.authorDeviceId ? incoming : local
-    }
-}
 
 /// Synced Shared Quick Notes / Scratchpad module with SwiftData offline persistence,
 /// conflict-safe LWW timestamp sync, Markdown preview, and instant search.

@@ -17,9 +17,15 @@ let package = Package(
     products: [
         .executable(name: "DroidLink", targets: ["DroidLink"])
     ],
+    dependencies: [
+        .package(path: "../DroidLinkCore")
+    ],
     targets: [
         .executableTarget(
             name: "DroidLink",
+            dependencies: [
+                .product(name: "DroidLinkCore", package: "DroidLinkCore")
+            ],
             path: "Sources/DroidLink",
             linkerSettings: [
                 .linkedLibrary("sqlite3")
@@ -27,7 +33,7 @@ let package = Package(
         ),
         .testTarget(
             name: "DroidLinkTests",
-            dependencies: ["DroidLink"],
+            dependencies: ["DroidLink", .product(name: "DroidLinkCore", package: "DroidLinkCore")],
             path: "Tests/DroidLinkTests",
             swiftSettings: testSwiftSettings
         )

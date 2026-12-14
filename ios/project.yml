@@ -1,0 +1,93 @@
+# DroidLink iOS Companion App — XcodeGen Project Specification
+# Generate DroidLinkiOS.xcodeproj with: `cd ios && xcodegen generate`
+# Built with DroidLink by Vaibhav Tripathi.
+
+name: DroidLinkiOS
+options:
+  bundleIdPrefix: com.droidlink
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.4"
+  createIntermediateGroups: true
+
+packages:
+  DroidLinkCore:
+    path: ../DroidLinkCore
+
+settings:
+  base:
+    SWIFT_VERSION: "5.10"
+    MARKETING_VERSION: "2.5.0"
+    CURRENT_PROJECT_VERSION: "250"
+    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    ENABLE_USER_SCRIPT_SANDBOXING: "YES"
+
+targets:
+  DroidLinkiOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: DroidLinkiOS
+        excludes:
+          - "**/*.plist"
+          - "**/*.entitlements"
+    info:
+      path: DroidLinkiOS/Info.plist
+    entitlements:
+      path: DroidLinkiOS/DroidLinkiOS.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.droidlink.ios
+        PRODUCT_NAME: DroidLink
+        PRODUCT_MODULE_NAME: DroidLinkiOS
+        INFOPLIST_FILE: DroidLinkiOS/Info.plist
+        CODE_SIGN_ENTITLEMENTS: DroidLinkiOS/DroidLinkiOS.entitlements
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: "NO"
+    dependencies:
+      - package: DroidLinkCore
+      - target: DroidLinkiOSShareExtension
+        embed: true
+    scheme:
+      testTargets:
+        - DroidLinkiOSTests
+
+  DroidLinkiOSShareExtension:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: DroidLinkiOSShareExtension
+        excludes:
+          - "**/*.plist"
+          - "**/*.entitlements"
+    info:
+      path: DroidLinkiOSShareExtension/Info.plist
+    entitlements:
+      path: DroidLinkiOSShareExtension/DroidLinkiOSShareExtension.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.droidlink.ios.share-extension
+        PRODUCT_NAME: DroidLinkiOSShareExtension
+        INFOPLIST_FILE: DroidLinkiOSShareExtension/Info.plist
+        CODE_SIGN_ENTITLEMENTS: DroidLinkiOSShareExtension/DroidLinkiOSShareExtension.entitlements
+        SKIP_INSTALL: "YES"
+    dependencies:
+      - package: DroidLinkCore
+
+  DroidLinkiOSTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: DroidLinkiOSTests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.droidlink.ios.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/DroidLink.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/DroidLink"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+    dependencies:
+      - target: DroidLinkiOS
+      - package: DroidLinkCore

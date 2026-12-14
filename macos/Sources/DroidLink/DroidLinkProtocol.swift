@@ -32,6 +32,7 @@ enum DroidLinkProtocol {
         static let virtualWebcamV2 = "virtual_webcam_v2"
         static let bleProximityChipkaoV2 = "ble_proximity_chipkao_v2"
         static let parallelChunkedTransferV2 = "parallel_chunked_transfer_v2"
+        static let chunkedTransferParallel = parallelChunkedTransferV2
         static let multiHostPairingV2 = "multi_host_pairing_v2"
         static let wirelessTrackpadV2 = "wireless_trackpad_v2"
         static let reverseAudioV2 = "reverse_audio_v2"
@@ -47,6 +48,7 @@ enum DroidLinkProtocol {
         static let screenshotAutoPushV2 = "screenshot_autopush_v2"
         static let quickNotesV2 = "quick_notes_v2"
         static let scheduledBackupV2 = "scheduled_backup_v2"
+        static let iosCompanionV2 = "ios_companion_v2"
 
         static let defaultV2: [String] = [
             files, resume, folders, thumbnails, clipboardE2EE,
@@ -59,7 +61,8 @@ enum DroidLinkProtocol {
             callHistoryDialerV2, dndBidirectionalV2,
             storageDashboardV2, clipboardPinnedFileV2,
             findMyMacV2, screenshotAutoPushV2,
-            quickNotesV2, scheduledBackupV2
+            quickNotesV2, scheduledBackupV2,
+            iosCompanionV2
         ]
     }
 
@@ -166,6 +169,8 @@ struct HelloPayload: Codable, Equatable {
 public struct NegotiatedSessionCapabilities: Equatable, Sendable {
     public let negotiatedVersion: Int
     public let activeCapabilities: Set<String>
+
+    public var protocolVersion: Int { negotiatedVersion }
 
     public init(negotiatedVersion: Int, activeCapabilities: Set<String>) {
         self.negotiatedVersion = negotiatedVersion

@@ -46,7 +46,7 @@
         "deviceId": "string",
         "deviceName": "string",
         "deviceModel": "string",
-        "platform": "android | macos",
+        "platform": "android | ios | macos",
         "osVersion": "string",
         "appVersion": "string",
         "certFingerprint": "string",
@@ -64,7 +64,7 @@
         "deviceId": "string",
         "deviceName": "string",
         "deviceModel": "string",
-        "platform": "android | macos",
+        "platform": "android | ios | macos",
         "certFingerprint": "string",
         "certPem": "string",
         "wsPort": "integer",
@@ -87,11 +87,11 @@
         "deviceId": "string",
         "deviceName": "string",
         "deviceModel": "string",
-        "platform": "android | macos",
+        "platform": "android | ios | macos",
         "osVersion": "string",
         "appVersion": "string",
         "certFingerprint": "string",
-        "capabilities": "array<string> (includes virtual_webcam_v2, ble_proximity_chipkao_v2, parallel_chunked_transfer_v2, multi_host_pairing_v2)"
+        "capabilities": "array<string> (includes virtual_webcam_v2, ble_proximity_chipkao_v2, parallel_chunked_transfer_v2, multi_host_pairing_v2, ios_companion_v2)"
       }
     },
     "auth_ack": {

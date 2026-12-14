@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>$(DEVELOPMENT_LANGUAGE)</string>
+	<key>CFBundleDisplayName</key>
+	<string>DroidLink</string>
+	<key>CFBundleExecutable</key>
+	<string>$(EXECUTABLE_NAME)</string>
+	<key>CFBundleIdentifier</key>
+	<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>$(PRODUCT_NAME)</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>2.5.0</string>
+	<key>CFBundleVersion</key>
+	<string>250</string>
+	<key>LSRequiresIPhoneOS</key>
+	<true/>
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+	</dict>
+	<key>UILaunchScreen</key>
+	<dict>
+		<key>UIColorName</key>
+		<string>SystemBackground</string>
+	</dict>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.droidlink.ios.deeplink</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>droidlink-ios</string>
+				<string>droidlink</string>
+				<string>dl2</string>
+			</array>
+		</dict>
+	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>DroidLink uses the camera to scan Mac pairing QR codes and stream live H.264 video to your DroidLink Mac Virtual Webcam.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>DroidLink uses the microphone to stream optional 48 kHz voice audio alongside your iPhone webcam feed to your Mac.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>DroidLink accesses your Photo Library to send selected photos and run scheduled Wi-Fi and charging incremental photo backups to your Mac.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>DroidLink saves photos and videos received from your Mac into your Photo Library when requested.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>DroidLink uses Bluetooth Low Energy for rotating cryptographic Chipkao-Transfer proximity detection and live distance indicators near your Mac.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>DroidLink discovers and connects directly to your paired Macs over your local Wi-Fi network using mutual-TLS encryption.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_droidlink._tcp</string>
+	</array>
+	<key>BGTaskSchedulerPermittedIdentifiers</key>
+	<array>
+		<string>com.droidlink.ios.photo-backup</string>
+	</array>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>bluetooth-central</string>
+		<string>bluetooth-peripheral</string>
+		<string>processing</string>
+		<string>fetch</string>
+	</array>
+</dict>
+</plist>
