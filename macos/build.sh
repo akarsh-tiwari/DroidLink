@@ -31,7 +31,7 @@ ENGINE="${ENGINE:-bundled}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 INSTALL="${INSTALL:-1}"
 
-echo "==> 1/6 Compiling DroidLink v2.5.0 host application (swift build -c release)…"
+echo "==> 1/6 Compiling DroidLink v3.0.0 host application (swift build -c release)…"
 swift build -c release
 BIN_PATH="$(swift build -c release --show-bin-path)/$EXECUTABLE"
 

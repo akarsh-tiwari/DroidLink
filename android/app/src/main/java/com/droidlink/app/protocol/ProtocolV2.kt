@@ -15,6 +15,9 @@ object DroidLinkPorts {
     const val WS_PORT: Int = 47921
     const val FILE_PORT: Int = 47922
     const val DISCOVERY_UDP_PORT: Int = 47923
+    const val VIRTUAL_WEBCAM_PORT: Int = 47924
+    const val MIRROR_STREAM_PORT: Int = 47925
+    const val CHUNKED_TRANSFER_PORT: Int = 47926
     const val USB_WS_PORT: Int = 47931
     const val USB_FILE_PORT: Int = 47932
     const val TRACKPAD_UDP_PORT: Int = 47928
@@ -191,6 +194,13 @@ object MessageTypes {
     // Phase 3 (#19): Scheduled Auto-Backup
     const val SCHEDULED_BACKUP_CONFIG = "scheduled_backup_config"
     const val SCHEDULED_BACKUP_MANIFEST_SYNC = "scheduled_backup_manifest_sync"
+
+    // v3.0.0: Zero-ADB Hardware Screen Mirroring & Accessibility Remote Control
+    const val MIRROR_START = "mirror_start"
+    const val MIRROR_STOP = "mirror_stop"
+    const val MIRROR_CONFIG = "mirror_config"
+    const val MIRROR_STATUS = "mirror_status"
+    const val MIRROR_INPUT = "mirror_input"
 
     // Error
     const val ERROR = "error"
@@ -1279,6 +1289,60 @@ data class ScheduledBackupManifestSyncPayload(
     val entries: List<BackupManifestEntryPayload>,
     val totalBackedUpCount: Int = entries.size,
     val lastRunTimestampMs: Long? = null
+)
+
+@Serializable
+data class MirrorStartPayload(
+    val streamPort: Int = DroidLinkPorts.MIRROR_STREAM_PORT,
+    val maxWidth: Int = 1080,
+    val maxHeight: Int = 2400,
+    val fps: Int = 60,
+    val bitrateBps: Int = 8_000_000,
+    val includeAudio: Boolean = false
+)
+
+@Serializable
+data class MirrorStopPayload(
+    val reason: String? = null
+)
+
+@Serializable
+data class MirrorConfigPayload(
+    val bitrateBps: Int? = null,
+    val fps: Int? = null,
+    val requestKeyFrame: Boolean = false
+)
+
+@Serializable
+data class MirrorStatusPayload(
+    val active: Boolean,
+    val width: Int = 0,
+    val height: Int = 0,
+    val rotationDegrees: Int = 0,
+    val fps: Double = 0.0,
+    val accessibilityReady: Boolean = false,
+    val encryptedTls: Boolean = true,
+    val message: String? = null
+)
+
+@Serializable
+data class MirrorInputPayload(
+    /** "tap", "touch_down", "touch_move", "touch_up", "swipe", "scroll", "text", "global_action", "key" */
+    val action: String,
+    /** Normalized [0.0, 1.0] X coordinate in active stream orientation */
+    val normX: Double = 0.0,
+    /** Normalized [0.0, 1.0] Y coordinate in active stream orientation */
+    val normY: Double = 0.0,
+    /** Optional end coordinate for swipe/drag gestures */
+    val endNormX: Double? = null,
+    val endNormY: Double? = null,
+    /** Scroll delta or duration in ms */
+    val deltaX: Double = 0.0,
+    val deltaY: Double = 0.0,
+    val durationMs: Long = 80L,
+    /** Text to inject or global action name ("back", "home", "recents", "notifications", "quick_settings", "lock", "screenshot") */
+    val text: String? = null,
+    val globalAction: String? = null
 )
 
 @Serializable

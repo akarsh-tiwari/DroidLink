@@ -55,7 +55,17 @@ private data class WhatsNewFeatureItem(
 private val whatsNewV2Features = listOf(
     WhatsNewFeatureItem(
         icon = Icons.Default.AutoAwesome,
-        title = "Wireless Trackpad & macOS Keyboard (v2.5.0)",
+        title = "Zero-ADB Screen Mirroring & Remote Control (v3.0.0)",
+        description = "Hardware H.264 MediaProjection streaming over mTLS 1.3 (port 47925) with full Accessibility touch/keyboard control — no Developer Options required."
+    ),
+    WhatsNewFeatureItem(
+        icon = Icons.Default.VerifiedUser,
+        title = "Encrypted Virtual Webcam & Routerless Wi-Fi Direct QR (v3.0.0)",
+        description = "End-to-end mTLS 1.3 webcam streaming on port 47924, 10s transfer failover to direct Wi-Fi LAN, and scannable WPA2 QR hotspot credentials."
+    ),
+    WhatsNewFeatureItem(
+        icon = Icons.Default.AutoAwesome,
+        title = "Wireless Trackpad & macOS Keyboard",
         description = "Sub-15ms cursor acceleration, tap/two-finger click, smooth scroll, pinch-to-zoom, drag-and-drop & macOS shortcut bar."
     ),
     WhatsNewFeatureItem(
@@ -156,7 +166,7 @@ fun WhatsNewSheet(onDismiss: () -> Unit) {
                 }
                 Column {
                     Text(
-                        text = "What's New in DroidLink v2.5.0",
+                        text = "What's New in DroidLink v3.0.0",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -232,7 +242,7 @@ fun WhatsNewSheet(onDismiss: () -> Unit) {
                     .height(48.dp),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Text("Continue to DroidLink v2.5.0")
+                Text("Continue to DroidLink v3.0.0")
             }
         }
     }
@@ -267,7 +277,7 @@ fun LicenseAndCreditsCard(modifier: Modifier = Modifier) {
                 )
             }
             Text(
-                text = "DroidLink v2.5.0 — Created by Vaibhav Tripathi. Source-Available Dual License: Free for personal & non-commercial use with attribution; commercial use requires a royalty license.",
+                text = "DroidLink v3.0.0 — Created by Vaibhav Tripathi. Source-Available Dual License: Free for personal & non-commercial use with attribution; commercial use requires a royalty license.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface
             )

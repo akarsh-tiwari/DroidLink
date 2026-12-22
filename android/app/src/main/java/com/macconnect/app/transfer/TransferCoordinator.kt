@@ -96,6 +96,11 @@ class TransferCoordinator(
     var sendDecision: ((TransferDecisionPayload) -> Unit)? = null
     var sendCancel: ((TransferCancelPayload) -> Unit)? = null
     var sendComplete: ((TransferCompletePayload) -> Unit)? = null
+    var fallbackHostsProvider: (() -> List<String>)? = null
+
+    private val timeoutScheduler = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "mc-xfer-watchdog").apply { isDaemon = true }
+    }
 
     private class SpeedTracker(private val totalBytes: Long) {
         private var startMs = System.currentTimeMillis()
@@ -407,6 +412,17 @@ class TransferCoordinator(
             outboundSessions[sessionId] = OutboundSession(offer, sourceMap, peerHost, job)
             onJobUpdated?.invoke(job)
             sendOffer?.invoke(offer)
+
+            // Guard against hanging forever in WAITING ("Sending...") if offer is dropped or peer offline
+            timeoutScheduler.schedule({
+                val pending = outboundSessions[sessionId]
+                if (pending != null && pending.job.state == TransferJob.State.WAITING && !pending.cancelled) {
+                    failOutbound(
+                        sessionId,
+                        "Timed out waiting for Mac to accept transfer (15s). Verify Wi-Fi LAN connection and retry."
+                    )
+                }
+            }, 15L, java.util.concurrent.TimeUnit.SECONDS)
         }
     }
 
@@ -429,24 +445,56 @@ class TransferCoordinator(
         }
     }
 
+    private fun resolveOutboundEndpoints(primaryHost: String, decisionPort: Int): List<Pair<String, Int>> {
+        val ordered = LinkedHashSet<Pair<String, Int>>()
+        if (InputGuard.isLoopbackOrLocalPeerIpv4(primaryHost) && InputGuard.isValidPort(decisionPort)) {
+            ordered.add(primaryHost to decisionPort)
+        }
+        val lanPort = if (decisionPort == WireProtocol.USB_FORWARDED_TRANSFER_PORT) {
+            WireProtocol.DEFAULT_TRANSFER_PORT
+        } else {
+            decisionPort
+        }
+        if (primaryHost == "127.0.0.1") {
+            fallbackHostsProvider?.invoke().orEmpty()
+                .filter { it.isNotBlank() && it != "127.0.0.1" && InputGuard.isLoopbackOrLocalPeerIpv4(it) }
+                .forEach { lanIp ->
+                    if (InputGuard.isValidPort(lanPort)) ordered.add(lanIp to lanPort)
+                    ordered.add(lanIp to WireProtocol.DEFAULT_TRANSFER_PORT)
+                }
+        } else {
+            fallbackHostsProvider?.invoke().orEmpty()
+                .filter { it.isNotBlank() && it != primaryHost && it != "127.0.0.1" && InputGuard.isLoopbackOrLocalPeerIpv4(it) }
+                .forEach { lanIp ->
+                    if (InputGuard.isValidPort(lanPort)) ordered.add(lanIp to lanPort)
+                }
+        }
+        return ordered.toList()
+    }
+
     private fun streamOutboundParallel(session: OutboundSession, host: String, port: Int) {
-        if (!InputGuard.isLoopbackOrLocalPeerIpv4(host) || !InputGuard.isValidPort(port)) {
-            failOutbound(session.offer.sessionId, "Refused non-local transfer target $host:$port")
+        val candidates = resolveOutboundEndpoints(host, port)
+        if (candidates.isEmpty()) {
+            failOutbound(session.offer.sessionId, "No valid local Wi-Fi transfer target for $host:$port")
             return
         }
         val (sslCtx, _) = identityStore.createSslContext(requireAlreadyTrusted = true)
+        val lastError = java.util.concurrent.atomic.AtomicReference<String?>(null)
 
         val tasks = session.offer.files.map { desc ->
             Callable<Boolean> {
                 if (session.cancelled) return@Callable false
                 val src = session.sourcesById[desc.fileId] ?: return@Callable false
-                var attempt = 0
-                while (attempt < 3 && !session.cancelled) {
-                    attempt++
-                    val ok = sendSingleFileWithResume(sslCtx, host, port, session, desc, src)
-                    if (ok) return@Callable true
-                    if (attempt < 3 && !session.cancelled) {
-                        try { Thread.sleep(250L * attempt) } catch (_: InterruptedException) { break }
+                for ((candidateHost, candidatePort) in candidates) {
+                    var attempt = 0
+                    val maxAttempts = if (candidateHost == "127.0.0.1") 1 else 2
+                    while (attempt < maxAttempts && !session.cancelled) {
+                        attempt++
+                        val ok = sendSingleFileWithResume(sslCtx, candidateHost, candidatePort, session, desc, src, lastError)
+                        if (ok) return@Callable true
+                        if (attempt < maxAttempts && !session.cancelled) {
+                            try { Thread.sleep(250L * attempt) } catch (_: InterruptedException) { break }
+                        }
                     }
                 }
                 false
@@ -463,7 +511,8 @@ class TransferCoordinator(
 
         if (!allSucceeded) {
             if (!session.cancelled) {
-                failOutbound(session.offer.sessionId, "Transfer interrupted or failed SHA-256 verification")
+                val detail = lastError.get() ?: "Transfer timed out or failed SHA-256 verification"
+                failOutbound(session.offer.sessionId, detail)
             }
             return
         }
@@ -484,17 +533,19 @@ class TransferCoordinator(
         port: Int,
         session: OutboundSession,
         desc: TransferFileDescriptor,
-        src: OutboundStreamSource
+        src: OutboundStreamSource,
+        lastError: java.util.concurrent.atomic.AtomicReference<String?>
     ): Boolean {
         val socket = (sslCtx.socketFactory.createSocket() as? SSLSocket) ?: return false
         session.activeSockets.add(socket)
         var accountedInThisAttempt = 0L
+        val connectTimeoutMs = if (host == "127.0.0.1") 2_500 else 10_000
         return try {
             IdentityStore.configureTls13(socket)
-            socket.soTimeout = 35_000
+            socket.soTimeout = 10_000
             socket.tcpNoDelay = true
             socket.sendBufferSize = 1024 * 1024
-            socket.connect(InetSocketAddress(host, port), 10_000)
+            socket.connect(InetSocketAddress(host, port), connectTimeoutMs)
             socket.startHandshake()
 
             val out = DataOutputStream(BufferedOutputStream(socket.outputStream, WireProtocol.FILE_CHUNK_SIZE))
@@ -563,8 +614,16 @@ class TransferCoordinator(
                 out.flush()
             }
 
-            inp.readUnsignedByte() == WireProtocol.BinaryStatus.VERIFIED_OK
-        } catch (_: Exception) {
+            val verified = inp.readUnsignedByte() == WireProtocol.BinaryStatus.VERIFIED_OK
+            if (!verified) {
+                lastError.compareAndSet(null, "SHA-256 verification failed for ${desc.name}")
+            }
+            verified
+        } catch (ex: Exception) {
+            lastError.compareAndSet(
+                null,
+                "Transfer error on $host:$port: ${ex.message ?: "timed out (10s)"}"
+            )
             if (accountedInThisAttempt > 0L) {
                 session.bytesSent.addAndGet(-accountedInThisAttempt)
             }

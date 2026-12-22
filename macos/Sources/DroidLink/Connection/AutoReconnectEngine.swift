@@ -496,7 +496,7 @@ public final class AutoReconnectEngine: ObservableObject, DroidLinkTransportRout
             deviceModel: "AppleSiliconMac",
             platform: "macos",
             osVersion: ProcessInfo.processInfo.operatingSystemVersionString,
-            appVersion: "2.5.0",
+            appVersion: DroidLinkAppMetadata.appVersion,
             certFingerprint: localCertFingerprint,
             capabilities: [
                 "notifications", "sms", "calls", "media", "presentation",

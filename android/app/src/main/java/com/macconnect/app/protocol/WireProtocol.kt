@@ -15,7 +15,7 @@ import javax.crypto.spec.SecretKeySpec
 
 object WireProtocol {
     const val APP_NAME = "DroidLink"
-    const val APP_VERSION = "2.5.0"
+    const val APP_VERSION = "3.0.0"
     const val VERSION = 2
     const val MAX_SUPPORTED_VERSION = 2
     const val MIN_COMPATIBLE_VERSION = 1
@@ -51,6 +51,8 @@ object WireProtocol {
         const val SCREENSHOT_AUTOPUSH_V2 = "screenshot_autopush_v2"
         const val QUICK_NOTES_V2 = "quick_notes_v2"
         const val SCHEDULED_BACKUP_V2 = "scheduled_backup_v2"
+        const val ZERO_ADB_MIRROR_V3 = "zero_adb_mirror_v3"
+        const val ENCRYPTED_WEBCAM_V3 = "encrypted_webcam_v3"
 
         val defaultV2: List<String> = listOf(
             FILES, RESUME, FOLDERS, THUMBNAILS, CLIPBOARD_E2EE,
@@ -63,13 +65,17 @@ object WireProtocol {
             CALL_HISTORY_DIALER_V2, DND_BIDIRECTIONAL_V2,
             STORAGE_DASHBOARD_V2, CLIPBOARD_PINNED_FILE_V2,
             FIND_MY_MAC_V2, SCREENSHOT_AUTOPUSH_V2,
-            QUICK_NOTES_V2, SCHEDULED_BACKUP_V2
+            QUICK_NOTES_V2, SCHEDULED_BACKUP_V2,
+            ZERO_ADB_MIRROR_V3, ENCRYPTED_WEBCAM_V3
         )
     }
 
     const val DEFAULT_CONTROL_PORT = 47921
     const val DEFAULT_TRANSFER_PORT = 47922
     const val UDP_BEACON_PORT = 47923
+    const val VIRTUAL_WEBCAM_PORT = 47924
+    const val MIRROR_STREAM_PORT = 47925
+    const val CHUNKED_TRANSFER_PORT = 47926
     const val USB_FORWARDED_CONTROL_PORT = 47931
     const val USB_FORWARDED_TRANSFER_PORT = 47932
 

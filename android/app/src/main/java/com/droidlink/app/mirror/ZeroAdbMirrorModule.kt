@@ -1,0 +1,180 @@
+package com.droidlink.app.mirror
+
+import android.content.Context
+import android.content.Intent
+import com.droidlink.app.protocol.DroidLinkFeatureModule
+import com.droidlink.app.protocol.DroidLinkPorts
+import com.droidlink.app.protocol.DroidLinkTransportRouter
+import com.droidlink.app.protocol.MessageTypes
+import com.droidlink.app.protocol.MirrorConfigPayload
+import com.droidlink.app.protocol.MirrorInputPayload
+import com.droidlink.app.protocol.MirrorStartPayload
+import com.droidlink.app.protocol.MirrorStatusPayload
+import com.droidlink.app.protocol.MirrorStopPayload
+import com.droidlink.app.protocol.ProtocolCodec
+import com.droidlink.app.protocol.RawWireEnvelope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+
+data class PendingMirrorStartRequest(
+    val requestedByDeviceId: String,
+    val config: MirrorStartPayload
+)
+
+/**
+ * Coordinates Zero-ADB Screen Mirroring control signaling between macOS and Android:
+ * - Routes `mirror_input` to `DroidLinkAccessibilityService` (tap, drag, scroll, text, Back/Home/Recents)
+ * - Surfaces Mac-initiated `mirror_start` requests to the UI for one-tap MediaProjection approval
+ * - Publishes live `mirror_status` updates back to Mac over the mTLS control plane.
+ */
+class ZeroAdbMirrorModule(
+    context: Context,
+    private val router: DroidLinkTransportRouter,
+    private val macHostsProvider: () -> List<String>
+) : DroidLinkFeatureModule {
+
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override val handledTypes: Set<String> = setOf(
+        MessageTypes.MIRROR_START,
+        MessageTypes.MIRROR_STOP,
+        MessageTypes.MIRROR_CONFIG,
+        MessageTypes.MIRROR_INPUT
+    )
+
+    val streamState: StateFlow<MirrorStreamUiState> = ScreenMirrorService.state
+    val accessibilityReady: StateFlow<Boolean> = DroidLinkAccessibilityService.isConnected
+
+    private val _pendingStartRequest = MutableStateFlow<PendingMirrorStartRequest?>(null)
+    val pendingStartRequest: StateFlow<PendingMirrorStartRequest?> = _pendingStartRequest.asStateFlow()
+
+    init {
+        scope.launch {
+            ScreenMirrorService.state.collectLatest { st ->
+                publishStatus(st)
+            }
+        }
+    }
+
+    fun startWithProjectionConsent(
+        resultCode: Int,
+        resultData: Intent,
+        config: MirrorStartPayload = _pendingStartRequest.value?.config ?: MirrorStartPayload()
+    ) {
+        _pendingStartRequest.value = null
+        val hosts = macHostsProvider().filter { it.isNotBlank() }.distinct()
+        if (hosts.isEmpty()) {
+            scope.launch {
+                publishStatus(
+                    MirrorStreamUiState(
+                        isActive = false,
+                        lastError = "No paired Mac Wi-Fi IP available for screen mirroring"
+                    )
+                )
+            }
+            return
+        }
+        ScreenMirrorService.startMirroring(
+            context = appContext,
+            resultCode = resultCode,
+            resultData = resultData,
+            targetHosts = hosts,
+            port = config.streamPort,
+            maxWidth = config.maxWidth,
+            maxHeight = config.maxHeight,
+            fps = config.fps,
+            bitrateBps = config.bitrateBps
+        )
+    }
+
+    fun dismissPendingRequest() {
+        _pendingStartRequest.value = null
+    }
+
+    fun stopMirroring() {
+        _pendingStartRequest.value = null
+        ScreenMirrorService.stopMirroring(appContext)
+        scope.launch {
+            runCatching {
+                router.send(
+                    type = MessageTypes.MIRROR_STOP,
+                    payload = MirrorStopPayload(reason = "Stopped on Android"),
+                    serializer = MirrorStopPayload.serializer()
+                )
+            }
+        }
+    }
+
+    override suspend fun handle(envelope: RawWireEnvelope) {
+        when (envelope.type) {
+            MessageTypes.MIRROR_START -> {
+                val payload = runCatching {
+                    ProtocolCodec.decodePayload(envelope, MirrorStartPayload.serializer())
+                }.getOrDefault(MirrorStartPayload(streamPort = DroidLinkPorts.MIRROR_STREAM_PORT))
+                _pendingStartRequest.value = PendingMirrorStartRequest(
+                    requestedByDeviceId = envelope.deviceId,
+                    config = payload
+                )
+                publishStatus(
+                    streamState.value.copy(
+                        lastError = "Tap 'Approve Mirroring' on your Android screen to begin"
+                    )
+                )
+            }
+
+            MessageTypes.MIRROR_STOP -> {
+                _pendingStartRequest.value = null
+                ScreenMirrorService.stopMirroring(appContext)
+            }
+
+            MessageTypes.MIRROR_CONFIG -> {
+                val cfg = runCatching {
+                    ProtocolCodec.decodePayload(envelope, MirrorConfigPayload.serializer())
+                }.getOrNull() ?: return
+                if (cfg.requestKeyFrame) {
+                    ScreenMirrorService.requestKeyFrame()
+                }
+            }
+
+            MessageTypes.MIRROR_INPUT -> {
+                val input = runCatching {
+                    ProtocolCodec.decodePayload(envelope, MirrorInputPayload.serializer())
+                }.getOrNull() ?: return
+                val handled = DroidLinkAccessibilityService.handleMirrorInput(input)
+                if (!handled) {
+                    publishStatus(
+                        streamState.value.copy(
+                            lastError = "Enable DroidLink Accessibility Service on Android for remote touch & keys"
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun publishStatus(st: MirrorStreamUiState) {
+        runCatching {
+            router.send(
+                type = MessageTypes.MIRROR_STATUS,
+                payload = MirrorStatusPayload(
+                    active = st.isActive,
+                    width = st.width,
+                    height = st.height,
+                    rotationDegrees = st.rotationDegrees,
+                    fps = st.fps,
+                    accessibilityReady = DroidLinkAccessibilityService.isConnected.value,
+                    encryptedTls = st.encryptedTls,
+                    message = st.lastError
+                ),
+                serializer = MirrorStatusPayload.serializer()
+            )
+        }
+    }
+}

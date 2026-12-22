@@ -168,9 +168,14 @@ final class AppState: ObservableObject {
     )
     lazy var virtualAvBridge = VirtualAvBridge(
         router: v2TransportRouter,
+        keychain: keychain,
         cameraExtensionManager: cameraExtensionManager,
         virtualMicDriverManager: virtualMicDriverManager,
         sharedMicRing: sharedMicRing
+    )
+    lazy var zeroAdbMirror = ZeroAdbMirrorReceiver(
+        router: v2TransportRouter,
+        keychain: keychain
     )
     lazy var trackpadReceiver = WirelessTrackpadReceiver(router: v2TransportRouter)
     lazy var reverseAudioStreamer = ReverseAudioStreamer(router: v2TransportRouter)
@@ -391,9 +396,30 @@ final class AppState: ObservableObject {
         updateShareExtensionSnapshot()
     }
 
-    // MARK: Screen Mirroring (scrcpy)
+    // MARK: Screen Mirroring (Zero-ADB Default + Optional scrcpy Power-User Mode)
 
     func mirror(startApp: String? = nil) {
+        if startApp == nil, continuityConnected {
+            mirrorZeroAdb()
+            return
+        }
+        mirrorViaScrcpy(startApp: startApp)
+    }
+
+    func mirrorZeroAdb() {
+        let targetId = activeContinuityDevice?.deviceId
+        let peerName = activeContinuityPeerName ?? "Android Phone"
+        ZeroAdbMirrorWindowController.shared.show(
+            receiver: zeroAdbMirror,
+            deviceName: peerName,
+            onSwitchToScrcpy: { [weak self] in
+                self?.mirrorViaScrcpy(startApp: nil)
+            }
+        )
+        zeroAdbMirror.startMirrorSession(deviceId: targetId)
+    }
+
+    func mirrorViaScrcpy(startApp: String? = nil) {
         guard !isMirroring, !isBusy else { return }
         Task { await mirrorNow(startApp: startApp) }
     }
@@ -691,7 +717,7 @@ final class AppState: ObservableObject {
     func showPairing()   { PairingWindowController.shared.show() }
     func showSetup()     { SetupWindowController.shared.show() }
 
-    static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "2.5.0"
+    static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.0.0"
 
     func setLaunchAtLogin(_ enabled: Bool) {
         do {

@@ -150,8 +150,8 @@ class ProximityAutoLockTest {
     }
 
     @Test
-    fun `version 2_5_0 metadata keeps wire protocol version 2 and round-trips Phase 2 payloads`() {
-        assertEquals("2.5.0", WireProtocol.APP_VERSION)
+    fun `version 3_0_0 metadata keeps wire protocol version 2 and round-trips Phase 2 payloads`() {
+        assertEquals("3.0.0", WireProtocol.APP_VERSION)
         assertEquals(2, WireProtocol.VERSION)
         assertEquals(2, DroidLinkPorts.PROTOCOL_VERSION)
         assertEquals(47928, DroidLinkPorts.TRACKPAD_UDP_PORT)

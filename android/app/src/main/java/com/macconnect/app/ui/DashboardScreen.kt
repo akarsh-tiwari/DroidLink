@@ -1,10 +1,12 @@
 package com.macconnect.app.ui
 
 import android.Manifest
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
@@ -95,6 +97,11 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     val settings by repository.settings.collectAsState()
     val showWhatsNew by repository.showWhatsNew.collectAsState()
     val webcamState by repository.webcamState.collectAsState()
+    val mirrorState by repository.mirrorState.collectAsState()
+    val mirrorAccessibilityReady by repository.mirrorAccessibilityReady.collectAsState()
+    val pendingMirrorRequest by repository.pendingMirrorStartRequest.collectAsState()
+    val wifiDirectCredentials by repository.wifiDirectCredentials.collectAsState()
+    val wifiDirectError by repository.wifiDirectError.collectAsState()
     val reverseAudioState by repository.reverseAudioState.collectAsState()
     val proximityAutoLockState by repository.proximityAutoLockState.collectAsState()
     val proximityOverlayState by repository.proximityOverlayState.collectAsState()
@@ -211,6 +218,20 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
         if (granted) {
             repository.startOrStopVirtualMicOnly()
         }
+    }
+
+    val mediaProjectionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val data = result.data
+        if (result.resultCode == Activity.RESULT_OK && data != null) {
+            repository.startZeroAdbMirrorWithConsent(result.resultCode, data)
+        }
+    }
+
+    fun requestZeroAdbMirrorConsent() {
+        val mpm = context.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager ?: return
+        mediaProjectionLauncher.launch(mpm.createScreenCaptureIntent())
     }
 
     fun triggerWebcamStartOrStop() {
@@ -424,6 +445,23 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                         )
                     },
                     phase3Content = {
+                        ZeroAdbMirrorControlCard(
+                            context = context,
+                            mirrorState = mirrorState,
+                            accessibilityReady = mirrorAccessibilityReady,
+                            pendingRequest = pendingMirrorRequest,
+                            isMacConnected = connectionState.isConnected,
+                            onRequestStartMirror = { requestZeroAdbMirrorConsent() },
+                            onStopMirror = { repository.stopZeroAdbMirror() },
+                            onDismissPendingRequest = { repository.dismissMirrorRequest() }
+                        )
+                        WifiDirectFallbackQrCard(
+                            context = context,
+                            credentials = wifiDirectCredentials,
+                            errorMessage = wifiDirectError,
+                            onStartHotspot = { repository.startWifiDirectHotspot() },
+                            onStopHotspot = { repository.stopWifiDirectHotspot() }
+                        )
                         pendingDialRequest?.let { dialNum ->
                             PendingMacDialConfirmationBanner(
                                 phoneNumber = dialNum,
@@ -2118,9 +2156,9 @@ private fun SettingsAndPermissionsTab(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("What's New in v2.5.0", style = MaterialTheme.typography.titleSmall)
+                        Text("What's New in v3.0.0", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Explore Wireless Trackpad, Reverse Mac Audio, Native CoreAudio Virtual Mic, and BLE Proximity Auto-Lock.",
+                            "Zero-ADB Screen Mirroring, Encrypted mTLS Webcam, Wi-Fi Direct QR, and hardened LAN transfers.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

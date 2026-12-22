@@ -10,6 +10,7 @@ extension AppState {
 
         transferEngine.startServer()
         parallelChunkedTransfer.startServer()
+        zeroAdbMirror.startServerIfNeeded()
         sessionManager.startServer()
         discovery.start()
         clipboardManager.startMonitoring()
@@ -36,13 +37,17 @@ extension AppState {
         clipboardV2.onServeLocalFileHandle = { [weak self] fileURL, peerDeviceId, transferId in
             Task { @MainActor in
                 guard let self else { return }
-                let host = self.continuityTransport == .usb ? "127.0.0.1" : self.continuityPeerHost
+                let useUsb = self.continuityTransport == .usb && self.forwardedUSBSerial != nil
+                let lanCandidates = [self.continuityPeerHost, self.activeContinuityDevice?.lastKnownIP ?? ""]
+                    .filter { !$0.isEmpty && $0 != "127.0.0.1" }
+                let host = useUsb ? "127.0.0.1" : (lanCandidates.first ?? self.continuityPeerHost)
                 if !host.isEmpty {
                     _ = self.parallelChunkedTransfer.sendFile(
                         url: fileURL,
                         peerDeviceId: peerDeviceId,
                         peerName: self.activeContinuityPeerName ?? "Android",
                         peerHost: host,
+                        fallbackHosts: lanCandidates,
                         existingTransferId: transferId
                     )
                 }
@@ -346,6 +351,9 @@ extension AppState {
                 if s.virtualAvBridge.handledTypes.contains(envelope.type) {
                     await s.virtualAvBridge.handle(envelope: envelope)
                 }
+                if s.zeroAdbMirror.handledTypes.contains(envelope.type) {
+                    await s.zeroAdbMirror.handle(envelope: envelope)
+                }
                 if s.bleProximityEngine.handledTypes.contains(envelope.type) {
                     await s.bleProximityEngine.handle(envelope: envelope)
                 }
@@ -631,8 +639,11 @@ extension AppState {
         guard !valid.isEmpty else { return }
 
         if continuityConnected, let peer = activeContinuityDevice {
-            let host = continuityTransport == .usb ? "127.0.0.1" : continuityPeerHost
-            let port = continuityTransport == .usb ? DroidLinkProtocol.usbForwardedTransferPort : peer.transferPort
+            let usbAvailable = continuityTransport == .usb && forwardedUSBSerial != nil
+            let lanCandidates = [continuityPeerHost, peer.lastKnownIP ?? ""]
+                .filter { !$0.isEmpty && $0 != "127.0.0.1" }
+            let host = usbAvailable ? "127.0.0.1" : (lanCandidates.first ?? continuityPeerHost)
+            let port = usbAvailable ? DroidLinkProtocol.usbForwardedTransferPort : peer.transferPort
 
             let supportsChunked = sessionManager.negotiatedCapabilities.supports(
                 DroidLinkProtocol.Capability.chunkedTransferParallel
@@ -653,14 +664,15 @@ extension AppState {
                         url: largeFile,
                         peerDeviceId: peer.deviceId,
                         peerName: peer.name,
-                        peerHost: host
+                        peerHost: host,
+                        fallbackHosts: lanCandidates
                     )
                 }
                 if !standardItems.isEmpty {
-                    transferEngine.startOutbound(urls: standardItems, peerName: peer.name, peerHost: host, peerTransferPort: port)
+                    transferEngine.startOutbound(urls: standardItems, peerName: peer.name, peerHost: lanCandidates.first ?? host, peerTransferPort: port)
                 }
             } else {
-                transferEngine.startOutbound(urls: valid, peerName: peer.name, peerHost: host, peerTransferPort: port)
+                transferEngine.startOutbound(urls: valid, peerName: peer.name, peerHost: lanCandidates.first ?? host, peerTransferPort: port)
             }
             flashHandoffFeedback("Sending \(valid.count == 1 ? valid[0].lastPathComponent : "\(valid.count) items")…")
             return

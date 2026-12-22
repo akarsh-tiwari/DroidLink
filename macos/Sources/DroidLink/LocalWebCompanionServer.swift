@@ -1,7 +1,10 @@
-import Foundation
 import AppKit
-import SwiftUI
+import CryptoKit
+import DroidLinkCore
+import Foundation
 import Network
+import Security
+import SwiftUI
 import CoreImage.CIFilterBuiltins
 
 public struct SharedWebFileItem: Codable, Identifiable, Equatable, Sendable {
@@ -11,38 +14,57 @@ public struct SharedWebFileItem: Codable, Identifiable, Equatable, Sendable {
     public let path: String
 }
 
-/// Zero-dependency local HTTP/1.1 server on port 47980 enabling any iPhone (or browser on LAN)
-/// to transfer photos/files/clipboard/links with Mac & connected Android devices over Safari with zero app install.
+/// Zero-dependency local HTTP/1.1 + RFC 6455 WebSocket server on port 47980 enabling any iPhone
+/// (or browser on LAN) to securely stream large files, sync clipboard & Quick Notes, and view live status.
+/// - Per-session cryptographic token + 6-digit PIN authentication on all `/api/*` and `/ws` endpoints
+/// - Streaming disk I/O (`FileHandle`) for uploads and downloads (zero full-file RAM buffering)
+/// - Proper `JSONEncoder` serialization across all JSON responses
 @MainActor
 public final class LocalWebCompanionServer: ObservableObject {
     @Published public private(set) var isRunning: Bool = false
     @Published public private(set) var companionURLString: String = ""
+    @Published public private(set) var qrURLString: String = ""
+    @Published public private(set) var sessionPin: String = ""
     @Published public private(set) var qrImage: NSImage?
     @Published public private(set) var sharedFiles: [SharedWebFileItem] = []
     @Published public private(set) var receivedFromIPhoneCount: Int = 0
+    @Published public private(set) var connectedWebSocketClients: Int = 0
 
     public static let webPort: UInt16 = 47980
+    private static let maxHeaderBytes = 64 * 1024
+    private static let maxApiJsonBodyBytes = 2 * 1024 * 1024
+    private static let streamChunkSize = 65_536
 
     private let macName: String
     private let downloadsDir: URL
     private let sharedDir: URL
     private weak var clipboardModule: ClipboardHistoryModule?
     private weak var fileSyncModule: FileAndFolderSyncModule?
+    private weak var quickNotesModule: QuickNotesModule?
     private var androidDevicesProvider: (() -> [String])?
     private var listener: NWListener?
     private let serverQueue = DispatchQueue(label: "com.droidlink.macos.webcompanion", qos: .userInitiated)
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private var cachedHtml: Data = Data()
 
+    private let authLock = NSLock()
+    private nonisolated(unsafe) var sessionToken: String = ""
+    private nonisolated(unsafe) var currentPin: String = ""
+
+    private let wsLock = NSLock()
+    private nonisolated(unsafe) var webSocketClients: [ObjectIdentifier: NWConnection] = [:]
+
     public init(
         macName: String = Host.current().localizedName ?? "Mac",
         clipboardModule: ClipboardHistoryModule? = nil,
         fileSyncModule: FileAndFolderSyncModule? = nil,
+        quickNotesModule: QuickNotesModule? = nil,
         androidDevicesProvider: (() -> [String])? = nil
     ) {
         self.macName = macName
         self.clipboardModule = clipboardModule
         self.fileSyncModule = fileSyncModule
+        self.quickNotesModule = quickNotesModule
         self.androidDevicesProvider = androidDevicesProvider
 
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -52,7 +74,12 @@ public final class LocalWebCompanionServer: ObservableObject {
         try? FileManager.default.createDirectory(at: sharedDir, withIntermediateDirectories: true)
 
         self.cachedHtml = Self.loadCompanionHtml()
+        rotateSessionCredentials(refreshQr: false)
         refreshSharedFilesList()
+    }
+
+    public func attachQuickNotes(_ module: QuickNotesModule) {
+        self.quickNotesModule = module
     }
 
     public func start() {
@@ -60,7 +87,9 @@ public final class LocalWebCompanionServer: ObservableObject {
         guard let port = NWEndpoint.Port(rawValue: Self.webPort) else { return }
 
         do {
-            let listener = try NWListener(using: .tcp, on: port)
+            let params = NWParameters.tcp
+            params.allowLocalEndpointReuse = true
+            let listener = try NWListener(using: params, on: port)
             listener.newConnectionHandler = { [weak self] conn in
                 self?.handleClientConnection(conn)
             }
@@ -76,28 +105,49 @@ public final class LocalWebCompanionServer: ObservableObject {
     public func stop() {
         listener?.cancel()
         listener = nil
+        closeAllWebSockets()
         isRunning = false
+    }
+
+    public func rotateSessionCredentials(refreshQr: Bool = true) {
+        let token = Self.generateRandomHex(byteCount: 24)
+        let pin = Self.generateSixDigitPin()
+        authLock.lock()
+        sessionToken = token
+        currentPin = pin
+        authLock.unlock()
+        sessionPin = pin
+        closeAllWebSockets()
+        if refreshQr {
+            refreshEndpointAndQR()
+        }
     }
 
     public func refreshEndpointAndQR() {
         let ip = QRPairingController.discoverLocalIPv4Addresses().first ?? "127.0.0.1"
-        let url = "http://\(ip):\(Self.webPort)"
-        companionURLString = url
-        qrImage = generateQR(for: url)
+        let baseUrl = "http://\(ip):\(Self.webPort)"
+        let token = activeSessionToken()
+        let authedUrl = "\(baseUrl)/?token=\(token)"
+        companionURLString = baseUrl
+        qrURLString = authedUrl
+        qrImage = generateQR(for: authedUrl)
     }
 
     public func addFilesToShareWithIPhone(_ urls: [URL]) {
         for url in urls {
-            let dest = sharedDir.appendingPathComponent(url.lastPathComponent)
+            let safeName = Self.sanitizeFileName(url.lastPathComponent)
+            let dest = sharedDir.appendingPathComponent(safeName)
             try? FileManager.default.removeItem(at: dest)
             try? FileManager.default.copyItem(at: url, to: dest)
         }
         refreshSharedFilesList()
+        broadcastLiveStatus(event: "files_updated")
     }
 
     public func removeSharedFile(_ item: SharedWebFileItem) {
         try? FileManager.default.removeItem(atPath: item.path)
         refreshSharedFilesList()
+        broadcastLiveStatus(event: "files_updated")
     }
 
     public func refreshSharedFilesList() {
@@ -118,20 +168,84 @@ public final class LocalWebCompanionServer: ObservableObject {
         }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
 
-    // MARK: - HTTP/1.1 Connection Handling
+    public func broadcastLiveStatus(event: String = "status_update") {
+        struct LiveWsEvent: Codable {
+            let type: String
+            let version: String
+            let macName: String
+            let androidDevices: [String]
+            let receivedCount: Int
+            let sharedFileCount: Int
+            let notesCount: Int
+            let timestampMs: Int64
+        }
+
+        let payload = LiveWsEvent(
+            type: event,
+            version: DroidLinkAppMetadata.appVersion,
+            macName: macName,
+            androidDevices: androidDevicesProvider?() ?? [],
+            receivedCount: receivedFromIPhoneCount,
+            sharedFileCount: sharedFiles.count,
+            notesCount: quickNotesModule?.notes.filter { !$0.isDeleted }.count ?? 0,
+            timestampMs: Int64(Date().timeIntervalSince1970 * 1000)
+        )
+        guard let json = try? JSONEncoder().encode(payload) else { return }
+        let frame = Self.makeWebSocketTextFrame(json)
+
+        wsLock.lock()
+        let clients = Array(webSocketClients.values)
+        wsLock.unlock()
+
+        for client in clients {
+            client.send(content: frame, completion: .contentProcessed { _ in })
+        }
+    }
+
+    // MARK: - Auth Helpers
+
+    private nonisolated func activeSessionToken() -> String {
+        authLock.lock()
+        defer { authLock.unlock() }
+        return sessionToken
+    }
+
+    private nonisolated func activeSessionPin() -> String {
+        authLock.lock()
+        defer { authLock.unlock() }
+        return currentPin
+    }
+
+    private nonisolated func isAuthorized(headers: [String: String], queryParams: [String: String]) -> Bool {
+        let expected = activeSessionToken()
+        guard !expected.isEmpty else { return false }
+
+        var supplied = headers["x-droidlink-token"]
+        if supplied == nil, let auth = headers["authorization"], auth.lowercased().hasPrefix("bearer ") {
+            supplied = String(auth.dropFirst(7)).trimmingCharacters(in: .whitespaces)
+        }
+        if supplied == nil {
+            supplied = queryParams["token"]
+        }
+        guard let candidate = supplied, !candidate.isEmpty else { return false }
+        return DroidLinkCrypto.constantTimeEqual(Data(candidate.utf8), Data(expected.utf8))
+    }
+
+    private nonisolated func verifyPin(_ pin: String) -> Bool {
+        let expected = activeSessionPin()
+        guard !expected.isEmpty else { return false }
+        return DroidLinkCrypto.constantTimeEqual(Data(pin.trimmingCharacters(in: .whitespacesAndNewlines).utf8), Data(expected.utf8))
+    }
+
+    // MARK: - Streaming HTTP/1.1 & WebSocket Connection Handler
 
     private nonisolated func handleClientConnection(_ connection: NWConnection) {
         connection.start(queue: serverQueue)
-        readHttpRequest(on: connection, buffer: Data(), expectedBodyLen: nil, headerEndIndex: nil)
+        readHttpHeaders(on: connection, buffer: Data())
     }
 
-    private nonisolated func readHttpRequest(
-        on connection: NWConnection,
-        buffer: Data,
-        expectedBodyLen: Int?,
-        headerEndIndex: Int?
-    ) {
-        connection.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { [weak self] chunk, _, isComplete, error in
+    private nonisolated func readHttpHeaders(on connection: NWConnection, buffer: Data) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: Self.streamChunkSize) { [weak self] chunk, _, isComplete, error in
             guard let self else {
                 connection.cancel()
                 return
@@ -139,25 +253,16 @@ public final class LocalWebCompanionServer: ObservableObject {
             var acc = buffer
             if let chunk { acc.append(chunk) }
 
-            var bodyLen = expectedBodyLen
-            var hdrEnd = headerEndIndex
-
-            if hdrEnd == nil, let range = acc.range(of: Data("\r\n\r\n".utf8)) {
-                hdrEnd = range.upperBound
-                let headerText = String(data: acc[..<range.lowerBound], encoding: .utf8) ?? ""
-                bodyLen = Self.parseContentLength(from: headerText)
+            if let range = acc.range(of: Data("\r\n\r\n".utf8)) {
+                let headerData = Data(acc[..<range.lowerBound])
+                let initialBody = acc.count > range.upperBound ? Data(acc[range.upperBound...]) : Data()
+                self.dispatchParsedHeaders(headerData: headerData, initialBody: initialBody, connection: connection)
+                return
             }
 
-            if let endIdx = hdrEnd {
-                let neededTotal = endIdx + (bodyLen ?? 0)
-                if acc.count >= neededTotal || isComplete {
-                    let headerData = Data(acc[..<endIdx])
-                    let bodyData = acc.count > endIdx ? Data(acc[endIdx..<min(acc.count, neededTotal)]) : Data()
-                    Task { @MainActor in
-                        await self.routeHttpRequest(headerData: headerData, bodyData: bodyData, connection: connection)
-                    }
-                    return
-                }
+            if acc.count > Self.maxHeaderBytes {
+                self.sendJsonError(connection: connection, status: "431 Request Header Fields Too Large", message: "Request headers too large")
+                return
             }
 
             if isComplete || error != nil {
@@ -165,26 +270,29 @@ public final class LocalWebCompanionServer: ObservableObject {
                 return
             }
 
-            self.readHttpRequest(on: connection, buffer: acc, expectedBodyLen: bodyLen, headerEndIndex: hdrEnd)
+            self.readHttpHeaders(on: connection, buffer: acc)
         }
     }
 
-    private func routeHttpRequest(headerData: Data, bodyData: Data, connection: NWConnection) async {
+    private nonisolated func dispatchParsedHeaders(headerData: Data, initialBody: Data, connection: NWConnection) {
         let headerStr = String(data: headerData, encoding: .utf8) ?? ""
         let lines = headerStr.components(separatedBy: "\r\n")
         guard let requestLine = lines.first else {
-            sendHttp(connection: connection, status: "400 Bad Request", contentType: "text/plain", body: Data("Bad Request".utf8))
+            sendJsonError(connection: connection, status: "400 Bad Request", message: "Malformed HTTP request")
             return
         }
 
         let parts = requestLine.split(separator: " ")
         guard parts.count >= 2 else {
-            sendHttp(connection: connection, status: "400 Bad Request", contentType: "text/plain", body: Data("Bad Request".utf8))
+            sendJsonError(connection: connection, status: "400 Bad Request", message: "Malformed HTTP request line")
             return
         }
 
         let method = String(parts[0]).uppercased()
-        let rawPath = String(parts[1]).components(separatedBy: "?").first ?? "/"
+        let rawTarget = String(parts[1])
+        let targetParts = rawTarget.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        let rawPath = String(targetParts[0])
+        let queryParams = targetParts.count > 1 ? Self.parseQueryParams(String(targetParts[1])) : [:]
 
         var headers: [String: String] = [:]
         for line in lines.dropFirst() {
@@ -195,55 +303,280 @@ public final class LocalWebCompanionServer: ObservableObject {
             }
         }
 
+        // WebSocket upgrade for live status (/ws?token=...)
+        if method == "GET" && rawPath == "/ws" && headers["upgrade"]?.lowercased() == "websocket" {
+            guard isAuthorized(headers: headers, queryParams: queryParams) else {
+                sendJsonError(connection: connection, status: "401 Unauthorized", message: "Valid session token required")
+                return
+            }
+            guard let wsKey = headers["sec-websocket-key"], !wsKey.isEmpty else {
+                sendJsonError(connection: connection, status: "400 Bad Request", message: "Missing Sec-WebSocket-Key")
+                return
+            }
+            upgradeToWebSocket(connection: connection, clientKey: wsKey)
+            return
+        }
+
+        // Streaming upload directly to disk (POST /api/upload) — zero full-file RAM buffering
+        if method == "POST" && rawPath == "/api/upload" {
+            guard isAuthorized(headers: headers, queryParams: queryParams) else {
+                sendJsonError(connection: connection, status: "401 Unauthorized", message: "Session PIN or QR token required")
+                return
+            }
+            let contentLength = Int64(headers["content-length"] ?? "") ?? -1
+            guard contentLength >= 0 else {
+                sendJsonError(connection: connection, status: "411 Length Required", message: "Content-Length header is required")
+                return
+            }
+            handleStreamingUpload(
+                headers: headers,
+                contentLength: contentLength,
+                initialBody: initialBody,
+                connection: connection
+            )
+            return
+        }
+
+        // Small JSON / static HTTP routes
+        let contentLength = Int(headers["content-length"] ?? "") ?? 0
+        if contentLength > Self.maxApiJsonBodyBytes {
+            sendJsonError(connection: connection, status: "413 Payload Too Large", message: "Request body exceeds limit")
+            return
+        }
+
+        readRemainingSmallBody(
+            on: connection,
+            accumulated: initialBody,
+            expectedLength: contentLength
+        ) { [weak self] bodyData in
+            guard let self else {
+                connection.cancel()
+                return
+            }
+            Task { @MainActor in
+                await self.routeSmallHttpRequest(
+                    method: method,
+                    rawPath: rawPath,
+                    queryParams: queryParams,
+                    headers: headers,
+                    bodyData: bodyData,
+                    connection: connection
+                )
+            }
+        }
+    }
+
+    private nonisolated func readRemainingSmallBody(
+        on connection: NWConnection,
+        accumulated: Data,
+        expectedLength: Int,
+        completion: @escaping @Sendable (Data) -> Void
+    ) {
+        if accumulated.count >= expectedLength {
+            completion(Data(accumulated.prefix(expectedLength)))
+            return
+        }
+        let remaining = expectedLength - accumulated.count
+        connection.receive(minimumIncompleteLength: 1, maximumLength: min(remaining, Self.streamChunkSize)) { [weak self] chunk, _, isComplete, error in
+            guard let self else {
+                connection.cancel()
+                return
+            }
+            var acc = accumulated
+            if let chunk { acc.append(chunk) }
+            if acc.count >= expectedLength || isComplete || error != nil {
+                completion(Data(acc.prefix(expectedLength)))
+                return
+            }
+            self.readRemainingSmallBody(on: connection, accumulated: acc, expectedLength: expectedLength, completion: completion)
+        }
+    }
+
+    // MARK: - Chunked Disk Streaming Upload (No RAM Buffering)
+
+    private nonisolated func handleStreamingUpload(
+        headers: [String: String],
+        contentLength: Int64,
+        initialBody: Data,
+        connection: NWConnection
+    ) {
+        let encodedName = headers["x-file-name"] ?? "Upload_\(Int(Date().timeIntervalSince1970)).bin"
+        let decodedName = encodedName.removingPercentEncoding ?? encodedName
+        let safeName = Self.sanitizeFileName(decodedName)
+        let destURL = Self.uniqueDestinationURL(in: downloadsDir, fileName: safeName)
+        let forwardAndroid = headers["x-forward-android"] == "1"
+
+        FileManager.default.createFile(atPath: destURL.path, contents: nil)
+        guard let fileHandle = try? FileHandle(forWritingTo: destURL) else {
+            sendJsonError(connection: connection, status: "500 Internal Server Error", message: "Could not create destination file")
+            return
+        }
+
+        var written: Int64 = 0
+        if !initialBody.isEmpty {
+            let sliceLen = Int(min(Int64(initialBody.count), contentLength))
+            let firstSlice = initialBody.prefix(sliceLen)
+            do {
+                try fileHandle.write(contentsOf: firstSlice)
+                written += Int64(firstSlice.count)
+            } catch {
+                try? fileHandle.close()
+                try? FileManager.default.removeItem(at: destURL)
+                sendJsonError(connection: connection, status: "500 Internal Server Error", message: error.localizedDescription)
+                return
+            }
+        }
+
+        streamUploadChunk(
+            connection: connection,
+            fileHandle: fileHandle,
+            destURL: destURL,
+            safeName: destURL.lastPathComponent,
+            forwardAndroid: forwardAndroid,
+            writtenSoFar: written,
+            totalExpected: contentLength
+        )
+    }
+
+    private nonisolated func streamUploadChunk(
+        connection: NWConnection,
+        fileHandle: FileHandle,
+        destURL: URL,
+        safeName: String,
+        forwardAndroid: Bool,
+        writtenSoFar: Int64,
+        totalExpected: Int64
+    ) {
+        if writtenSoFar >= totalExpected {
+            try? fileHandle.close()
+            struct UploadResponse: Codable {
+                let ok: Bool
+                let fileName: String
+                let bytesWritten: Int64
+            }
+            let response = UploadResponse(ok: true, fileName: safeName, bytesWritten: writtenSoFar)
+            let json = (try? JSONEncoder().encode(response)) ?? Data("{\"ok\":true}".utf8)
+            sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
+
+            Task { @MainActor in
+                self.receivedFromIPhoneCount += 1
+                if forwardAndroid, let firstAndroid = self.androidDevicesProvider?().first {
+                    self.fileSyncModule?.sendFiles([destURL], toDeviceId: firstAndroid)
+                }
+                self.broadcastLiveStatus(event: "upload_complete")
+            }
+            return
+        }
+
+        let remaining = totalExpected - writtenSoFar
+        let toRead = Int(min(Int64(Self.streamChunkSize), remaining))
+        connection.receive(minimumIncompleteLength: 1, maximumLength: toRead) { [weak self] chunk, _, isComplete, error in
+            guard let self else {
+                try? fileHandle.close()
+                connection.cancel()
+                return
+            }
+            if let error {
+                try? fileHandle.close()
+                try? FileManager.default.removeItem(at: destURL)
+                self.sendJsonError(connection: connection, status: "400 Bad Request", message: "Upload interrupted: \(error.localizedDescription)")
+                return
+            }
+            var nextWritten = writtenSoFar
+            if let chunk, !chunk.isEmpty {
+                let sliceLen = Int(min(Int64(chunk.count), totalExpected - nextWritten))
+                do {
+                    try fileHandle.write(contentsOf: chunk.prefix(sliceLen))
+                    nextWritten += Int64(sliceLen)
+                } catch {
+                    try? fileHandle.close()
+                    try? FileManager.default.removeItem(at: destURL)
+                    self.sendJsonError(connection: connection, status: "500 Internal Server Error", message: error.localizedDescription)
+                    return
+                }
+            }
+            if isComplete && nextWritten < totalExpected {
+                try? fileHandle.close()
+                try? FileManager.default.removeItem(at: destURL)
+                self.sendJsonError(connection: connection, status: "400 Bad Request", message: "Incomplete file upload")
+                return
+            }
+            self.streamUploadChunk(
+                connection: connection,
+                fileHandle: fileHandle,
+                destURL: destURL,
+                safeName: safeName,
+                forwardAndroid: forwardAndroid,
+                writtenSoFar: nextWritten,
+                totalExpected: totalExpected
+            )
+        }
+    }
+
+    // MARK: - Authenticated JSON / Static Routes
+
+    private func routeSmallHttpRequest(
+        method: String,
+        rawPath: String,
+        queryParams: [String: String],
+        headers: [String: String],
+        bodyData: Data,
+        connection: NWConnection
+    ) async {
+        // Static Web Companion HTML
         if method == "GET" && (rawPath == "/" || rawPath == "/index.html") {
             sendHttp(connection: connection, status: "200 OK", contentType: "text/html; charset=utf-8", body: cachedHtml)
             return
         }
 
+        // PIN-to-Token exchange endpoint
+        if method == "POST" && rawPath == "/api/auth" {
+            struct PinAuthReq: Codable { let pin: String }
+            struct PinAuthResp: Codable { let ok: Bool; let token: String }
+            guard let req = try? JSONDecoder().decode(PinAuthReq.self, from: bodyData),
+                  verifyPin(req.pin) else {
+                sendJsonError(connection: connection, status: "401 Unauthorized", message: "Invalid 6-digit session PIN")
+                return
+            }
+            let resp = PinAuthResp(ok: true, token: activeSessionToken())
+            let json = (try? JSONEncoder().encode(resp)) ?? Data("{\"ok\":false}".utf8)
+            sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
+            return
+        }
+
+        // All remaining /api/* endpoints require valid session token
+        guard isAuthorized(headers: headers, queryParams: queryParams) else {
+            sendJsonError(connection: connection, status: "401 Unauthorized", message: "Session PIN or QR token required")
+            return
+        }
+
         if method == "GET" && rawPath == "/api/info" {
             struct InfoResponse: Codable {
+                let version: String
                 let macName: String
                 let androidDevices: [String]
                 let clipboard: [ClipboardPushPayload]
                 let sharedFiles: [SharedWebFileItem]
+                let notes: [QuickNoteItem]
             }
             refreshSharedFilesList()
+            let activeNotes = (quickNotesModule?.notes ?? []).filter { !$0.isDeleted }
             let info = InfoResponse(
+                version: DroidLinkAppMetadata.appVersion,
                 macName: macName,
                 androidDevices: androidDevicesProvider?() ?? [],
                 clipboard: Array((clipboardModule?.history ?? []).prefix(10)),
-                sharedFiles: sharedFiles
+                sharedFiles: sharedFiles,
+                notes: activeNotes
             )
             let data = (try? ProtocolCodec.encoder.encode(info)) ?? Data("{}".utf8)
             sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: data)
             return
         }
 
-        if method == "POST" && rawPath == "/api/upload" {
-            let encodedName = headers["x-file-name"] ?? "iPhone_Upload_\(Int(Date().timeIntervalSince1970)).bin"
-            let decodedName = encodedName.removingPercentEncoding ?? encodedName
-            let safeName = URL(fileURLWithPath: decodedName).lastPathComponent
-            let destURL = uniqueDestinationURL(in: downloadsDir, fileName: safeName)
-
-            do {
-                try bodyData.write(to: destURL, options: [.atomic])
-                receivedFromIPhoneCount += 1
-
-                if headers["x-forward-android"] == "1",
-                   let firstAndroid = androidDevicesProvider?().first {
-                    fileSyncModule?.sendFiles([destURL], toDeviceId: firstAndroid)
-                }
-
-                let okJson = Data("{\"ok\":true,\"fileName\":\"\(safeName)\"}".utf8)
-                sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: okJson)
-            } catch {
-                sendHttp(connection: connection, status: "500 Internal Server Error", contentType: "text/plain", body: Data(error.localizedDescription.utf8))
-            }
-            return
-        }
-
         if method == "POST" && rawPath == "/api/clipboard" {
             struct ClipReq: Codable { let text: String; let forwardAndroid: Bool? }
+            struct OkResp: Codable { let ok: Bool }
             if let req = try? JSONDecoder().decode(ClipReq.self, from: bodyData) {
                 let entry = ClipboardPushPayload(
                     entryId: UUID().uuidString,
@@ -251,55 +584,308 @@ public final class LocalWebCompanionServer: ObservableObject {
                     text: req.text,
                     imageBase64: nil,
                     timestamp: Int64(Date().timeIntervalSince1970 * 1000),
-                    sourceApp: "iPhone Safari"
+                    sourceApp: "Web Companion"
                 )
                 clipboardModule?.copyItemToMacClipboard(entry, alsoPushToPhone: req.forwardAndroid ?? true)
-                sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: Data("{\"ok\":true}".utf8))
+                broadcastLiveStatus(event: "clipboard_updated")
+                let json = (try? JSONEncoder().encode(OkResp(ok: true))) ?? Data("{\"ok\":true}".utf8)
+                sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
             } else {
-                sendHttp(connection: connection, status: "400 Bad Request", contentType: "text/plain", body: Data("Invalid JSON".utf8))
+                sendJsonError(connection: connection, status: "400 Bad Request", message: "Invalid JSON payload")
             }
             return
         }
 
         if method == "POST" && rawPath == "/api/link" {
             struct LinkReq: Codable { let url: String; let forwardAndroid: Bool? }
-            if let req = try? JSONDecoder().decode(LinkReq.self, from: bodyData) {
-                if let url = URL(string: req.url), url.scheme == "http" || url.scheme == "https" {
-                    NSWorkspace.shared.open(url)
-                }
+            struct OkResp: Codable { let ok: Bool }
+            if let req = try? JSONDecoder().decode(LinkReq.self, from: bodyData),
+               let url = URL(string: req.url),
+               let scheme = url.scheme?.lowercased(),
+               scheme == "http" || scheme == "https" {
+                NSWorkspace.shared.open(url)
                 if req.forwardAndroid == true {
                     fileSyncModule?.openLinkOnPhone(deviceId: nil, url: req.url)
                 }
-                sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: Data("{\"ok\":true}".utf8))
+                let json = (try? JSONEncoder().encode(OkResp(ok: true))) ?? Data("{\"ok\":true}".utf8)
+                sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
             } else {
-                sendHttp(connection: connection, status: "400 Bad Request", contentType: "text/plain", body: Data("Invalid JSON".utf8))
+                sendJsonError(connection: connection, status: "400 Bad Request", message: "Valid http/https URL required")
             }
             return
         }
 
+        // Quick Notes REST endpoints
+        if method == "GET" && rawPath == "/api/notes" {
+            struct NotesResp: Codable { let notes: [QuickNoteItem] }
+            let activeNotes = (quickNotesModule?.notes ?? []).filter { !$0.isDeleted }
+            let json = (try? ProtocolCodec.encoder.encode(NotesResp(notes: activeNotes))) ?? Data("{\"notes\":[]}".utf8)
+            sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
+            return
+        }
+
+        if method == "POST" && rawPath == "/api/notes" {
+            struct UpsertNoteReq: Codable {
+                let noteId: String?
+                let title: String
+                let bodyMarkdown: String
+                let isPinned: Bool?
+            }
+            struct UpsertNoteResp: Codable {
+                let ok: Bool
+                let note: QuickNoteItem
+            }
+            guard let quickNotesModule else {
+                sendJsonError(connection: connection, status: "503 Service Unavailable", message: "Quick Notes module is unavailable")
+                return
+            }
+            guard let req = try? JSONDecoder().decode(UpsertNoteReq.self, from: bodyData) else {
+                sendJsonError(connection: connection, status: "400 Bad Request", message: "Invalid note JSON")
+                return
+            }
+            let saved = quickNotesModule.upsertNote(
+                noteId: req.noteId,
+                title: req.title,
+                bodyMarkdown: req.bodyMarkdown,
+                isPinned: req.isPinned ?? false
+            )
+            broadcastLiveStatus(event: "notes_updated")
+            let json = (try? ProtocolCodec.encoder.encode(UpsertNoteResp(ok: true, note: saved))) ?? Data("{\"ok\":true}".utf8)
+            sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
+            return
+        }
+
+        if method == "DELETE" && rawPath.hasPrefix("/api/notes/") {
+            struct OkResp: Codable { let ok: Bool }
+            let rawId = String(rawPath.dropFirst("/api/notes/".count))
+            let noteId = rawId.removingPercentEncoding ?? rawId
+            guard !noteId.isEmpty else {
+                sendJsonError(connection: connection, status: "400 Bad Request", message: "Missing noteId")
+                return
+            }
+            quickNotesModule?.deleteNote(noteId: noteId)
+            broadcastLiveStatus(event: "notes_updated")
+            let json = (try? JSONEncoder().encode(OkResp(ok: true))) ?? Data("{\"ok\":true}".utf8)
+            sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
+            return
+        }
+
+        // Chunked file download with strict path confinement
         if method == "GET" && rawPath.hasPrefix("/api/download/") {
             let encoded = String(rawPath.dropFirst("/api/download/".count))
             let decoded = encoded.removingPercentEncoding ?? encoded
-            let safeName = URL(fileURLWithPath: decoded).lastPathComponent
-            let fileURL = sharedDir.appendingPathComponent(safeName)
-            if let fileData = try? Data(contentsOf: fileURL) {
-                sendHttp(
-                    connection: connection,
-                    status: "200 OK",
-                    contentType: "application/octet-stream",
-                    extraHeaders: ["Content-Disposition": "attachment; filename=\"\(safeName)\""],
-                    body: fileData
-                )
-            } else {
-                sendHttp(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("File not found".utf8))
+            let safeName = Self.sanitizeFileName(decoded)
+            let baseDir = sharedDir.standardizedFileURL.resolvingSymlinksInPath()
+            let candidate = baseDir.appendingPathComponent(safeName).standardizedFileURL.resolvingSymlinksInPath()
+            let basePrefix = baseDir.path.hasSuffix("/") ? baseDir.path : (baseDir.path + "/")
+
+            guard candidate.path.hasPrefix(basePrefix),
+                  let attrs = try? FileManager.default.attributesOfItem(atPath: candidate.path),
+                  let fileSize = attrs[.size] as? NSNumber,
+                  let readHandle = try? FileHandle(forReadingFrom: candidate) else {
+                sendJsonError(connection: connection, status: "404 Not Found", message: "File not found")
+                return
             }
+
+            let safeDispositionName = safeName.replacingOccurrences(of: "\"", with: "_")
+            var header = "HTTP/1.1 200 OK\r\n"
+            header += "Content-Type: application/octet-stream\r\n"
+            header += "Content-Length: \(fileSize.int64Value)\r\n"
+            header += "Content-Disposition: attachment; filename=\"\(safeDispositionName)\"\r\n"
+            header += "Connection: close\r\n"
+            header += "Cache-Control: no-store\r\n\r\n"
+
+            connection.send(content: Data(header.utf8), completion: .contentProcessed { [weak self] err in
+                guard let self, err == nil else {
+                    try? readHandle.close()
+                    connection.cancel()
+                    return
+                }
+                self.streamDownloadChunk(connection: connection, fileHandle: readHandle)
+            })
             return
         }
 
-        sendHttp(connection: connection, status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8))
+        sendJsonError(connection: connection, status: "404 Not Found", message: "Endpoint not found")
     }
 
-    private func sendHttp(
+    private nonisolated func streamDownloadChunk(connection: NWConnection, fileHandle: FileHandle) {
+        let chunk = (try? fileHandle.read(upToCount: Self.streamChunkSize)) ?? Data()
+        if chunk.isEmpty {
+            try? fileHandle.close()
+            connection.send(content: nil, contentContext: .finalMessage, isComplete: true, completion: .contentProcessed { _ in
+                connection.cancel()
+            })
+            return
+        }
+        connection.send(content: chunk, completion: .contentProcessed { [weak self] err in
+            guard let self, err == nil else {
+                try? fileHandle.close()
+                connection.cancel()
+                return
+            }
+            self.streamDownloadChunk(connection: connection, fileHandle: fileHandle)
+        })
+    }
+
+    // MARK: - RFC 6455 WebSocket Upgrade & Framing
+
+    private nonisolated func upgradeToWebSocket(connection: NWConnection, clientKey: String) {
+        let magic = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        let digest = Insecure.SHA1.hash(data: Data((clientKey + magic).utf8))
+        let accept = Data(digest).base64EncodedString()
+
+        let handshake = "HTTP/1.1 101 Switching Protocols\r\n" +
+            "Upgrade: websocket\r\n" +
+            "Connection: Upgrade\r\n" +
+            "Sec-WebSocket-Accept: \(accept)\r\n\r\n"
+
+        connection.send(content: Data(handshake.utf8), completion: .contentProcessed { [weak self] err in
+            guard let self, err == nil else {
+                connection.cancel()
+                return
+            }
+            let id = ObjectIdentifier(connection)
+            self.wsLock.lock()
+            self.webSocketClients[id] = connection
+            let count = self.webSocketClients.count
+            self.wsLock.unlock()
+
+            Task { @MainActor in
+                self.connectedWebSocketClients = count
+                self.broadcastLiveStatus(event: "connected")
+            }
+            self.readWebSocketFrame(on: connection, id: id)
+        })
+    }
+
+    private nonisolated func readWebSocketFrame(on connection: NWConnection, id: ObjectIdentifier) {
+        connection.receive(minimumIncompleteLength: 2, maximumLength: 2) { [weak self] hdr, _, isComplete, err in
+            guard let self, err == nil, !isComplete, let hdr, hdr.count == 2 else {
+                self?.removeWebSocketClient(id: id, connection: connection)
+                return
+            }
+            let opcode = hdr[0] & 0x0F
+            let masked = (hdr[1] & 0x80) != 0
+            let lenCode = Int(hdr[1] & 0x7F)
+
+            if opcode == 0x8 { // Close frame
+                self.removeWebSocketClient(id: id, connection: connection)
+                return
+            }
+
+            let extraLenBytes = (lenCode == 126) ? 2 : (lenCode == 127 ? 8 : 0)
+            let maskBytes = masked ? 4 : 0
+            let metaNeeded = extraLenBytes + maskBytes
+
+            let readPayload: (Int, Data?) -> Void = { payloadLen, maskKey in
+                guard payloadLen <= 65_536 else {
+                    self.removeWebSocketClient(id: id, connection: connection)
+                    return
+                }
+                if payloadLen == 0 {
+                    if opcode == 0x9 { // Ping -> Pong
+                        connection.send(content: Self.makeWebSocketPongFrame(Data()), completion: .contentProcessed { _ in })
+                    }
+                    self.readWebSocketFrame(on: connection, id: id)
+                    return
+                }
+                connection.receive(minimumIncompleteLength: payloadLen, maximumLength: payloadLen) { data, _, _, pErr in
+                    guard pErr == nil, var payload = data, payload.count == payloadLen else {
+                        self.removeWebSocketClient(id: id, connection: connection)
+                        return
+                    }
+                    if let maskKey, maskKey.count == 4 {
+                        for i in 0..<payload.count {
+                            payload[i] ^= maskKey[i % 4]
+                        }
+                    }
+                    if opcode == 0x9 {
+                        connection.send(content: Self.makeWebSocketPongFrame(payload), completion: .contentProcessed { _ in })
+                    }
+                    self.readWebSocketFrame(on: connection, id: id)
+                }
+            }
+
+            if metaNeeded == 0 {
+                readPayload(lenCode, nil)
+                return
+            }
+
+            connection.receive(minimumIncompleteLength: metaNeeded, maximumLength: metaNeeded) { meta, _, _, mErr in
+                guard mErr == nil, let meta, meta.count == metaNeeded else {
+                    self.removeWebSocketClient(id: id, connection: connection)
+                    return
+                }
+                let actualLen: Int
+                if lenCode == 126 {
+                    actualLen = Int(meta.subdata(in: 0..<2).withUnsafeBytes { $0.loadUnaligned(as: UInt16.self).bigEndian })
+                } else if lenCode == 127 {
+                    actualLen = Int(meta.subdata(in: 0..<8).withUnsafeBytes { $0.loadUnaligned(as: UInt64.self).bigEndian })
+                } else {
+                    actualLen = lenCode
+                }
+                let maskKey = masked ? meta.subdata(in: extraLenBytes..<(extraLenBytes + 4)) : nil
+                readPayload(actualLen, maskKey)
+            }
+        }
+    }
+
+    private nonisolated func removeWebSocketClient(id: ObjectIdentifier, connection: NWConnection) {
+        connection.cancel()
+        wsLock.lock()
+        webSocketClients.removeValue(forKey: id)
+        let count = webSocketClients.count
+        wsLock.unlock()
+        Task { @MainActor in
+            self.connectedWebSocketClients = count
+        }
+    }
+
+    private func closeAllWebSockets() {
+        wsLock.lock()
+        let clients = Array(webSocketClients.values)
+        webSocketClients.removeAll()
+        wsLock.unlock()
+        clients.forEach { $0.cancel() }
+        connectedWebSocketClients = 0
+    }
+
+    private nonisolated static func makeWebSocketTextFrame(_ payload: Data) -> Data {
+        makeWebSocketFrame(opcode: 0x1, payload: payload)
+    }
+
+    private nonisolated static func makeWebSocketPongFrame(_ payload: Data) -> Data {
+        makeWebSocketFrame(opcode: 0xA, payload: payload)
+    }
+
+    private nonisolated static func makeWebSocketFrame(opcode: UInt8, payload: Data) -> Data {
+        var frame = Data()
+        frame.append(0x80 | (opcode & 0x0F))
+        if payload.count < 126 {
+            frame.append(UInt8(payload.count))
+        } else if payload.count <= Int(UInt16.max) {
+            frame.append(126)
+            var len = UInt16(payload.count).bigEndian
+            frame.append(Data(bytes: &len, count: 2))
+        } else {
+            frame.append(127)
+            var len = UInt64(payload.count).bigEndian
+            frame.append(Data(bytes: &len, count: 8))
+        }
+        frame.append(payload)
+        return frame
+    }
+
+    // MARK: - HTTP Response & Utility Helpers
+
+    private nonisolated func sendJsonError(connection: NWConnection, status: String, message: String) {
+        struct ErrorResp: Codable { let ok: Bool; let error: String }
+        let json = (try? JSONEncoder().encode(ErrorResp(ok: false, error: message))) ?? Data("{\"ok\":false}".utf8)
+        sendHttp(connection: connection, status: status, contentType: "application/json", body: json)
+    }
+
+    private nonisolated func sendHttp(
         connection: NWConnection,
         status: String,
         contentType: String,
@@ -311,6 +897,7 @@ public final class LocalWebCompanionServer: ObservableObject {
         header += "Content-Length: \(body.count)\r\n"
         header += "Connection: close\r\n"
         header += "Cache-Control: no-store\r\n"
+        header += "X-Content-Type-Options: nosniff\r\n"
         for (k, v) in extraHeaders {
             header += "\(k): \(v)\r\n"
         }
@@ -324,24 +911,46 @@ public final class LocalWebCompanionServer: ObservableObject {
         })
     }
 
-    private nonisolated static func parseContentLength(from header: String) -> Int {
-        for line in header.components(separatedBy: "\r\n") {
-            let lower = line.lowercased()
-            if lower.hasPrefix("content-length:") {
-                let val = lower.dropFirst("content-length:".count).trimmingCharacters(in: .whitespaces)
-                return Int(val) ?? 0
-            }
+    private nonisolated static func parseQueryParams(_ query: String) -> [String: String] {
+        var out: [String: String] = [:]
+        for pair in query.split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let kRaw = kv.first else { continue }
+            let k = String(kRaw).removingPercentEncoding ?? String(kRaw)
+            let v = kv.count > 1 ? (String(kv[1]).removingPercentEncoding ?? String(kv[1])) : ""
+            out[k] = v
         }
-        return 0
+        return out
     }
 
-    private func uniqueDestinationURL(in dir: URL, fileName: String) -> URL {
+    private nonisolated static func sanitizeFileName(_ raw: String) -> String {
+        let base = URL(fileURLWithPath: raw).lastPathComponent
+        let cleaned = base.replacingOccurrences(of: "[/\\\\:*?\"<>|\\r\\n]", with: "_", options: .regularExpression)
+        if cleaned.isEmpty || cleaned == "." || cleaned == ".." {
+            return "file_\(Int(Date().timeIntervalSince1970)).bin"
+        }
+        return cleaned
+    }
+
+    private nonisolated static func uniqueDestinationURL(in dir: URL, fileName: String) -> URL {
         let base = dir.appendingPathComponent(fileName)
         if !FileManager.default.fileExists(atPath: base.path) { return base }
         let stem = base.deletingPathExtension().lastPathComponent
         let ext = base.pathExtension
         let suffix = Int(Date().timeIntervalSince1970)
         return dir.appendingPathComponent(ext.isEmpty ? "\(stem)_\(suffix)" : "\(stem)_\(suffix).\(ext)")
+    }
+
+    private nonisolated static func generateRandomHex(byteCount: Int) -> String {
+        var bytes = [UInt8](repeating: 0, count: byteCount)
+        _ = SecRandomCopyBytes(kSecRandomDefault, byteCount, &bytes)
+        return bytes.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private nonisolated static func generateSixDigitPin() -> String {
+        var value: UInt32 = 0
+        _ = SecRandomCopyBytes(kSecRandomDefault, MemoryLayout<UInt32>.size, &value)
+        return String(format: "%06u", value % 1_000_000)
     }
 
     private func generateQR(for text: String) -> NSImage? {
@@ -375,7 +984,7 @@ public final class LocalWebCompanionServer: ObservableObject {
         }
         let fallback = """
         <!doctype html><html><body style="font-family:-apple-system;padding:24px">
-        <h2>DroidLink Web Companion</h2>
+        <h2>DroidLink v3.0.0 Web Companion</h2>
         <p>Place <code>web-companion/index.html</code> in your app bundle or working directory.</p>
         </body></html>
         """
@@ -396,7 +1005,7 @@ public struct WebCompanionShareView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 HStack(alignment: .top, spacing: 24) {
-                    // Pure white 24pt quiet-zone QR card for iPhone Safari
+                    // Pure white 24pt quiet-zone QR card with embedded one-time session token
                     ZStack {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .fill(Color.white)
@@ -420,20 +1029,33 @@ public struct WebCompanionShareView: View {
                             Circle()
                                 .fill(server.isRunning ? Color(red: 0.06, green: 0.73, blue: 0.51) : Color.secondary)
                                 .frame(width: 8, height: 8)
-                            Text(server.isRunning ? "iPhone Web Server Active" : "Server Stopped")
+                            Text(server.isRunning ? "Web Companion Active (Token + PIN Protected)" : "Server Stopped")
                                 .font(.headline)
                         }
 
-                        Text("Scan with iPhone Camera to open in Safari. Transfer full-resolution photos, files, clipboard items, and links over local Wi-Fi with zero app install.")
+                        Text("Scan the QR code to sign in automatically, or visit the URL below and enter the 6-digit session PIN. Uploads stream directly to disk with zero RAM spikes.")
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
 
-                        Text(server.companionURLString)
-                            .font(.system(.callout, design: .monospaced))
+                        HStack(spacing: 12) {
+                            Text(server.companionURLString)
+                                .font(.system(.callout, design: .monospaced))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.12)))
+                                .textSelection(.enabled)
+
+                            HStack(spacing: 6) {
+                                Image(systemName: "lock.fill")
+                                    .foregroundStyle(.blue)
+                                Text("PIN: \(server.sessionPin)")
+                                    .font(.system(.callout, design: .monospaced).bold())
+                                    .textSelection(.enabled)
+                            }
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.12)))
-                            .textSelection(.enabled)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.blue.opacity(0.12)))
+                        }
 
                         HStack(spacing: 10) {
                             Button(server.isRunning ? "Refresh IP" : "Start Server") {
@@ -441,16 +1063,26 @@ public struct WebCompanionShareView: View {
                             }
                             .buttonStyle(.borderedProminent)
 
+                            Button("Rotate PIN & Token") {
+                                server.rotateSessionCredentials()
+                            }
+                            .buttonStyle(.bordered)
+
                             Button("Add Files for iPhone…") {
                                 pickFilesForIPhone()
                             }
                             .buttonStyle(.bordered)
                         }
 
-                        if server.receivedFromIPhoneCount > 0 {
-                            Text("Received \(server.receivedFromIPhoneCount) file(s) in ~/Downloads/DroidLink/iPhone")
+                        HStack(spacing: 14) {
+                            Text("Live WebSockets: \(server.connectedWebSocketClients)")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
+                            if server.receivedFromIPhoneCount > 0 {
+                                Text("Received \(server.receivedFromIPhoneCount) file(s) in ~/Downloads/DroidLink/iPhone")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                     Spacer()

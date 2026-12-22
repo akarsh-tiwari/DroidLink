@@ -56,7 +56,8 @@ data class AndroidTransferProgress(
     val totalBytes: Long,
     val speedMBps: Double,
     val etaSeconds: Double?,
-    val status: String
+    val status: String,
+    val errorMessage: String? = null
 )
 
 /**
@@ -67,7 +68,8 @@ class FileAndFolderSyncModule(
     context: Context,
     private val router: DroidLinkTransportRouter,
     private val macHostProvider: () -> String?,
-    private val socketFactoryProvider: (() -> javax.net.ssl.SSLSocketFactory)? = null
+    private val socketFactoryProvider: (() -> javax.net.ssl.SSLSocketFactory)? = null,
+    private val fallbackHostsProvider: () -> List<String> = { emptyList() }
 ) : DroidLinkFeatureModule {
 
     private val appContext = context.applicationContext
@@ -421,24 +423,60 @@ class FileAndFolderSyncModule(
 
     private fun streamFileToMac(transferId: String) {
         val entry = pendingOutgoingFiles[transferId] ?: return
-        val host = macHostProvider() ?: return
-        val port = if (host == "127.0.0.1") DroidLinkPorts.USB_FILE_PORT else DroidLinkPorts.FILE_PORT
+        val candidates = buildList {
+            val primary = macHostProvider()
+            if (!primary.isNullOrBlank()) {
+                val primaryPort = if (primary == "127.0.0.1") DroidLinkPorts.USB_FILE_PORT else DroidLinkPorts.FILE_PORT
+                add(primary to primaryPort)
+            }
+            fallbackHostsProvider().forEach { lanIp ->
+                if (lanIp.isNotBlank() && lanIp != "127.0.0.1") {
+                    val pair = lanIp to DroidLinkPorts.FILE_PORT
+                    if (pair !in this) add(pair)
+                }
+            }
+        }
+        if (candidates.isEmpty()) {
+            updateStatus(transferId, "failed", "Mac Wi-Fi IP unavailable — reconnect and retry")
+            return
+        }
 
         scope.launch {
             val (streamFactory, totalBytes) = entry
-            val input = streamFactory() ?: return@launch
+            val input = streamFactory() ?: run {
+                updateStatus(transferId, "failed", "Unable to read local file")
+                return@launch
+            }
             runCatching {
-                val rawSocket = socketFactoryProvider?.invoke()?.createSocket() ?: Socket()
-                if (rawSocket is javax.net.ssl.SSLSocket) {
-                    val supported = rawSocket.supportedProtocols.toSet()
-                    val tls = listOf("TLSv1.3", "TLSv1.2").filter { supported.contains(it) }
-                    if (tls.isNotEmpty()) rawSocket.enabledProtocols = tls.toTypedArray()
-                }
-                rawSocket.use { socket ->
-                    socket.connect(InetSocketAddress(host, port), 4_000)
-                    if (socket is javax.net.ssl.SSLSocket) {
-                        socket.startHandshake()
+                var connectedSocket: Socket? = null
+                var lastConnectError: Exception? = null
+                for ((host, port) in candidates) {
+                    val timeoutMs = if (host == "127.0.0.1" && candidates.size > 1) 2_500 else 10_000
+                    val attempt = socketFactoryProvider?.invoke()?.createSocket() ?: Socket()
+                    try {
+                        if (attempt is javax.net.ssl.SSLSocket) {
+                            val supported = attempt.supportedProtocols.toSet()
+                            val tls = listOf("TLSv1.3", "TLSv1.2").filter { supported.contains(it) }
+                            if (tls.isNotEmpty()) attempt.enabledProtocols = tls.toTypedArray()
+                        }
+                        attempt.soTimeout = 10_000
+                        attempt.tcpNoDelay = true
+                        attempt.connect(InetSocketAddress(host, port), timeoutMs)
+                        if (attempt is javax.net.ssl.SSLSocket) {
+                            attempt.startHandshake()
+                        }
+                        connectedSocket = attempt
+                        break
+                    } catch (ex: Exception) {
+                        runCatching { attempt.close() }
+                        lastConnectError = ex
                     }
+                }
+                val rawSocket = connectedSocket ?: throw java.io.IOException(
+                    "Transfer timed out connecting to Mac (${candidates.joinToString { "${it.first}:${it.second}" }}): ${lastConnectError?.message ?: "10s timeout"}",
+                    lastConnectError
+                )
+                rawSocket.use { socket ->
                     val out = socket.getOutputStream()
                     out.write("$transferId\n".toByteArray(Charsets.UTF_8))
 
@@ -471,8 +509,8 @@ class FileAndFolderSyncModule(
                     }
                     out.flush()
                 }
-            }.onFailure {
-                updateStatus(transferId, "failed")
+            }.onFailure { err ->
+                updateStatus(transferId, "failed", err.message ?: "Transfer failed (10s timeout)")
             }
         }
     }
@@ -531,9 +569,9 @@ class FileAndFolderSyncModule(
         }
     }
 
-    private fun updateStatus(transferId: String, status: String) {
+    private fun updateStatus(transferId: String, status: String, errorMessage: String? = null) {
         _transfers.value = _transfers.value.map {
-            if (it.transferId == transferId) it.copy(status = status) else it
+            if (it.transferId == transferId) it.copy(status = status, errorMessage = errorMessage ?: it.errorMessage) else it
         }
     }
 

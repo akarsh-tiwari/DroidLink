@@ -1,5 +1,6 @@
 package com.macconnect.app.service
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,45 +8,88 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.macconnect.app.MacConnectApplication
 import com.macconnect.app.R
 import com.macconnect.app.sync.ClipboardSyncActivity
+import com.macconnect.app.transfer.TransferJob
 import com.macconnect.app.ui.MainActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class MacConnectService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private var streamWakeLock: PowerManager.WakeLock? = null
+    private var currentForegroundTypeMask: Int = 0
 
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
-        promoteForeground(buildStatusNotification("Passive standby · 0% idle battery"))
+        promoteForeground(
+            notification = buildStatusNotification("Passive standby · 0% idle battery"),
+            typeMask = computeForegroundServiceTypes(
+                webcamVideoActive = false,
+                webcamAudioActive = false,
+                reverseAudioActive = false
+            )
+        )
 
         val repo = MacConnectApplication.repository(this)
         repo.startEventDrivenEngine()
 
         serviceScope.launch {
-            repo.connectionState.collectLatest { state ->
+            combine(
+                repo.connectionState,
+                repo.webcamState,
+                repo.reverseAudioState,
+                repo.transferJobs
+            ) { conn, webcam, reverseAudio, jobs ->
+                val activeTransfer = jobs.any {
+                    it.state == TransferJob.State.TRANSFERRING || it.state == TransferJob.State.WAITING
+                }
+                val webcamVideoActive = webcam.isStreaming && !webcam.isAudioOnly
+                val webcamAudioActive = webcam.isStreaming
+                val reverseAudioActive = reverseAudio.isStreaming
+
                 val summary = when {
-                    state.isConnected && state.activeMac != null -> {
-                        "Connected to ${state.activeMac.name} (${state.transportLabel})"
+                    webcamVideoActive -> "Virtual Webcam live (${webcam.fps.toInt()} FPS · mTLS)"
+                    webcamAudioActive -> "Virtual Mic live · mTLS 1.3"
+                    reverseAudioActive -> "Reverse Audio playing from Mac"
+                    activeTransfer -> "Transferring files over mTLS 1.3…"
+                    conn.isConnected && conn.activeMac != null -> {
+                        "Connected to ${conn.activeMac.name} (${conn.transportLabel})"
                     }
-                    state.sleepingIdle -> "Standby · awaiting Wi-Fi or Share event"
+                    conn.sleepingIdle -> "Standby · awaiting Wi-Fi or Share event"
                     else -> "Searching nearby (_droidlink._tcp)"
                 }
-                val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
-                nm?.notify(STATUS_NOTIFICATION_ID, buildStatusNotification(summary))
+                val targetTypes = computeForegroundServiceTypes(
+                    webcamVideoActive = webcamVideoActive,
+                    webcamAudioActive = webcamAudioActive,
+                    reverseAudioActive = reverseAudioActive
+                )
+                val needsWakeLock = webcamVideoActive || webcamAudioActive || reverseAudioActive || activeTransfer
+                Triple(summary, targetTypes, needsWakeLock)
+            }.collectLatest { (summary, targetTypes, needsWakeLock) ->
+                updateWakeLock(needsWakeLock)
+                val notification = buildStatusNotification(summary)
+                if (targetTypes != currentForegroundTypeMask) {
+                    promoteForeground(notification, targetTypes)
+                } else {
+                    val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+                    nm?.notify(STATUS_NOTIFICATION_ID, notification)
+                }
             }
         }
     }
@@ -60,12 +104,14 @@ class MacConnectService : Service() {
                 if (!sid.isNullOrEmpty()) repo.cancelTransferById(sid)
             }
             ACTION_STOP -> {
+                releaseWakeLock()
                 repo.stopEngine()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
             ACTION_QUIT -> {
+                releaseWakeLock()
                 repo.stopEngine()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
@@ -77,23 +123,82 @@ class MacConnectService : Service() {
     }
 
     override fun onDestroy() {
+        releaseWakeLock()
         serviceScope.cancel()
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun promoteForeground(notification: Notification) {
+    private fun computeForegroundServiceTypes(
+        webcamVideoActive: Boolean,
+        webcamAudioActive: Boolean,
+        reverseAudioActive: Boolean
+    ): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return 0
+        var mask = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+
+        if (reverseAudioActive) {
+            mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (webcamVideoActive && hasPermission(Manifest.permission.CAMERA)) {
+                mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            }
+            if (webcamAudioActive && hasPermission(Manifest.permission.RECORD_AUDIO)) {
+                mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+        }
+        return mask
+    }
+
+    private fun promoteForeground(notification: Notification, typeMask: Int) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            startForeground(
-                STATUS_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            )
+            try {
+                startForeground(STATUS_NOTIFICATION_ID, notification, typeMask)
+                currentForegroundTypeMask = typeMask
+            } catch (_: SecurityException) {
+                val safeFallback = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                runCatching {
+                    startForeground(STATUS_NOTIFICATION_ID, notification, safeFallback)
+                    currentForegroundTypeMask = safeFallback
+                }
+            }
         } else {
             startForeground(STATUS_NOTIFICATION_ID, notification)
+            currentForegroundTypeMask = 0
         }
     }
+
+    private fun updateWakeLock(needed: Boolean) {
+        if (needed) {
+            if (streamWakeLock?.isHeld == true) return
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val wl = streamWakeLock ?: pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                "DroidLink:ActiveStreamWakeLock"
+            ).apply {
+                setReferenceCounted(false)
+                streamWakeLock = this
+            }
+            runCatching { wl.acquire(60 * 60 * 1000L) }
+        } else {
+            releaseWakeLock()
+        }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (streamWakeLock?.isHeld == true) {
+                streamWakeLock?.release()
+            }
+        }
+    }
+
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
     private fun ensureChannel() {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return

@@ -12,6 +12,7 @@ import com.droidlink.app.control.FindMyMacModule
 import com.droidlink.app.control.FindMyPhoneModule
 import com.droidlink.app.control.MediaAndRemoteModule
 import com.droidlink.app.input.WirelessTrackpadClient
+import com.droidlink.app.mirror.ZeroAdbMirrorModule
 import com.droidlink.app.pairing.DeviceTrustStore
 import com.droidlink.app.pairing.NearbyMacDiscoveryManager
 import com.droidlink.app.pairing.PairedMacRecord
@@ -44,10 +45,10 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.KSerializer
 
 /**
- * Bridges DroidLink v2.5.0 feature modules (Wireless Trackpad, Reverse Audio, Native Virtual Mic,
- * BLE Proximity Auto-Lock, Virtual Webcam, BLE Chipkao-Transfer, Parallel Multi-Stream Chunked Transfer,
- * Parallel Multi-Stream Chunked Transfer with Room DB, Multi-Host Profiles,
- * FastQRScanner, and AutoReconnectEngine) onto the mutual-TLS 1.3 core.
+ * Bridges DroidLink v3.0.0 feature modules (Zero-ADB Screen Mirroring, Encrypted Virtual Webcam,
+ * Wireless Trackpad, Reverse Audio, Native Virtual Mic, BLE Proximity Auto-Lock, BLE Chipkao-Transfer,
+ * Parallel Multi-Stream Chunked Transfer with Room DB, Multi-Host Profiles, FastQRScanner,
+ * and AutoReconnectEngine) onto the mutual-TLS 1.3 core.
  */
 class DroidLinkV2Bridge(
     context: Context,
@@ -116,6 +117,24 @@ class DroidLinkV2Bridge(
         return activeMacHostProvider()
     }
 
+    /**
+     * Returns ordered candidate Mac host IPs so data/media streams immediately fall back
+     * from unavailable 127.0.0.1 ADB tunnels to direct Wi-Fi LAN IPs.
+     */
+    fun resolveMacCandidateHosts(): List<String> {
+        val candidates = linkedSetOf<String>()
+        resolveMacHost()?.trim()?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+        activeMacHostProvider()?.trim()?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+        sessionManager.activeMac?.lastKnownIp?.trim()?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+        discoveryManager.nearbyMacs.value.forEach { mac ->
+            mac.ips.forEach { ip -> if (ip.isNotBlank()) candidates.add(ip.trim()) }
+        }
+        identityStore.loadTrustedDevices().forEach { mac ->
+            mac.lastKnownIp?.trim()?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+        }
+        return candidates.toList()
+    }
+
     private val mTlsSocketFactoryProvider: () -> javax.net.ssl.SSLSocketFactory = {
         identityStore.createSslContext(requireAlreadyTrusted = true).first.socketFactory
     }
@@ -133,13 +152,21 @@ class DroidLinkV2Bridge(
         context = appContext,
         router = router,
         macHostProvider = { resolveMacHost() },
-        socketFactoryProvider = mTlsSocketFactoryProvider
+        socketFactoryProvider = mTlsSocketFactoryProvider,
+        fallbackHostsProvider = { resolveMacCandidateHosts() }
     )
     val systemSync = SystemSyncModule(appContext, router)
     val virtualAvBridge = VirtualAvBridge(
         context = appContext,
         router = router,
-        macHostProvider = { resolveMacHost() }
+        macHostProvider = { resolveMacHost() },
+        sslSocketFactoryProvider = mTlsSocketFactoryProvider,
+        fallbackHostsProvider = { resolveMacCandidateHosts() }
+    )
+    val zeroAdbMirror = ZeroAdbMirrorModule(
+        context = appContext,
+        router = router,
+        macHostsProvider = { resolveMacCandidateHosts() }
     )
     val bleProximity = BleProximityEngine(
         context = appContext,
@@ -163,7 +190,8 @@ class DroidLinkV2Bridge(
         router = router,
         sslSocketFactoryProvider = mTlsSocketFactoryProvider,
         sslServerSocketFactoryProvider = mTlsServerSocketFactoryProvider,
-        peerHostProvider = { resolveMacHost() }
+        peerHostProvider = { resolveMacHost() },
+        fallbackHostsProvider = { resolveMacCandidateHosts() }
     )
 
     val trackpadClient = WirelessTrackpadClient(
@@ -234,6 +262,7 @@ class DroidLinkV2Bridge(
         fileAndFolderSync,
         systemSync,
         virtualAvBridge,
+        zeroAdbMirror,
         bleProximity,
         parallelChunkedTransfer,
         trackpadClient,
@@ -292,6 +321,7 @@ class DroidLinkV2Bridge(
         systemSync.stopMonitoring()
         screenshotAutoPush.stopMonitoring()
         virtualAvBridge.stopStreaming(notifyMac = false)
+        zeroAdbMirror.stopMirroring()
         trackpadClient.stopSession(notifyMac = false)
         reverseAudioPlayer.stopStreaming(notifyMac = false)
         findMyPhone.stopRinging(notifyMac = false)

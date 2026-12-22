@@ -432,7 +432,7 @@ public struct DashboardWindowView: View {
                     )
 
                     HStack {
-                        Button("What's New in v2.5.0") {
+                        Button("What's New in v3.0.0") {
                             showWhatsNewSheet = true
                         }
                         .buttonStyle(.bordered)
@@ -443,7 +443,7 @@ public struct DashboardWindowView: View {
                     LicenseAndCreditsView()
                         .padding(.top, 6)
 
-                    Text("DroidLink v2.5.0 • Protocol v\(DroidLinkPorts.protocolVersion) • Mutual TLS 1.3")
+                    Text("DroidLink v3.0.0 • Protocol v\(DroidLinkPorts.protocolVersion) • Mutual TLS 1.3")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                 }

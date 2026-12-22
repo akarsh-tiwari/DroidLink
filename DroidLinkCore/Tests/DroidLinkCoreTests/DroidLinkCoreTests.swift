@@ -11,7 +11,7 @@ final class DroidLinkCoreTests: XCTestCase {
     // MARK: - Protocol Version & iOS Capability Negotiation
 
     func testProtocolVersionAndAppMetadataInvariants() {
-        XCTAssertEqual(DroidLinkAppMetadata.appVersion, "2.5.0")
+        XCTAssertEqual(DroidLinkAppMetadata.appVersion, "3.0.0")
         XCTAssertEqual(DroidLinkAppMetadata.protocolVersion, 2)
         XCTAssertEqual(DroidLinkPorts.protocolVersion, 2)
         XCTAssertEqual(DroidLinkPorts.wsPort, 47921)

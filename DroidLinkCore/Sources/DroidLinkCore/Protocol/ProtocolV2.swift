@@ -4,7 +4,7 @@ import CryptoKit
 import Foundation
 
 public enum DroidLinkAppMetadata {
-    public static let appVersion: String = "2.5.0"
+    public static let appVersion: String = "3.0.0"
     public static let protocolVersion: Int = 2
     public static let attributionLine: String = "Built with DroidLink by Vaibhav Tripathi"
     public static let iosAppGroupIdentifier: String = "group.com.droidlink.ios.shared"
@@ -17,6 +17,7 @@ public enum DroidLinkPorts {
     public static let filePort: UInt16 = 47922
     public static let discoveryUdpPort: UInt16 = 47923
     public static let virtualWebcamPort: UInt16 = 47924
+    public static let mirrorStreamPort: UInt16 = 47925
     public static let chunkedTransferPort: UInt16 = 47926
     public static let trackpadUdpPort: UInt16 = 47928
     public static let reverseAudioPort: UInt16 = 47929
@@ -62,8 +63,10 @@ public enum DroidLinkCapabilities {
     public static let quickNotesV2 = "quick_notes_v2"
     public static let scheduledBackupV2 = "scheduled_backup_v2"
     public static let iosCompanionV2 = "ios_companion_v2"
+    public static let zeroAdbMirrorV3 = "zero_adb_mirror_v3"
+    public static let encryptedWebcamV3 = "encrypted_webcam_v3"
 
-    /// Full capability list advertised by macOS and Android v2.5.0 peers.
+    /// Full capability list advertised by macOS and Android v3.0.0 peers.
     public static let defaultFullV2: [String] = [
         files, resume, folders, thumbnails, clipboardE2EE,
         notifications, calls, sms, battery,
@@ -76,7 +79,7 @@ public enum DroidLinkCapabilities {
         storageDashboardV2, clipboardPinnedFileV2,
         findMyMacV2, screenshotAutoPushV2,
         quickNotesV2, scheduledBackupV2,
-        iosCompanionV2
+        iosCompanionV2, zeroAdbMirrorV3, encryptedWebcamV3
     ]
 
     /// Capabilities natively supported by iOS 16+ without private APIs or broken affordances.
@@ -463,6 +466,13 @@ public enum MessageType: String, Codable, CaseIterable, Sendable {
     // Phase 3 (#19): Scheduled Auto-Backup
     case scheduledBackupConfig = "scheduled_backup_config"
     case scheduledBackupManifestSync = "scheduled_backup_manifest_sync"
+
+    // v3.0.0: Zero-ADB Hardware Screen Mirroring & Accessibility Remote Control
+    case mirrorStart = "mirror_start"
+    case mirrorStop = "mirror_stop"
+    case mirrorConfig = "mirror_config"
+    case mirrorStatus = "mirror_status"
+    case mirrorInput = "mirror_input"
 
     // Error
     case error = "error"
@@ -2707,6 +2717,119 @@ public struct ScheduledBackupManifestSyncPayload: Codable, Sendable {
         self.entries = entries
         self.totalBackedUpCount = totalBackedUpCount ?? entries.count
         self.lastRunTimestampMs = lastRunTimestampMs
+    }
+}
+
+public struct MirrorStartPayload: Codable, Equatable, Sendable {
+    public let streamPort: Int
+    public let maxWidth: Int
+    public let maxHeight: Int
+    public let fps: Int
+    public let bitrateBps: Int
+    public let includeAudio: Bool
+
+    public init(
+        streamPort: Int = Int(DroidLinkPorts.mirrorStreamPort),
+        maxWidth: Int = 1080,
+        maxHeight: Int = 2400,
+        fps: Int = 60,
+        bitrateBps: Int = 8_000_000,
+        includeAudio: Bool = false
+    ) {
+        self.streamPort = streamPort
+        self.maxWidth = maxWidth
+        self.maxHeight = maxHeight
+        self.fps = fps
+        self.bitrateBps = bitrateBps
+        self.includeAudio = includeAudio
+    }
+}
+
+public struct MirrorStopPayload: Codable, Equatable, Sendable {
+    public let reason: String?
+
+    public init(reason: String? = nil) {
+        self.reason = reason
+    }
+}
+
+public struct MirrorConfigPayload: Codable, Equatable, Sendable {
+    public let bitrateBps: Int?
+    public let fps: Int?
+    public let requestKeyFrame: Bool
+
+    public init(bitrateBps: Int? = nil, fps: Int? = nil, requestKeyFrame: Bool = false) {
+        self.bitrateBps = bitrateBps
+        self.fps = fps
+        self.requestKeyFrame = requestKeyFrame
+    }
+}
+
+public struct MirrorStatusPayload: Codable, Equatable, Sendable {
+    public let active: Bool
+    public let width: Int
+    public let height: Int
+    public let rotationDegrees: Int
+    public let fps: Double
+    public let accessibilityReady: Bool
+    public let encryptedTls: Bool
+    public let message: String?
+
+    public init(
+        active: Bool,
+        width: Int = 0,
+        height: Int = 0,
+        rotationDegrees: Int = 0,
+        fps: Double = 0,
+        accessibilityReady: Bool = false,
+        encryptedTls: Bool = true,
+        message: String? = nil
+    ) {
+        self.active = active
+        self.width = width
+        self.height = height
+        self.rotationDegrees = rotationDegrees
+        self.fps = fps
+        self.accessibilityReady = accessibilityReady
+        self.encryptedTls = encryptedTls
+        self.message = message
+    }
+}
+
+public struct MirrorInputPayload: Codable, Equatable, Sendable {
+    public let action: String
+    public let normX: Double
+    public let normY: Double
+    public let endNormX: Double?
+    public let endNormY: Double?
+    public let deltaX: Double
+    public let deltaY: Double
+    public let durationMs: Int64
+    public let text: String?
+    public let globalAction: String?
+
+    public init(
+        action: String,
+        normX: Double = 0,
+        normY: Double = 0,
+        endNormX: Double? = nil,
+        endNormY: Double? = nil,
+        deltaX: Double = 0,
+        deltaY: Double = 0,
+        durationMs: Int64 = 80,
+        text: String? = nil,
+        globalAction: String? = nil
+    ) {
+        self.action = action
+        self.normX = normX
+        self.normY = normY
+        self.endNormX = endNormX
+        self.endNormY = endNormY
+        self.deltaX = deltaX
+        self.deltaY = deltaY
+        self.durationMs = durationMs
+        self.text = text
+        self.globalAction = globalAction
     }
 }
 

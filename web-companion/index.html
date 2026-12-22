@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <title>DroidLink • iPhone Web Companion</title>
+  <title>DroidLink v3.0.0 • Local Web Companion</title>
   <style>
     :root {
       --bg: #f8fafc;
-      --surface: rgba(255, 255, 255, 0.88);
+      --surface: rgba(255, 255, 255, 0.90);
       --surface-solid: #ffffff;
       --border: rgba(15, 23, 42, 0.10);
       --text: #0f172a;
@@ -22,7 +22,7 @@
     @media (prefers-color-scheme: dark) {
       :root {
         --bg: #0b0f17;
-        --surface: rgba(17, 24, 39, 0.86);
+        --surface: rgba(17, 24, 39, 0.88);
         --surface-solid: #111827;
         --border: rgba(148, 163, 184, 0.16);
         --text: #f1f5f9;
@@ -41,7 +41,7 @@
       color: var(--text);
       line-height: 1.45;
     }
-    .container { max-width: 560px; margin: 16px auto 0; display: flex; flex-direction: column; gap: 16px; }
+    .container { max-width: 580px; margin: 16px auto 0; display: flex; flex-direction: column; gap: 16px; }
     .header {
       display: flex; align-items: center; justify-content: space-between;
       padding: 14px 16px;
@@ -59,7 +59,8 @@
       padding: 5px 10px; border-radius: 999px;
       background: rgba(16, 185, 129, 0.14); color: var(--emerald);
     }
-    .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--emerald); }
+    .pill.offline { background: rgba(239, 68, 68, 0.14); color: var(--danger); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
     .card {
       background: var(--surface);
       backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
@@ -82,7 +83,7 @@
     .drop-zone span { font-size: 12px; color: var(--muted); }
     .row { display: flex; gap: 8px; align-items: center; }
     .row.space { justify-content: space-between; }
-    textarea, input[type="text"], select {
+    textarea, input[type="text"], input[type="password"] {
       width: 100%;
       font-family: inherit; font-size: 14px;
       color: var(--text);
@@ -97,11 +98,13 @@
       font-family: inherit; font-size: 14px; font-weight: 600;
       border: none; border-radius: 12px;
       padding: 10px 14px; cursor: pointer;
+      min-height: 44px;
       transition: opacity 0.15s, transform 0.1s;
     }
     button:active { transform: scale(0.98); }
     .btn-primary { background: var(--accent); color: #fff; flex: 1; }
     .btn-secondary { background: rgba(100, 116, 139, 0.15); color: var(--text); }
+    .btn-danger { background: rgba(220, 38, 38, 0.14); color: var(--danger); }
     .btn-emerald { background: var(--emerald); color: #fff; flex: 1; }
     .progress-wrap { display: none; flex-direction: column; gap: 6px; }
     .progress-bar { width: 100%; height: 6px; border-radius: 99px; background: rgba(148, 163, 184, 0.22); overflow: hidden; }
@@ -115,8 +118,9 @@
     }
     .list-item .meta { min-width: 0; flex: 1; }
     .list-item .title { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .list-item .sub { font-size: 11px; color: var(--muted); }
+    .list-item .sub { font-size: 11px; color: var(--muted); white-space: pre-wrap; word-break: break-word; }
     .toggle-label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+    .hidden { display: none !important; }
     .toast {
       position: fixed; bottom: calc(18px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%);
       background: #0f172a; color: #fff; padding: 10px 16px; border-radius: 999px;
@@ -131,57 +135,85 @@
     <div class="header">
       <div class="brand">
         <h1 id="macName">DroidLink Mac</h1>
-        <span id="subInfo">Local Wi-Fi Companion • Zero Install</span>
+        <span id="subInfo">DroidLink v3.0.0 • Local Wi-Fi Companion</span>
       </div>
-      <div class="pill"><span class="dot"></span><span id="connLabel">Connected</span></div>
+      <div class="pill offline" id="connPill"><span class="dot"></span><span id="connLabel">Locked</span></div>
     </div>
 
-    <!-- Photo & File Transfer Card -->
-    <div class="card">
-      <div class="card-title">
-        <span>Send Photos &amp; Files</span>
-        <span style="font-size:12px;color:var(--muted)" id="androidBadge">Mac Ready</span>
+    <!-- Session PIN Authentication Gate -->
+    <div class="card" id="authCard">
+      <div class="card-title"><span>Enter 6-Digit Mac Session PIN</span></div>
+      <div style="font-size:13px;color:var(--muted)">
+        Scan the QR code in DroidLink on your Mac for instant access, or enter the 6-digit session PIN displayed on your Mac.
       </div>
-
-      <label class="drop-zone" id="dropZone" for="fileInput">
-        <strong>Tap to Pick Photos, Videos or Files</strong>
-        <span>Full resolution over local Wi-Fi (no cloud, no compression)</span>
-        <input id="fileInput" type="file" multiple style="display:none" />
-      </label>
-
-      <label class="toggle-label">
-        <input type="checkbox" id="forwardAndroid" />
-        <span>Also forward uploaded files to connected Android phone</span>
-      </label>
-
-      <div class="progress-wrap" id="progressWrap">
-        <div class="row space" style="font-size:12px;color:var(--muted)">
-          <span id="progressFile">Uploading…</span>
-          <span id="progressPct">0%</span>
-        </div>
-        <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
-      </div>
-    </div>
-
-    <!-- Clipboard & Instant Link Card -->
-    <div class="card">
-      <div class="card-title"><span>Clipboard &amp; Open Link</span></div>
-      <textarea id="clipInput" placeholder="Paste text, notes, or a URL to send to your Mac or Android…"></textarea>
       <div class="row">
-        <button class="btn-primary" id="btnSendClip">Send to Clipboard</button>
-        <button class="btn-emerald" id="btnOpenLink">Open Link</button>
+        <input id="pinInput" type="text" inputmode="numeric" maxlength="6" placeholder="6-digit PIN" autocomplete="one-time-code" />
+        <button class="btn-primary" id="btnUnlock" style="flex:0 0 auto">Unlock</button>
       </div>
-      <div class="list" id="clipHistoryList"></div>
+      <div id="authError" style="font-size:12px;color:var(--danger)" class="hidden"></div>
     </div>
 
-    <!-- Files Shared from Mac -->
-    <div class="card">
-      <div class="card-title">
-        <span>Download from Mac</span>
-        <button class="btn-secondary" id="btnRefresh" style="padding:5px 10px;font-size:12px">Refresh</button>
+    <!-- Main Authenticated Workspace -->
+    <div id="workspace" class="hidden" style="display:flex;flex-direction:column;gap:16px">
+      <!-- Photo & File Streaming Transfer Card -->
+      <div class="card">
+        <div class="card-title">
+          <span>Send Photos &amp; Files (Chunked Stream)</span>
+          <span style="font-size:12px;color:var(--muted)" id="androidBadge">Mac Ready</span>
+        </div>
+
+        <label class="drop-zone" id="dropZone" for="fileInput">
+          <strong>Tap to Pick Photos, 4K Videos or Files</strong>
+          <span>Streams directly to Mac disk over local Wi-Fi (no cloud, no RAM spike)</span>
+          <input id="fileInput" type="file" multiple style="display:none" />
+        </label>
+
+        <label class="toggle-label">
+          <input type="checkbox" id="forwardAndroid" />
+          <span>Also forward uploaded files to connected Android phone</span>
+        </label>
+
+        <div class="progress-wrap" id="progressWrap">
+          <div class="row space" style="font-size:12px;color:var(--muted)">
+            <span id="progressFile">Uploading…</span>
+            <span id="progressPct">0%</span>
+          </div>
+          <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+        </div>
       </div>
-      <div class="list" id="macFilesList">
-        <div class="sub" style="font-size:13px;color:var(--muted)">No shared files yet. Drop files in Mac's iPhone Web Share tab.</div>
+
+      <!-- Clipboard & Instant Link Card -->
+      <div class="card">
+        <div class="card-title"><span>Clipboard &amp; Open Link</span></div>
+        <textarea id="clipInput" placeholder="Paste text, notes, or a URL to send to your Mac or Android…"></textarea>
+        <div class="row">
+          <button class="btn-primary" id="btnSendClip">Send to Clipboard</button>
+          <button class="btn-emerald" id="btnOpenLink">Open Link</button>
+        </div>
+        <div class="list" id="clipHistoryList"></div>
+      </div>
+
+      <!-- Shared Quick Notes Card -->
+      <div class="card">
+        <div class="card-title">
+          <span>Shared Quick Notes</span>
+          <span style="font-size:12px;color:var(--muted)" id="notesCountBadge">0 notes</span>
+        </div>
+        <input id="noteTitleInput" type="text" placeholder="Note title…" />
+        <textarea id="noteBodyInput" placeholder="Write a note synced live across Mac, Android & browser…"></textarea>
+        <div class="row">
+          <button class="btn-primary" id="btnSaveNote">Save Quick Note</button>
+        </div>
+        <div class="list" id="notesList"></div>
+      </div>
+
+      <!-- Files Shared from Mac -->
+      <div class="card">
+        <div class="card-title">
+          <span>Download from Mac</span>
+          <button class="btn-secondary" id="btnRefresh" style="padding:6px 12px;font-size:12px;min-height:36px">Refresh</button>
+        </div>
+        <div class="list" id="macFilesList"></div>
       </div>
     </div>
   </div>
@@ -189,8 +221,15 @@
   <div class="toast" id="toast"></div>
 
   <script>
+    const STORAGE_KEY = 'droidlink_web_companion_token';
     const macNameEl = document.getElementById('macName');
     const subInfoEl = document.getElementById('subInfo');
+    const connPill = document.getElementById('connPill');
+    const connLabel = document.getElementById('connLabel');
+    const authCard = document.getElementById('authCard');
+    const workspace = document.getElementById('workspace');
+    const pinInput = document.getElementById('pinInput');
+    const authError = document.getElementById('authError');
     const androidBadgeEl = document.getElementById('androidBadge');
     const fileInput = document.getElementById('fileInput');
     const dropZone = document.getElementById('dropZone');
@@ -202,9 +241,55 @@
     const clipInput = document.getElementById('clipInput');
     const clipHistoryList = document.getElementById('clipHistoryList');
     const macFilesList = document.getElementById('macFilesList');
+    const noteTitleInput = document.getElementById('noteTitleInput');
+    const noteBodyInput = document.getElementById('noteBodyInput');
+    const notesList = document.getElementById('notesList');
+    const notesCountBadge = document.getElementById('notesCountBadge');
     const toastEl = document.getElementById('toast');
 
+    let sessionToken = '';
+    let liveSocket = null;
+    let wsReconnectTimer = null;
     let toastTimer = null;
+
+    function initTokenFromUrlOrSession() {
+      const params = new URLSearchParams(window.location.search);
+      const urlToken = params.get('token');
+      if (urlToken) {
+        sessionToken = urlToken.trim();
+        sessionStorage.setItem(STORAGE_KEY, sessionToken);
+        window.history.replaceState({}, document.title, window.location.pathname);
+      } else {
+        sessionToken = sessionStorage.getItem(STORAGE_KEY) || '';
+      }
+    }
+
+    function setConnectionBadge(online, text) {
+      connLabel.textContent = text;
+      connPill.classList.toggle('offline', !online);
+    }
+
+    function showLockedState(errorMessage) {
+      sessionToken = '';
+      sessionStorage.removeItem(STORAGE_KEY);
+      if (liveSocket) { try { liveSocket.close(); } catch {} liveSocket = null; }
+      authCard.classList.remove('hidden');
+      workspace.classList.add('hidden');
+      setConnectionBadge(false, 'Locked');
+      if (errorMessage) {
+        authError.textContent = errorMessage;
+        authError.classList.remove('hidden');
+      } else {
+        authError.classList.add('hidden');
+      }
+    }
+
+    function showUnlockedState() {
+      authCard.classList.add('hidden');
+      workspace.classList.remove('hidden');
+      authError.classList.add('hidden');
+    }
+
     function showToast(msg) {
       toastEl.textContent = msg;
       toastEl.classList.add('show');
@@ -218,18 +303,70 @@
       return (bytes / (1024 * 1024)).toFixed(2) + ' MB';
     }
 
+    async function authedFetch(url, options = {}) {
+      const headers = Object.assign({}, options.headers || {}, {
+        'X-DroidLink-Token': sessionToken
+      });
+      const res = await fetch(url, Object.assign({}, options, { headers }));
+      if (res.status === 401) {
+        showLockedState('Session expired or PIN rotated on Mac. Enter the current 6-digit PIN.');
+        throw new Error('Unauthorized');
+      }
+      return res;
+    }
+
+    function connectWebSocket() {
+      if (!sessionToken) return;
+      if (liveSocket && (liveSocket.readyState === WebSocket.OPEN || liveSocket.readyState === WebSocket.CONNECTING)) {
+        return;
+      }
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      const wsUrl = `${proto}//${location.host}/ws?token=${encodeURIComponent(sessionToken)}`;
+      const ws = new WebSocket(wsUrl);
+      liveSocket = ws;
+
+      ws.onopen = () => {
+        setConnectionBadge(true, 'Live • WS');
+      };
+
+      ws.onmessage = () => {
+        refreshState();
+      };
+
+      ws.onclose = () => {
+        if (sessionToken) {
+          setConnectionBadge(false, 'Reconnecting…');
+          clearTimeout(wsReconnectTimer);
+          wsReconnectTimer = setTimeout(connectWebSocket, 3000);
+        }
+      };
+
+      ws.onerror = () => {
+        try { ws.close(); } catch {}
+      };
+    }
+
     async function refreshState() {
+      if (!sessionToken) {
+        showLockedState('');
+        return;
+      }
       try {
-        const res = await fetch('/api/info');
+        const res = await authedFetch('/api/info');
         if (!res.ok) return;
         const data = await res.json();
+        showUnlockedState();
         macNameEl.textContent = data.macName || 'DroidLink Mac';
         const androidCount = (data.androidDevices || []).length;
         androidBadgeEl.textContent = androidCount > 0 ? `${androidCount} Android linked` : 'Mac Only';
-        subInfoEl.textContent = `Local Wi-Fi • Port ${location.port || 47980}`;
+        subInfoEl.textContent = `DroidLink v${data.version || '3.0.0'} • Port ${location.port || 47980}`;
+        if (!liveSocket || liveSocket.readyState !== WebSocket.OPEN) {
+          setConnectionBadge(true, 'Connected');
+          connectWebSocket();
+        }
 
-        // Render Mac clipboard history
-        clipHistoryList.innerHTML = '';
+        // Render clipboard history using safe DOM APIs
+        clipHistoryList.replaceChildren();
         (data.clipboard || []).slice(0, 6).forEach(entry => {
           if (!entry.text) return;
           const div = document.createElement('div');
@@ -249,16 +386,17 @@
           btn.className = 'btn-secondary';
           btn.style.padding = '6px 10px';
           btn.style.fontSize = '12px';
+          btn.style.minHeight = '36px';
           btn.textContent = 'Copy';
           btn.onclick = async () => {
             try {
               await navigator.clipboard.writeText(entry.text);
-              showToast('Copied to iPhone clipboard');
+              showToast('Copied to clipboard');
             } catch {
               clipInput.value = entry.text;
               clipInput.select();
               document.execCommand('copy');
-              showToast('Copied to iPhone clipboard');
+              showToast('Copied to clipboard');
             }
           };
           div.appendChild(meta);
@@ -266,11 +404,58 @@
           clipHistoryList.appendChild(div);
         });
 
-        // Render shared Mac files
-        macFilesList.innerHTML = '';
+        // Render shared Quick Notes using safe DOM APIs
+        notesList.replaceChildren();
+        const notes = data.notes || [];
+        notesCountBadge.textContent = `${notes.length} note${notes.length === 1 ? '' : 's'}`;
+        if (notes.length === 0) {
+          const empty = document.createElement('div');
+          empty.className = 'sub';
+          empty.textContent = 'No Quick Notes yet. Create one above to sync across Mac & Android.';
+          notesList.appendChild(empty);
+        } else {
+          notes.forEach(note => {
+            const div = document.createElement('div');
+            div.className = 'list-item';
+            const meta = document.createElement('div');
+            meta.className = 'meta';
+            const title = document.createElement('div');
+            title.className = 'title';
+            title.textContent = note.title || 'Untitled Note';
+            const body = document.createElement('div');
+            body.className = 'sub';
+            body.textContent = note.bodyMarkdown || '';
+            meta.appendChild(title);
+            meta.appendChild(body);
+
+            const delBtn = document.createElement('button');
+            delBtn.className = 'btn-danger';
+            delBtn.style.padding = '6px 10px';
+            delBtn.style.fontSize = '12px';
+            delBtn.style.minHeight = '36px';
+            delBtn.textContent = 'Delete';
+            delBtn.onclick = async () => {
+              const r = await authedFetch('/api/notes/' + encodeURIComponent(note.noteId), { method: 'DELETE' });
+              if (r.ok) {
+                showToast('Note deleted');
+                refreshState();
+              }
+            };
+            div.appendChild(meta);
+            div.appendChild(delBtn);
+            notesList.appendChild(div);
+          });
+        }
+
+        // Render shared Mac files using safe DOM APIs
+        macFilesList.replaceChildren();
         const files = data.sharedFiles || [];
         if (files.length === 0) {
-          macFilesList.innerHTML = '<div style="font-size:13px;color:var(--muted)">No shared files yet. Add files in Mac\'s iPhone Web Share tab.</div>';
+          const empty = document.createElement('div');
+          empty.style.fontSize = '13px';
+          empty.style.color = 'var(--muted)';
+          empty.textContent = "No shared files yet. Add files in Mac's Web Companion tab.";
+          macFilesList.appendChild(empty);
         } else {
           files.forEach(f => {
             const div = document.createElement('div');
@@ -287,13 +472,14 @@
             meta.appendChild(s);
 
             const a = document.createElement('a');
-            a.href = '/api/download/' + encodeURIComponent(f.name);
+            a.href = '/api/download/' + encodeURIComponent(f.name) + '?token=' + encodeURIComponent(sessionToken);
             a.download = f.name;
             a.style.textDecoration = 'none';
             const btn = document.createElement('button');
             btn.className = 'btn-primary';
             btn.style.padding = '6px 12px';
             btn.style.fontSize = '12px';
+            btn.style.minHeight = '36px';
             btn.textContent = 'Save';
             a.appendChild(btn);
 
@@ -312,6 +498,7 @@
         const xhr = new XMLHttpRequest();
         const start = performance.now();
         xhr.open('POST', '/api/upload');
+        xhr.setRequestHeader('X-DroidLink-Token', sessionToken);
         xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
         xhr.setRequestHeader('X-Forward-Android', forwardAndroid.checked ? '1' : '0');
         xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
@@ -327,7 +514,18 @@
           progressFill.style.width = pct + '%';
         };
 
-        xhr.onload = () => (xhr.status >= 200 && xhr.status < 300) ? resolve() : reject(new Error(xhr.responseText));
+        xhr.onload = () => {
+          if (xhr.status === 401) {
+            showLockedState('Session expired. Enter the 6-digit Mac PIN.');
+            reject(new Error('Unauthorized'));
+            return;
+          }
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve();
+          } else {
+            reject(new Error(xhr.responseText || `HTTP ${xhr.status}`));
+          }
+        };
         xhr.onerror = () => reject(new Error('Network error'));
         xhr.send(file);
       });
@@ -339,13 +537,36 @@
         for (const f of files) {
           await uploadSingleFile(f);
         }
-        showToast(`Sent ${files.length} file${files.length > 1 ? 's' : ''} to Mac!`);
+        showToast(`Streamed ${files.length} file${files.length > 1 ? 's' : ''} to Mac!`);
         setTimeout(() => { progressWrap.style.display = 'none'; progressFill.style.width = '0%'; }, 1200);
         refreshState();
       } catch (e) {
         showToast('Upload failed: ' + e.message);
       }
     }
+
+    document.getElementById('btnUnlock').onclick = async () => {
+      const pin = pinInput.value.trim();
+      if (!pin) return;
+      try {
+        const res = await fetch('/api/auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin })
+        });
+        const data = await res.json();
+        if (res.ok && data.ok && data.token) {
+          sessionToken = data.token;
+          sessionStorage.setItem(STORAGE_KEY, sessionToken);
+          pinInput.value = '';
+          refreshState();
+        } else {
+          showLockedState(data.error || 'Incorrect 6-digit PIN');
+        }
+      } catch {
+        showLockedState('Could not reach DroidLink Mac server');
+      }
+    };
 
     fileInput.addEventListener('change', (e) => {
       handleFileList(Array.from(e.target.files || []));
@@ -365,7 +586,7 @@
     document.getElementById('btnSendClip').onclick = async () => {
       const text = clipInput.value.trim();
       if (!text) return;
-      const res = await fetch('/api/clipboard', {
+      const res = await authedFetch('/api/clipboard', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text, forwardAndroid: forwardAndroid.checked })
@@ -380,7 +601,7 @@
     document.getElementById('btnOpenLink').onclick = async () => {
       const url = clipInput.value.trim();
       if (!url) return;
-      const res = await fetch('/api/link', {
+      const res = await authedFetch('/api/link', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url, forwardAndroid: forwardAndroid.checked })
@@ -391,9 +612,27 @@
       }
     };
 
+    document.getElementById('btnSaveNote').onclick = async () => {
+      const title = noteTitleInput.value.trim();
+      const bodyMarkdown = noteBodyInput.value.trim();
+      if (!title && !bodyMarkdown) return;
+      const res = await authedFetch('/api/notes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: title || 'Quick Note', bodyMarkdown, isPinned: false })
+      });
+      if (res.ok) {
+        noteTitleInput.value = '';
+        noteBodyInput.value = '';
+        showToast('Quick Note synced');
+        refreshState();
+      }
+    };
+
     document.getElementById('btnRefresh').onclick = refreshState;
+
+    initTokenFromUrlOrSession();
     refreshState();
-    setInterval(refreshState, 5000);
   </script>
 </body>
 </html>

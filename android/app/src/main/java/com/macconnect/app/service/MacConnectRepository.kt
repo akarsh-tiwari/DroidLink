@@ -12,6 +12,8 @@ import com.droidlink.app.audio.ReverseAudioUiState
 import com.droidlink.app.backup.ScheduledBackupStatus
 import com.droidlink.app.control.FindMacState
 import com.droidlink.app.input.WirelessTrackpadClient
+import com.droidlink.app.mirror.MirrorStreamUiState
+import com.droidlink.app.mirror.PendingMirrorStartRequest
 import com.droidlink.app.protocol.ClipboardFileHandlePayload
 import com.droidlink.app.protocol.InstalledAppInfo
 import com.droidlink.app.protocol.PinnedSnippetItem
@@ -37,6 +39,7 @@ import com.macconnect.app.network.DiscoveryMonitor
 import com.macconnect.app.network.NetworkStateMonitor
 import com.macconnect.app.network.PeerSessionManager
 import com.macconnect.app.network.PendingMacPairingPrompt
+import com.macconnect.app.network.WifiDirectCredentials
 import com.macconnect.app.protocol.*
 import com.macconnect.app.security.IdentityStore
 import com.macconnect.app.security.IntegrityReport
@@ -127,6 +130,11 @@ class MacConnectRepository(context: Context) {
     }
 
     val webcamState: StateFlow<WebcamStreamUiState> get() = v2Bridge.virtualAvBridge.uiState
+    val mirrorState: StateFlow<MirrorStreamUiState> get() = v2Bridge.zeroAdbMirror.streamState
+    val mirrorAccessibilityReady: StateFlow<Boolean> get() = v2Bridge.zeroAdbMirror.accessibilityReady
+    val pendingMirrorStartRequest: StateFlow<PendingMirrorStartRequest?> get() = v2Bridge.zeroAdbMirror.pendingStartRequest
+    val wifiDirectCredentials: StateFlow<WifiDirectCredentials?> get() = networkMonitor.wifiDirectCredentials
+    val wifiDirectError: StateFlow<String?> get() = networkMonitor.wifiDirectError
     val trackpadClient: WirelessTrackpadClient get() = v2Bridge.trackpadClient
     val reverseAudioState: StateFlow<ReverseAudioUiState> get() = v2Bridge.reverseAudioPlayer.uiState
     val proximityAutoLockState: StateFlow<ProximityAutoLockUiState> get() = v2Bridge.proximityAutoLock.uiState
@@ -135,6 +143,26 @@ class MacConnectRepository(context: Context) {
     val chunkedTelemetry: StateFlow<Map<String, TransferTelemetry>> get() = v2Bridge.parallelChunkedTransfer.activeTelemetry
     fun observeTransferHistory(query: String = ""): Flow<List<TransferRecordEntity>> =
         v2Bridge.parallelChunkedTransfer.observeHistory(query)
+
+    fun startZeroAdbMirrorWithConsent(resultCode: Int, resultData: Intent) {
+        v2Bridge.zeroAdbMirror.startWithProjectionConsent(resultCode, resultData)
+    }
+
+    fun stopZeroAdbMirror() {
+        v2Bridge.zeroAdbMirror.stopMirroring()
+    }
+
+    fun dismissMirrorRequest() {
+        v2Bridge.zeroAdbMirror.dismissPendingRequest()
+    }
+
+    fun startWifiDirectHotspot() {
+        networkMonitor.startWifiDirectHotspot(forceWhenWifiConnected = true)
+    }
+
+    fun stopWifiDirectHotspot() {
+        networkMonitor.stopWifiDirectFallback()
+    }
 
     fun startOrStopVirtualMicOnly() {
         val st = v2Bridge.virtualAvBridge.uiState.value
@@ -374,6 +402,7 @@ class MacConnectRepository(context: Context) {
     }
 
     private fun wireCallbacks() {
+        transferCoordinator.fallbackHostsProvider = { v2Bridge.resolveMacCandidateHosts() }
         transferCoordinator.onListening = { port ->
             sessionManager.transferServerPort = port
             _connectionState.update { it.copy(transferPort = port) }
@@ -1237,6 +1266,6 @@ class MacConnectRepository(context: Context) {
 
     companion object {
         private const val KEY_LAST_SEEN_VERSION = "last_seen_version"
-        private const val CURRENT_RELEASE_VERSION = "2.5.0"
+        private const val CURRENT_RELEASE_VERSION = "3.0.0"
     }
 }

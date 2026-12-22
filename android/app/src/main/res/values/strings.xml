@@ -18,4 +18,9 @@
     <string name="phase3_notification_filters_title">Per-App Notification Filter</string>
     <string name="phase3_storage_battery_title">Storage &amp; Battery Alert</string>
     <string name="phase3_dialer_permissions_title">Mac Dialer &amp; Call History</string>
+    <string name="accessibility_mirror_description">Allows DroidLink to perform taps, swipes, scrolling, typing, and system navigation (Back, Home, Recents) when you control your phone from your trusted Mac without USB Debugging.</string>
+    <string name="zero_adb_mirror_title">Zero-ADB Screen Mirroring</string>
+    <string name="zero_adb_mirror_subtitle">Hardware H.264 over mTLS 1.3 · No Developer Options required</string>
+    <string name="wifi_direct_qr_title">Routerless Wi-Fi Direct Hotspot</string>
+    <string name="wifi_direct_qr_subtitle">Scan from your Mac or join with the credentials below when no Wi-Fi router is available.</string>
 </resources>

@@ -233,7 +233,7 @@ class AutoReconnectEngine(
                     deviceModel = Build.MODEL,
                     platform = "android",
                     osVersion = "Android ${Build.VERSION.RELEASE}",
-                    appVersion = "2.5.0",
+                    appVersion = "3.0.0",
                     certFingerprint = localCertFingerprint,
                     certPem = localCertPem,
                     pairingToken = pairingToken,
@@ -401,12 +401,13 @@ class AutoReconnectEngine(
                     deviceModel = Build.MODEL,
                     platform = "android",
                     osVersion = "Android ${Build.VERSION.RELEASE}",
-                    appVersion = "2.5.0",
+                    appVersion = "3.0.0",
                     certFingerprint = localCertFingerprint,
                     capabilities = listOf(
                         "notifications", "sms", "calls", "media", "presentation",
                         "find_phone", "clipboard", "files", "photo_backup", "links", "battery_dnd", "av_stream",
-                        "wireless_trackpad_v2", "reverse_audio_v2", "native_virtual_mic_v2", "ble_proximity_autolock_v2"
+                        "wireless_trackpad_v2", "reverse_audio_v2", "native_virtual_mic_v2", "ble_proximity_autolock_v2",
+                        "zero_adb_mirror_v3", "encrypted_webcam_v3"
                     )
                 )
                 val frame = ProtocolCodec.encodeEnvelope(

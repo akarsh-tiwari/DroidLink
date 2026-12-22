@@ -230,8 +230,8 @@ import Testing
     ))
 }
 
-@Test func releaseVersion250PreservesWireProtocolVersion2AndPhase2Capabilities() {
-    #expect(WhatsNewVersionStore.currentVersion == "2.5.0")
+@Test func releaseVersion300PreservesWireProtocolVersion2AndPhase2Capabilities() {
+    #expect(WhatsNewVersionStore.currentVersion == "3.0.0")
     #expect(DroidLinkPorts.protocolVersion == 2)
     #expect(DroidLinkProtocol.version == 2)
     #expect(DroidLinkPorts.trackpadUdpPort == 47928)

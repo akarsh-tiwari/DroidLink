@@ -10,6 +10,8 @@ enum DroidLinkProtocol {
     static let defaultControlPort: UInt16 = 47921
     static let defaultTransferPort: UInt16 = 47922
     static let udpBeaconPort: UInt16 = 47923
+    static let virtualWebcamPort: UInt16 = 47924
+    static let mirrorStreamPort: UInt16 = 47925
     static let usbForwardedControlPort: Int = 47931
     static let usbForwardedTransferPort: Int = 47932
 
@@ -49,6 +51,8 @@ enum DroidLinkProtocol {
         static let quickNotesV2 = "quick_notes_v2"
         static let scheduledBackupV2 = "scheduled_backup_v2"
         static let iosCompanionV2 = "ios_companion_v2"
+        static let zeroAdbMirrorV3 = "zero_adb_mirror_v3"
+        static let encryptedWebcamV3 = "encrypted_webcam_v3"
 
         static let defaultV2: [String] = [
             files, resume, folders, thumbnails, clipboardE2EE,
@@ -62,7 +66,7 @@ enum DroidLinkProtocol {
             storageDashboardV2, clipboardPinnedFileV2,
             findMyMacV2, screenshotAutoPushV2,
             quickNotesV2, scheduledBackupV2,
-            iosCompanionV2
+            iosCompanionV2, zeroAdbMirrorV3, encryptedWebcamV3
         ]
     }
 

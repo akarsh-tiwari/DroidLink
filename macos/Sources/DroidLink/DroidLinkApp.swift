@@ -27,7 +27,7 @@ final class MenuPopoverController: ObservableObject {
     @Published var dropTargeted = false
 }
 
-/// Native macOS Menu Bar + Continuity Ecosystem Application (`DroidLink` v2.5.0).
+/// Native macOS Menu Bar + Continuity Ecosystem Application (`DroidLink` v3.0.0).
 @main
 struct DroidLinkApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
@@ -127,12 +127,20 @@ struct MenuPopoverView: View {
             // 4 Clean Continuity Action Tiles
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 popoverActionTile(
-                    title: state.isMirroring ? "Stop Mirror" : "Mirror Screen",
-                    subtitle: state.isMirroring ? (state.fps.map { "\($0.fps) fps" } ?? "Active") : "scrcpy Display",
-                    symbol: state.isMirroring ? "stop.circle.fill" : "rectangle.on.rectangle",
-                    active: state.isMirroring
+                    title: (state.isMirroring || state.zeroAdbMirror.isStreaming) ? "Stop Mirror" : "Mirror Screen",
+                    subtitle: state.zeroAdbMirror.isStreaming
+                        ? "\(Int(state.zeroAdbMirror.fps)) fps • mTLS"
+                        : (state.isMirroring ? (state.fps.map { "\($0.fps) fps" } ?? "Active") : "Zero-ADB mTLS"),
+                    symbol: (state.isMirroring || state.zeroAdbMirror.isStreaming) ? "stop.circle.fill" : "rectangle.on.rectangle",
+                    active: state.isMirroring || state.zeroAdbMirror.isStreaming
                 ) {
-                    state.isMirroring ? state.stopMirroring() : state.mirror()
+                    if state.zeroAdbMirror.isStreaming {
+                        state.zeroAdbMirror.stopMirrorSession()
+                    } else if state.isMirroring {
+                        state.stopMirroring()
+                    } else {
+                        state.mirror()
+                    }
                 }
 
                 popoverActionTile(

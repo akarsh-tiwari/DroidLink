@@ -7,6 +7,7 @@ import CoreMedia
 import CoreVideo
 import CoreImage
 import AVFoundation
+import Security
 
 public enum WebcamResolutionPreset: String, CaseIterable, Identifiable, Sendable {
     case hd720p = "720p"
@@ -38,6 +39,8 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
     @Published public var micMuted: Bool = false
     @Published public var monitorMicLocally: Bool = false
     @Published public private(set) var isAudioStreaming: Bool = false
+    @Published public private(set) var isEncryptedTls: Bool = true
+    @Published public private(set) var lastError: String?
 
     public let cameraExtensionManager: CameraExtensionManager
     public let virtualMicDriverManager: VirtualMicDriverManager
@@ -59,6 +62,7 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
     public static let v2MagicByte: UInt8 = 0xD2
 
     private weak var router: DroidLinkTransportRouter?
+    private let keychain: DroidLinkKeychain
     private var mediaListener: NWListener?
     private var activeMediaConnection: NWConnection?
     private let mediaQueue = DispatchQueue(label: "com.droidlink.macos.avbridge", qos: .userInteractive)
@@ -72,11 +76,13 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
 
     public init(
         router: DroidLinkTransportRouter? = nil,
+        keychain: DroidLinkKeychain = .shared,
         cameraExtensionManager: CameraExtensionManager = CameraExtensionManager(),
         virtualMicDriverManager: VirtualMicDriverManager = VirtualMicDriverManager(),
         sharedMicRing: SharedMicRingBuffer = SharedMicRingBuffer()
     ) {
         self.router = router
+        self.keychain = keychain
         self.cameraExtensionManager = cameraExtensionManager
         self.virtualMicDriverManager = virtualMicDriverManager
         self.sharedMicRing = sharedMicRing
@@ -247,15 +253,25 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
         }
     }
 
-    // MARK: - Media Stream Socket Receiver (V2 + V1 framing)
+    // MARK: - Encrypted Mutual-TLS 1.3 Media Stream Socket Receiver (V2 + V1 framing)
 
     private func startMediaListener() {
         mediaListener?.cancel()
         guard let port = NWEndpoint.Port(rawValue: Self.mediaStreamPort) else { return }
         do {
+            let identityInfo = try keychain.ensureIdentity()
+            guard let secIdentity = sec_identity_create(identityInfo.secIdentity) else {
+                lastError = "Unable to initialize mTLS 1.3 identity for webcam receiver"
+                return
+            }
+            let tls = DroidLinkSessionManager.makeTLSParameters(
+                secIdentity: secIdentity,
+                peerCertBox: nil,
+                isServer: true
+            )
             let tcp = NWProtocolTCP.Options()
             tcp.noDelay = true
-            let params = NWParameters(tls: nil, tcp: tcp)
+            let params = NWParameters(tls: tls, tcp: tcp)
             params.allowLocalEndpointReuse = true
             let listener = try NWListener(using: params, on: port)
             listener.newConnectionHandler = { [weak self] conn in
@@ -265,16 +281,56 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
             }
             listener.start(queue: mediaQueue)
             mediaListener = listener
+            isEncryptedTls = true
+            lastError = nil
         } catch {
-            NSLog("[DroidLink][AV] Failed to bind media port \(Self.mediaStreamPort): \(error.localizedDescription)")
+            lastError = "Failed to bind mTLS media port \(Self.mediaStreamPort): \(error.localizedDescription)"
+            NSLog("[DroidLink][AV] Failed to bind mTLS media port \(Self.mediaStreamPort): \(error.localizedDescription)")
         }
     }
 
     private func attachMediaConnection(_ connection: NWConnection) {
         activeMediaConnection?.cancel()
         activeMediaConnection = connection
+        connection.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .ready:
+                // Verify peer certificate SHA-256 against Keychain trusted devices before reading media frames
+                if let secMeta = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata {
+                    var trustedPeer = false
+                    sec_protocol_metadata_access_peer_certificate_chain(secMeta.securityProtocolMetadata) { cert in
+                        if !trustedPeer {
+                            let secCert = sec_certificate_copy_ref(cert).takeRetainedValue()
+                            let der = SecCertificateCopyData(secCert) as Data
+                            let fp = DroidLinkCrypto.sha256Hex(der, uppercase: true)
+                            if self.keychain.isTrusted(fingerprint: fp) != nil {
+                                trustedPeer = true
+                            }
+                        }
+                    }
+                    if !trustedPeer {
+                        connection.cancel()
+                        Task { @MainActor in
+                            self.lastError = "Rejected untrusted peer on webcam port \(Self.mediaStreamPort)"
+                        }
+                        return
+                    }
+                } else {
+                    connection.cancel()
+                    return
+                }
+                self.readPacketMagic(on: connection)
+            case .failed(let err):
+                Task { @MainActor in
+                    self.lastError = "Encrypted webcam stream closed: \(err.localizedDescription)"
+                }
+                connection.cancel()
+            default:
+                break
+            }
+        }
         connection.start(queue: mediaQueue)
-        readPacketMagic(on: connection)
     }
 
     private nonisolated func readPacketMagic(on connection: NWConnection) {

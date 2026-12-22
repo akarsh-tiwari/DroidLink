@@ -75,6 +75,7 @@ public final class DroidLinkAppState: ObservableObject {
         self.webCompanion = LocalWebCompanionServer(
             clipboardModule: clipboard,
             fileSyncModule: fileSync,
+            quickNotesModule: quickNotes,
             androidDevicesProvider: {
                 trustStore.pairedDevices.map(\.deviceId)
             }

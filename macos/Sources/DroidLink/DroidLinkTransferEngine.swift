@@ -282,6 +282,17 @@ final class DroidLinkTransferEngine: @unchecked Sendable {
                 )
                 emit(job)
                 DispatchQueue.main.async { self.sendControlOffer?(offer) }
+
+                // Prevent indefinite "Sending..." / waitingApproval hang if offer is dropped or peer unreachable
+                queue.asyncAfter(deadline: .now() + 15) { [weak self] in
+                    guard let self, let pending = self.outboundSessions[sessionId] else { return }
+                    if case .waitingApproval = pending.job.status, !pending.isCancelled {
+                        self.failOutbound(
+                            sessionId: sessionId,
+                            reason: "No response from Android within 15s — verify Wi-Fi connection and retry."
+                        )
+                    }
+                }
             }
         }
     }
@@ -297,47 +308,75 @@ final class DroidLinkTransferEngine: @unchecked Sendable {
             }
             session.job.status = .transferring
             emit(session.job)
-            let targetHost = usbActive ? "127.0.0.1" : session.peerHost
-            let targetPort = usbActive ? DroidLinkProtocol.usbForwardedTransferPort : decision.transferPort
-            streamOutboundFiles(session: session, host: targetHost, port: targetPort)
+
+            var candidates: [(host: String, port: Int)] = []
+            if usbActive {
+                candidates.append(("127.0.0.1", DroidLinkProtocol.usbForwardedTransferPort))
+            }
+            if !session.peerHost.isEmpty, session.peerHost != "127.0.0.1" {
+                let wifiPort = decision.transferPort == DroidLinkProtocol.usbForwardedTransferPort
+                    ? Int(DroidLinkProtocol.defaultTransferPort)
+                    : decision.transferPort
+                candidates.append((session.peerHost, wifiPort))
+                if wifiPort != session.defaultPeerPort, session.defaultPeerPort != DroidLinkProtocol.usbForwardedTransferPort {
+                    candidates.append((session.peerHost, session.defaultPeerPort))
+                }
+            } else if !usbActive {
+                candidates.append((session.peerHost, decision.transferPort))
+            }
+            streamOutboundFiles(session: session, candidates: candidates)
         }
     }
 
-    private func streamOutboundFiles(session: OutboundSession, host: String, port: Int) {
+    private func streamOutboundFiles(session: OutboundSession, candidates: [(host: String, port: Int)]) {
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            guard Validation.isLoopbackOrPrivateLANIPv4(host), Validation.isValidPort(port),
+            let validCandidates = candidates.filter {
+                Validation.isLoopbackOrPrivateLANIPv4($0.host) && Validation.isValidPort($0.port)
+            }
+            guard !validCandidates.isEmpty,
                   let identityInfo = try? keychain.ensureIdentity(),
                   let secIdentity = sec_identity_create(identityInfo.secIdentity) else {
-                failOutbound(sessionId: session.offer.sessionId, reason: "Invalid peer transfer address")
+                failOutbound(sessionId: session.offer.sessionId, reason: "No valid local Wi-Fi transfer address for Android")
                 return
             }
 
             var cumulativeSent: Int64 = 0
+            var lastFailureReason = "Transfer timed out (10s) — verify Android is reachable on Wi-Fi"
             for descriptor in session.offer.files {
                 if session.isCancelled { return }
                 guard let fileURL = session.fileURLs[descriptor.fileId] else { continue }
                 var ok = false
-                for attempt in 1...3 {
-                    if session.isCancelled { return }
-                    let beforeFile = cumulativeSent
-                    ok = sendSingleFileBlocking(
-                        fileURL: fileURL,
-                        descriptor: descriptor,
-                        session: session,
-                        host: host,
-                        port: port,
-                        secIdentity: secIdentity,
-                        cumulativeSent: &cumulativeSent
-                    )
-                    if ok { break }
-                    cumulativeSent = beforeFile
-                    if attempt < 3 && !session.isCancelled {
-                        Thread.sleep(forTimeInterval: 0.25 * Double(attempt))
+                for candidate in validCandidates {
+                    let maxAttempts = candidate.host == "127.0.0.1" ? 1 : 2
+                    for attempt in 1...maxAttempts {
+                        if session.isCancelled { return }
+                        let beforeFile = cumulativeSent
+                        let result = sendSingleFileBlocking(
+                            fileURL: fileURL,
+                            descriptor: descriptor,
+                            session: session,
+                            host: candidate.host,
+                            port: candidate.port,
+                            secIdentity: secIdentity,
+                            cumulativeSent: &cumulativeSent
+                        )
+                        if result.ok {
+                            ok = true
+                            break
+                        }
+                        if let reason = result.errorReason {
+                            lastFailureReason = reason
+                        }
+                        cumulativeSent = beforeFile
+                        if attempt < maxAttempts && !session.isCancelled {
+                            Thread.sleep(forTimeInterval: 0.25 * Double(attempt))
+                        }
                     }
+                    if ok { break }
                 }
                 if !ok {
                     if !session.isCancelled {
-                        failOutbound(sessionId: session.offer.sessionId, reason: "Transfer interrupted or failed SHA-256 verification")
+                        failOutbound(sessionId: session.offer.sessionId, reason: lastFailureReason)
                     }
                     return
                 }
@@ -363,15 +402,18 @@ final class DroidLinkTransferEngine: @unchecked Sendable {
         port: Int,
         secIdentity: sec_identity_t,
         cumulativeSent: inout Int64
-    ) -> Bool {
+    ) -> (ok: Bool, errorReason: String?) {
         guard let reader = try? FileHandle(forReadingFrom: fileURL),
-              let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else { return false }
+              let nwPort = NWEndpoint.Port(rawValue: UInt16(port)) else {
+            return (false, "Cannot open source file \(descriptor.name)")
+        }
         defer { try? reader.close() }
 
         let certBox = PeerCertBox()
         let tls = DroidLinkSessionManager.makeTLSParameters(secIdentity: secIdentity, peerCertBox: certBox, isServer: false)
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
+        tcp.connectionTimeout = host == "127.0.0.1" ? 3 : 10
         let params = NWParameters(tls: tls, tcp: tcp)
         params.allowLocalEndpointReuse = true
         let conn = NWConnection(to: .hostPort(host: NWEndpoint.Host(host), port: nwPort), using: params)
@@ -379,6 +421,7 @@ final class DroidLinkTransferEngine: @unchecked Sendable {
 
         let readySem = DispatchSemaphore(value: 0)
         var connected = false
+        let connectTimeoutSec: Double = host == "127.0.0.1" ? 2.5 : 10.0
         conn.stateUpdateHandler = { state in
             switch state {
             case .ready:
@@ -391,15 +434,15 @@ final class DroidLinkTransferEngine: @unchecked Sendable {
             }
         }
         conn.start(queue: DispatchQueue.global(qos: .userInitiated))
-        if readySem.wait(timeout: .now() + 12) == .timedOut || !connected {
+        if readySem.wait(timeout: .now() + connectTimeoutSec) == .timedOut || !connected {
             conn.cancel()
-            return false
+            return (false, "Timed out connecting to \(host):\(port) (\(Int(connectTimeoutSec))s)")
         }
 
         // Verify peer cert is in our Keychain trusted store!
         guard let peerFp = certBox.fingerprint, keychain.isTrusted(fingerprint: peerFp) != nil else {
             conn.cancel()
-            return false
+            return (false, "Peer certificate trust verification failed")
         }
 
         let header = BinaryStreamHeader(
@@ -414,7 +457,7 @@ final class DroidLinkTransferEngine: @unchecked Sendable {
         )
         guard let headerJSON = try? JSONEncoder().encode(header) else {
             conn.cancel()
-            return false
+            return (false, "Failed to encode transfer header")
         }
         var lengthPrefix = Data([
             UInt8((headerJSON.count >> 24) & 0xFF),
@@ -427,13 +470,13 @@ final class DroidLinkTransferEngine: @unchecked Sendable {
         guard Self.sendSync(conn, data: lengthPrefix),
               let readyByte = Self.receiveExactSync(conn, length: 1)?.first else {
             conn.cancel()
-            return false
+            return (false, "Socket write/handshake timed out (10s) to \(host):\(port)")
         }
         var startOffset: Int64 = 0
         if readyByte == DroidLinkProtocol.BinaryStatus.resumeOffset.rawValue {
             guard let offData = Self.receiveExactSync(conn, length: 8), offData.count == 8 else {
                 conn.cancel()
-                return false
+                return (false, "Resume offset read timed out (10s)")
             }
             var rawOff: UInt64 = 0
             for b in offData { rawOff = (rawOff << 8) | UInt64(b) }
@@ -444,7 +487,7 @@ final class DroidLinkTransferEngine: @unchecked Sendable {
             }
         } else if readyByte != DroidLinkProtocol.BinaryStatus.ready.rawValue {
             conn.cancel()
-            return false
+            return (false, "Peer rejected file stream (\(descriptor.name))")
         }
 
         var remaining = descriptor.size - startOffset
@@ -452,16 +495,16 @@ final class DroidLinkTransferEngine: @unchecked Sendable {
         while remaining > 0 {
             if session.isCancelled {
                 conn.cancel()
-                return false
+                return (false, "Cancelled")
             }
             let chunkLen = Int(min(Int64(DroidLinkProtocol.fileChunkSize), remaining))
             guard let chunk = try? reader.read(upToCount: chunkLen), !chunk.isEmpty else {
                 conn.cancel()
-                return false
+                return (false, "Local file read error for \(descriptor.name)")
             }
             guard Self.sendSync(conn, data: chunk) else {
                 conn.cancel()
-                return false
+                return (false, "Socket write timed out (10s) while sending \(descriptor.name)")
             }
             remaining -= Int64(chunk.count)
             cumulativeSent += Int64(chunk.count)
@@ -484,7 +527,10 @@ final class DroidLinkTransferEngine: @unchecked Sendable {
 
         let statusByte = Self.receiveExactSync(conn, length: 1)?.first
         conn.cancel()
-        return statusByte == DroidLinkProtocol.BinaryStatus.verifiedOK.rawValue
+        if statusByte == DroidLinkProtocol.BinaryStatus.verifiedOK.rawValue {
+            return (true, nil)
+        }
+        return (false, "SHA-256 verification failed or confirmation timed out for \(descriptor.name)")
     }
 
     private func failOutbound(sessionId: String, reason: String) {
@@ -882,7 +928,10 @@ final class DroidLinkTransferEngine: @unchecked Sendable {
             succeeded = (err == nil)
             sem.signal()
         })
-        if sem.wait(timeout: .now() + 30) == .timedOut { return false }
+        if sem.wait(timeout: .now() + 10) == .timedOut {
+            conn.cancel()
+            return false
+        }
         return succeeded
     }
 
@@ -903,7 +952,10 @@ final class DroidLinkTransferEngine: @unchecked Sendable {
             if err == nil { result = data }
             sem.signal()
         }
-        if sem.wait(timeout: .now() + 30) == .timedOut { return nil }
+        if sem.wait(timeout: .now() + 10) == .timedOut {
+            conn.cancel()
+            return nil
+        }
         return result
     }
 }

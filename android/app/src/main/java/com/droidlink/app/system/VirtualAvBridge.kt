@@ -34,12 +34,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import com.macconnect.app.security.IdentityStore
 import java.io.BufferedOutputStream
 import java.io.DataOutputStream
+import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
 
 data class WebcamStreamUiState(
     val isStreaming: Boolean = false,
@@ -58,18 +62,22 @@ data class WebcamStreamUiState(
     val nsActive: Boolean = false,
     val macVirtualMicInstalled: Boolean = false,
     val macVirtualMicRegistered: Boolean = false,
+    val encryptedTls: Boolean = true,
     val lastError: String? = null
 )
 
 /**
  * Android low-latency Virtual Webcam (CameraX -> Hardware H.264 MediaCodec / NV12) +
  * Native Virtual Microphone (AudioRecord VOICE_COMMUNICATION + hardware AEC/NS/AGC, 48kHz 16-bit PCM)
- * LAN streamer feeding macOS CoreMediaIO Camera Extension and native CoreAudio HAL DroidLinkAudio.driver.
+ * LAN streamer feeding macOS CoreMediaIO Camera Extension and native CoreAudio HAL DroidLinkAudio.driver
+ * over mutual-TLS 1.3 (port 47924).
  */
 class VirtualAvBridge(
     context: Context,
     private val router: DroidLinkTransportRouter,
-    private val macHostProvider: () -> String?
+    private val macHostProvider: () -> String?,
+    private val sslSocketFactoryProvider: (() -> SSLSocketFactory)? = null,
+    private val fallbackHostsProvider: () -> List<String> = { emptyList() }
 ) : DroidLinkFeatureModule {
 
     private val appContext = context.applicationContext
@@ -346,10 +354,9 @@ class VirtualAvBridge(
 
         scope.launch {
             runCatching {
-                val socket = Socket()
-                socket.tcpNoDelay = true
-                socket.sendBufferSize = 256 * 1024
-                socket.connect(InetSocketAddress(host, port), 4_000)
+                val factory = sslSocketFactoryProvider?.invoke()
+                    ?: throw IOException("mTLS 1.3 credentials unavailable for encrypted webcam port $port")
+                val socket = connectEncryptedAvSocket(factory, host, port)
                 mediaSocket = socket
                 dataOut = DataOutputStream(BufferedOutputStream(socket.getOutputStream(), 65_536))
                 _isStreaming.value = true
@@ -361,6 +368,7 @@ class VirtualAvBridge(
                         cameraFacing = config.cameraFacing,
                         resolutionPreset = preset,
                         pixelFormat = config.pixelFormat,
+                        encryptedTls = true,
                         lastError = null
                     )
                 }
@@ -620,6 +628,40 @@ class VirtualAvBridge(
             }
         }
         return host to port
+    }
+
+    private fun connectEncryptedAvSocket(
+        factory: SSLSocketFactory,
+        primaryHost: String,
+        port: Int
+    ): SSLSocket {
+        val candidates = linkedSetOf<String>()
+        if (primaryHost.isNotBlank()) candidates.add(primaryHost.trim())
+        macHostProvider()?.trim()?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+        fallbackHostsProvider().forEach { h ->
+            val clean = h.trim()
+            if (clean.isNotBlank()) candidates.add(clean)
+        }
+        val ordered = candidates.sortedBy { if (it == "127.0.0.1" || it == "localhost") 1 else 0 }
+        var lastError: Exception? = null
+        for (candidateHost in ordered) {
+            val sslSocket = (factory.createSocket() as? SSLSocket)
+                ?: throw IOException("Failed to create mTLS socket for webcam stream")
+            try {
+                IdentityStore.configureTls13(sslSocket)
+                sslSocket.tcpNoDelay = true
+                sslSocket.sendBufferSize = 256 * 1024
+                val timeoutMs = if (candidateHost == "127.0.0.1" || candidateHost == "localhost") 2_500 else 10_000
+                sslSocket.soTimeout = 10_000
+                sslSocket.connect(InetSocketAddress(candidateHost, port), timeoutMs)
+                sslSocket.startHandshake()
+                return sslSocket
+            } catch (err: Exception) {
+                lastError = err
+                runCatching { sslSocket.close() }
+            }
+        }
+        throw lastError ?: IOException("Could not establish mTLS 1.3 webcam stream to Mac on port $port")
     }
 
     private fun hasPermission(permission: String): Boolean =

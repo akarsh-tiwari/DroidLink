@@ -100,6 +100,7 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
         peerDeviceId: String,
         peerName: String,
         peerHost: String,
+        fallbackHosts: [String] = [],
         existingTransferId: String? = nil
     ) -> String {
         let transferId = existingTransferId ?? UUID().uuidString
@@ -111,7 +112,8 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
                 fileURL: url,
                 peerDeviceId: peerDeviceId,
                 peerName: peerName,
-                peerHost: peerHost
+                peerHost: peerHost,
+                fallbackHosts: fallbackHosts
             )
         }
         activeTasks[transferId] = task
@@ -193,7 +195,8 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
         fileURL: URL,
         peerDeviceId: String,
         peerName: String,
-        peerHost: String
+        peerHost: String,
+        fallbackHosts: [String] = []
     ) async {
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
               let totalBytes = (attrs[.size] as? NSNumber)?.int64Value, totalBytes > 0 else { return }
@@ -277,16 +280,45 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
               let secIdentity = sec_identity_create(identityInfo.secIdentity),
               let nwPort = NWEndpoint.Port(rawValue: UInt16(accept.dataPort)) else { return }
 
+        var candidateHosts: [String] = []
+        if !peerHost.isEmpty { candidateHosts.append(peerHost) }
+        for h in fallbackHosts where !h.isEmpty && !candidateHosts.contains(h) {
+            candidateHosts.append(h)
+        }
+        if candidateHosts.isEmpty {
+            record.status = .failed
+            record.errorMessage = "Android Wi-Fi IP unavailable — reconnect and retry"
+            store.upsertRecord(record)
+            reloadHistory()
+            return
+        }
+
+        let failureReasonLock = NSLock()
+        var firstFailureReason: String?
+
         await withTaskGroup(of: Bool.self) { group in
             for _ in 0..<streamCount {
                 group.addTask { [weak self] in
                     guard let self else { return false }
-                    let tls = DroidLinkSessionManager.makeTLSParameters(secIdentity: secIdentity, peerCertBox: nil, isServer: false)
-                    let tcp = NWProtocolTCP.Options()
-                    tcp.noDelay = true
-                    let conn = NWConnection(to: .hostPort(host: NWEndpoint.Host(peerHost), port: nwPort), using: NWParameters(tls: tls, tcp: tcp))
-                    guard await Self.awaitConnectionReady(conn) else {
-                        conn.cancel()
+                    var activeConn: NWConnection?
+                    for hostCandidate in candidateHosts {
+                        let tls = DroidLinkSessionManager.makeTLSParameters(secIdentity: secIdentity, peerCertBox: nil, isServer: false)
+                        let tcp = NWProtocolTCP.Options()
+                        tcp.noDelay = true
+                        let timeoutSec: Double = (hostCandidate == "127.0.0.1" && candidateHosts.count > 1) ? 2.5 : 10.0
+                        let attempt = NWConnection(to: .hostPort(host: NWEndpoint.Host(hostCandidate), port: nwPort), using: NWParameters(tls: tls, tcp: tcp))
+                        if await Self.awaitConnectionReady(attempt, timeoutSeconds: timeoutSec) {
+                            activeConn = attempt
+                            break
+                        }
+                        attempt.cancel()
+                    }
+                    guard let conn = activeConn else {
+                        failureReasonLock.lock()
+                        if firstFailureReason == nil {
+                            firstFailureReason = "Timed out connecting to \(candidateHosts.joined(separator: ", ")):\(accept.dataPort) (10s)"
+                        }
+                        failureReasonLock.unlock()
                         return false
                     }
                     defer { conn.cancel() }
@@ -310,7 +342,14 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
                                 payload: chunkData
                             )
                             let ok = await Self.sendFrameAndReadAck(conn: conn, frame: frame, expectedIndex: spec.index)
-                            guard ok else { return false }
+                            guard ok else {
+                                failureReasonLock.lock()
+                                if firstFailureReason == nil {
+                                    firstFailureReason = "Chunk \(spec.index) write/ACK timed out (10s) — tap Retry"
+                                }
+                                failureReasonLock.unlock()
+                                return false
+                            }
 
                             _ = self.store.markChunkVerified(
                                 transferId: transferId,
@@ -350,7 +389,10 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
             record.status = .paused
             record.speedBytesPerSec = 0
             record.etaSeconds = 0
-            record.errorMessage = networkFailed ? "Waiting for network to resume" : "Paused"
+            failureReasonLock.lock()
+            let errMsg = firstFailureReason
+            failureReasonLock.unlock()
+            record.errorMessage = networkFailed ? (errMsg ?? "Transfer timed out (10s) — tap Retry to resume") : "Paused"
             store.upsertRecord(record)
         } else if verifiedCount >= plan.chunks.count {
             record.status = .completed
@@ -560,36 +602,56 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
         }
     }
 
-    private nonisolated static func awaitConnectionReady(_ conn: NWConnection) async -> Bool {
+    private nonisolated static func awaitConnectionReady(_ conn: NWConnection, timeoutSeconds: Double = 10.0) async -> Bool {
         await withCheckedContinuation { cont in
             let resumed = NSLock()
             var done = false
-            conn.stateUpdateHandler = { state in
+            func finish(_ value: Bool) {
                 resumed.lock()
                 defer { resumed.unlock() }
                 guard !done else { return }
+                done = true
+                if !value { conn.cancel() }
+                cont.resume(returning: value)
+            }
+            conn.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
-                    done = true
-                    cont.resume(returning: true)
+                    finish(true)
                 case .failed, .cancelled:
-                    done = true
-                    cont.resume(returning: false)
+                    finish(false)
                 default:
                     break
                 }
             }
-            conn.start(queue: DispatchQueue.global(qos: .userInitiated))
+            let ioQueue = DispatchQueue.global(qos: .userInitiated)
+            conn.start(queue: ioQueue)
+            ioQueue.asyncAfter(deadline: .now() + timeoutSeconds) {
+                finish(false)
+            }
         }
     }
 
-    private nonisolated static func sendFrameAndReadAck(conn: NWConnection, frame: Data, expectedIndex: Int) async -> Bool {
+    private nonisolated static func sendFrameAndReadAck(conn: NWConnection, frame: Data, expectedIndex: Int, timeoutSeconds: Double = 10.0) async -> Bool {
         let sent: Bool = await withCheckedContinuation { cont in
+            let lock = NSLock()
+            var done = false
+            func finish(_ ok: Bool) {
+                lock.lock()
+                defer { lock.unlock() }
+                guard !done else { return }
+                done = true
+                if !ok { conn.cancel() }
+                cont.resume(returning: ok)
+            }
             conn.send(content: frame, completion: .contentProcessed { err in
-                cont.resume(returning: err == nil)
+                finish(err == nil)
             })
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeoutSeconds) {
+                finish(false)
+            }
         }
-        guard sent, let ack = await receiveExact(conn: conn, length: 5) else { return false }
+        guard sent, let ack = await receiveExact(conn: conn, length: 5, timeoutSeconds: timeoutSeconds) else { return false }
         let status = ack[0]
         let idx = Int(ack.subdata(in: 1..<5).withUnsafeBytes { $0.loadUnaligned(as: Int32.self).bigEndian })
         return status == ChunkTransferPlanner.ackOk && idx == expectedIndex
@@ -601,20 +663,45 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
         var idxBE = Int32(chunkIndex).bigEndian
         withUnsafeBytes(of: &idxBE) { data.append(contentsOf: $0) }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            conn.send(content: data, completion: .contentProcessed { _ in cont.resume() })
+            let lock = NSLock()
+            var done = false
+            func finish() {
+                lock.lock()
+                defer { lock.unlock() }
+                guard !done else { return }
+                done = true
+                cont.resume()
+            }
+            conn.send(content: data, completion: .contentProcessed { _ in finish() })
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 10.0) {
+                finish()
+            }
         }
     }
 
-    private nonisolated static func receiveExact(conn: NWConnection, length: Int) async -> Data? {
+    private nonisolated static func receiveExact(conn: NWConnection, length: Int, timeoutSeconds: Double = 10.0) async -> Data? {
         var buffer = Data(capacity: length)
         while buffer.count < length {
             let needed = length - buffer.count
             let chunk: Data? = await withCheckedContinuation { cont in
+                let lock = NSLock()
+                var done = false
+                func finish(_ data: Data?) {
+                    lock.lock()
+                    defer { lock.unlock() }
+                    guard !done else { return }
+                    done = true
+                    if data == nil { conn.cancel() }
+                    cont.resume(returning: data)
+                }
                 conn.receive(minimumIncompleteLength: 1, maximumLength: needed) { data, _, isComplete, err in
-                    if err != nil { cont.resume(returning: nil); return }
-                    if let data, !data.isEmpty { cont.resume(returning: data); return }
-                    if isComplete { cont.resume(returning: nil); return }
-                    cont.resume(returning: Data())
+                    if err != nil { finish(nil); return }
+                    if let data, !data.isEmpty { finish(data); return }
+                    if isComplete { finish(nil); return }
+                    finish(Data())
+                }
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeoutSeconds) {
+                    finish(nil)
                 }
             }
             guard let chunk, !chunk.isEmpty else { return nil }

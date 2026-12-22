@@ -172,7 +172,8 @@ class ParallelChunkedTransferEngine(
     private val sslServerSocketFactoryProvider: () -> SSLServerSocketFactory,
     private val peerHostProvider: () -> String?,
     private val saveDirProvider: () -> File = { defaultSaveDir(context) },
-    private val preferredDataPort: Int = ChunkTransferPlanner.DEFAULT_CHUNK_DATA_PORT
+    private val preferredDataPort: Int = ChunkTransferPlanner.DEFAULT_CHUNK_DATA_PORT,
+    private val fallbackHostsProvider: () -> List<String> = { emptyList() }
 ) : DroidLinkFeatureModule {
 
     private val appContext = context.applicationContext
@@ -429,11 +430,18 @@ class ParallelChunkedTransferEngine(
             }
         )
 
-        val peerHost = explicitPeerHost ?: peerHostProvider()
-        if (peerHost.isNullOrBlank()) {
+        val candidateHosts = buildList {
+            val primary = explicitPeerHost ?: peerHostProvider()
+            if (!primary.isNullOrBlank()) add(primary)
+            fallbackHostsProvider().forEach { h ->
+                if (h.isNotBlank() && h !in this) add(h)
+            }
+        }
+        if (candidateHosts.isEmpty()) {
             repository.updateProgress(
-                transferId, TransferStatus.PAUSED, record.bytesTransferred,
-                record.verifiedChunks, 0L, 0L, "Waiting for network to resume"
+                transferId, TransferStatus.FAILED, record.bytesTransferred,
+                record.verifiedChunks, 0L, 0L,
+                "Mac IP unavailable. Connect both devices to the same Wi-Fi network and retry."
             )
             return
         }
@@ -495,6 +503,34 @@ class ParallelChunkedTransferEngine(
         val startTimeMs = System.currentTimeMillis()
         val initialBytes = bytesSentAtomic.get()
         val encounteredNetworkError = AtomicBoolean(false)
+        val failureReason = java.util.concurrent.atomic.AtomicReference<String?>(null)
+
+        fun openConnectedStreamSocket(): SSLSocket {
+            var lastEx: Exception? = null
+            for (hostCandidate in candidateHosts) {
+                val timeoutMs = if (hostCandidate == "127.0.0.1" && candidateHosts.size > 1) 2_500 else 10_000
+                var attemptSocket: SSLSocket? = null
+                try {
+                    attemptSocket = (sslSocketFactoryProvider().createSocket() as SSLSocket).apply {
+                        com.macconnect.app.security.IdentityStore.configureTls13(this)
+                        tcpNoDelay = true
+                        sendBufferSize = 512 * 1024
+                        soTimeout = 10_000
+                        connect(InetSocketAddress(hostCandidate, targetDataPort), timeoutMs)
+                        startHandshake()
+                    }
+                    return attemptSocket
+                } catch (ex: Exception) {
+                    runCatching { attemptSocket?.close() }
+                    lastEx = ex
+                }
+            }
+            val tried = candidateHosts.joinToString(", ") { "$it:$targetDataPort" }
+            throw java.io.IOException(
+                "Could not connect to Mac transfer port ($tried): ${lastEx?.message ?: "timed out (10s)"}",
+                lastEx
+            )
+        }
 
         try {
             coroutineScope {
@@ -504,14 +540,7 @@ class ParallelChunkedTransferEngine(
                         var out: DataOutputStream? = null
                         var input: DataInputStream? = null
                         try {
-                            socket = (sslSocketFactoryProvider().createSocket() as SSLSocket).apply {
-                                com.macconnect.app.security.IdentityStore.configureTls13(this)
-                                tcpNoDelay = true
-                                sendBufferSize = 512 * 1024
-                                soTimeout = 15_000
-                                connect(InetSocketAddress(peerHost, targetDataPort), 6_000)
-                                startHandshake()
-                            }
+                            socket = openConnectedStreamSocket()
                             out = DataOutputStream(BufferedOutputStream(socket.outputStream, 128 * 1024))
                             input = DataInputStream(BufferedInputStream(socket.inputStream, 4096))
 
@@ -575,8 +604,12 @@ class ParallelChunkedTransferEngine(
                                     )
                                 }
                             }
-                        } catch (_: Exception) {
+                        } catch (ex: Exception) {
                             if (!pauseFlag.get()) {
+                                failureReason.compareAndSet(
+                                    null,
+                                    ex.message ?: "Transfer timed out (10s) — verify Mac is reachable on Wi-Fi"
+                                )
                                 encounteredNetworkError.set(true)
                             }
                         } finally {
@@ -597,7 +630,11 @@ class ParallelChunkedTransferEngine(
                     verifiedChunks = verifiedCountAtomic.get(),
                     speedBytesPerSec = 0L,
                     etaSeconds = 0L,
-                    errorMessage = if (encounteredNetworkError.get()) "Waiting for network to resume" else "Paused"
+                    errorMessage = if (encounteredNetworkError.get()) {
+                        failureReason.get() ?: "Network interrupted — tap Retry to resume"
+                    } else {
+                        "Paused"
+                    }
                 )
             } else if (verifiedCountAtomic.get() >= plan.chunks.size) {
                 repository.markCompleted(transferId, file.absolutePath)
