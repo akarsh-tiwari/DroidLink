@@ -87,52 +87,78 @@ public enum ReverseAudioPacketCodec {
         return data
     }
 
+    private static func readUInt16BE(_ bytes: UnsafeBufferPointer<UInt8>, offset: Int) -> UInt16 {
+        let high: UInt16 = UInt16(bytes[offset]) << 8
+        let low: UInt16 = UInt16(bytes[offset + 1])
+        return high | low
+    }
+
+    private static func readUInt32BE(_ bytes: UnsafeBufferPointer<UInt8>, offset: Int) -> UInt32 {
+        var value: UInt32 = 0
+        for index in 0..<4 {
+            let shifted: UInt32 = value << 8
+            let nextByte: UInt32 = UInt32(bytes[offset + index])
+            value = shifted | nextByte
+        }
+        return value
+    }
+
+    private static func readUInt64BE(_ bytes: UnsafeBufferPointer<UInt8>, offset: Int) -> UInt64 {
+        var value: UInt64 = 0
+        for index in 0..<8 {
+            let shifted: UInt64 = value << 8
+            let nextByte: UInt64 = UInt64(bytes[offset + index])
+            value = shifted | nextByte
+        }
+        return value
+    }
+
     public static func decode(_ data: Data) -> ReverseAudioPacket? {
         guard data.count >= headerSizeBytes else { return nil }
-        return data.withUnsafeBytes { raw -> ReverseAudioPacket? in
-            let bytes = raw.bindMemory(to: UInt8.self)
-            guard bytes[0] == magic else { return nil }
-            guard let codec = ReverseAudioCodec(rawValue: bytes[1]) else { return nil }
 
-            let seq = Int32(bitPattern:
-                (UInt32(bytes[2]) << 24) |
-                (UInt32(bytes[3]) << 16) |
-                (UInt32(bytes[4]) << 8) |
-                UInt32(bytes[5])
-            )
-            let pts = Int64(bitPattern:
-                (UInt64(bytes[6]) << 56) |
-                (UInt64(bytes[7]) << 48) |
-                (UInt64(bytes[8]) << 40) |
-                (UInt64(bytes[9]) << 32) |
-                (UInt64(bytes[10]) << 24) |
-                (UInt64(bytes[11]) << 16) |
-                (UInt64(bytes[12]) << 8) |
-                UInt64(bytes[13])
-            )
-            let scaledRate = Int((UInt16(bytes[14]) << 8) | UInt16(bytes[15]))
-            let channels = Int(bytes[16])
-            let flags = bytes[17]
-            let payloadLen = Int((UInt16(bytes[18]) << 8) | UInt16(bytes[19]))
+        var decodedCodec: ReverseAudioCodec?
+        var seq: Int32 = 0
+        var pts: Int64 = 0
+        var scaledRate: Int = 0
+        var channels: Int = 0
+        var flags: UInt8 = 0
+        var payloadLen: Int = 0
 
-            guard (1...2).contains(channels),
-                  (80...1920).contains(scaledRate),
-                  payloadLen <= maxPayloadBytes,
-                  headerSizeBytes + payloadLen <= data.count else {
-                return nil
-            }
+        let headerValid: Bool = data.withUnsafeBytes { raw in
+            let bytes: UnsafeBufferPointer<UInt8> = raw.bindMemory(to: UInt8.self)
+            guard bytes.count >= headerSizeBytes else { return false }
+            guard bytes[0] == magic else { return false }
+            guard let codec = ReverseAudioCodec(rawValue: bytes[1]) else { return false }
 
-            let payload = data.subdata(in: headerSizeBytes..<(headerSizeBytes + payloadLen))
-            return ReverseAudioPacket(
-                codec: codec,
-                sequenceNumber: seq,
-                ptsUs: pts,
-                sampleRateHz: scaledRate * 100,
-                channels: channels,
-                flags: flags,
-                payload: payload
-            )
+            decodedCodec = codec
+            seq = Int32(bitPattern: readUInt32BE(bytes, offset: 2))
+            pts = Int64(bitPattern: readUInt64BE(bytes, offset: 6))
+            scaledRate = Int(readUInt16BE(bytes, offset: 14))
+            channels = Int(bytes[16])
+            flags = bytes[17]
+            payloadLen = Int(readUInt16BE(bytes, offset: 18))
+            return true
         }
+
+        guard headerValid, let codec = decodedCodec else { return nil }
+        guard (1...2).contains(channels),
+              (80...1920).contains(scaledRate),
+              payloadLen <= maxPayloadBytes,
+              headerSizeBytes + payloadLen <= data.count else {
+            return nil
+        }
+
+        let payloadEnd: Int = headerSizeBytes + payloadLen
+        let payload: Data = data.subdata(in: headerSizeBytes..<payloadEnd)
+        return ReverseAudioPacket(
+            codec: codec,
+            sequenceNumber: seq,
+            ptsUs: pts,
+            sampleRateHz: scaledRate * 100,
+            channels: channels,
+            flags: flags,
+            payload: payload
+        )
     }
 }
 
