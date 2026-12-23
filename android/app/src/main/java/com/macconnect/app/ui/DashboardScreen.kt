@@ -100,6 +100,8 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     val mirrorState by repository.mirrorState.collectAsState()
     val mirrorAccessibilityReady by repository.mirrorAccessibilityReady.collectAsState()
     val pendingMirrorRequest by repository.pendingMirrorStartRequest.collectAsState()
+    val multiNetworkState by repository.multiNetworkState.collectAsState()
+    val continuityV3State by repository.continuityV3State.collectAsState()
     val wifiDirectCredentials by repository.wifiDirectCredentials.collectAsState()
     val wifiDirectError by repository.wifiDirectError.collectAsState()
     val reverseAudioState by repository.reverseAudioState.collectAsState()
@@ -143,6 +145,7 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                 permissionRefreshTick++
                 repository.callAndSmsMonitor.refreshPermissions()
                 repository.broadcastPresenceNow()
+                repository.refreshMultiNetwork()
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
@@ -445,6 +448,11 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                         )
                     },
                     phase3Content = {
+                        RestrictedSettingsHelperCard(
+                            context = context,
+                            accessibilityReady = mirrorAccessibilityReady,
+                            permissionRefreshTick = permissionRefreshTick
+                        )
                         ZeroAdbMirrorControlCard(
                             context = context,
                             mirrorState = mirrorState,
@@ -453,7 +461,31 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                             isMacConnected = connectionState.isConnected,
                             onRequestStartMirror = { requestZeroAdbMirrorConsent() },
                             onStopMirror = { repository.stopZeroAdbMirror() },
-                            onDismissPendingRequest = { repository.dismissMirrorRequest() }
+                            onDismissPendingRequest = { repository.dismissMirrorRequest() },
+                            onSelectFps = { fps -> repository.updateZeroAdbMirrorConfig(fps = fps) },
+                            onToggleInternalAudio = { enabled -> repository.updateZeroAdbMirrorConfig(includeAudio = enabled) }
+                        )
+                        MultiNetworkTransportCard(
+                            context = context,
+                            state = multiNetworkState,
+                            onRefresh = { repository.refreshMultiNetwork() },
+                            onStartLocalHotspot = { repository.startLocalOnlyHotspot() },
+                            onStopLocalHotspot = { repository.stopLocalOnlyHotspot() },
+                            onProbeStun = { repository.probeStunP2p() }
+                        )
+                        ContinuityV3Card(
+                            state = continuityV3State,
+                            isMacConnected = connectionState.isConnected,
+                            onBroadcastHandoff = { repository.broadcastHandoffFromClipboard() },
+                            onResumeIncomingHandoff = { repository.resumeIncomingHandoff() },
+                            onDismissIncomingHandoff = { repository.dismissIncomingHandoff() },
+                            onTriggerMacAction = { repository.triggerMacQuickAction(it) },
+                            onToggleOtpBridge = { repository.setOtpBridgeEnabled(it) },
+                            onStartFocus = { mins, phase, label ->
+                                repository.startFocusSession(minutes = mins, phase = phase, label = label)
+                            },
+                            onToggleFocusPause = { repository.toggleFocusTimerPause() },
+                            onResetFocus = { repository.resetFocusTimer() }
                         )
                         WifiDirectFallbackQrCard(
                             context = context,

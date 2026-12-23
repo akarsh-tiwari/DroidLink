@@ -13,9 +13,11 @@ import com.droidlink.app.control.FindMyPhoneModule
 import com.droidlink.app.control.MediaAndRemoteModule
 import com.droidlink.app.input.WirelessTrackpadClient
 import com.droidlink.app.mirror.ZeroAdbMirrorModule
+import com.droidlink.app.network.MultiNetworkTransportManager
 import com.droidlink.app.pairing.DeviceTrustStore
 import com.droidlink.app.pairing.NearbyMacDiscoveryManager
 import com.droidlink.app.pairing.PairedMacRecord
+import com.droidlink.app.productivity.ContinuityV3Module
 import com.droidlink.app.productivity.QuickNotesModule
 import com.droidlink.app.protocol.CompactQRPayload
 import com.droidlink.app.protocol.DroidLinkFeatureModule
@@ -118,8 +120,9 @@ class DroidLinkV2Bridge(
     }
 
     /**
-     * Returns ordered candidate Mac host IPs so data/media streams immediately fall back
-     * from unavailable 127.0.0.1 ADB tunnels to direct Wi-Fi LAN IPs.
+     * Returns ordered candidate Mac host IPs ranked strictly across the 4 Zero-Dev transports
+     * (USB Tethering -> Direct Wi-Fi/Hotspot -> Mesh VPN -> P2P STUN/ICE) so data/media streams
+     * immediately fall back from unavailable 127.0.0.1 ADB tunnels to direct LAN/VPN/USB IPs.
      */
     fun resolveMacCandidateHosts(): List<String> {
         val candidates = linkedSetOf<String>()
@@ -132,7 +135,7 @@ class DroidLinkV2Bridge(
         identityStore.loadTrustedDevices().forEach { mac ->
             mac.lastKnownIp?.trim()?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
         }
-        return candidates.toList()
+        return multiNetwork.rankedPeerHosts(candidates.toList())
     }
 
     private val mTlsSocketFactoryProvider: () -> javax.net.ssl.SSLSocketFactory = {
@@ -167,6 +170,10 @@ class DroidLinkV2Bridge(
         context = appContext,
         router = router,
         macHostsProvider = { resolveMacCandidateHosts() }
+    )
+    val multiNetwork = MultiNetworkTransportManager(
+        context = appContext,
+        router = router
     )
     val bleProximity = BleProximityEngine(
         context = appContext,
@@ -229,6 +236,11 @@ class DroidLinkV2Bridge(
         }
     )
     val quickNotes = QuickNotesModule(context = appContext, router = router)
+    val continuityV3 = ContinuityV3Module(
+        context = appContext,
+        router = router,
+        onAutoDndToggle = { enabled -> systemSync.setMacDnd(enabled) }
+    )
     val scheduledBackup = ScheduledBackupModule(
         context = appContext,
         router = router,
@@ -263,6 +275,7 @@ class DroidLinkV2Bridge(
         systemSync,
         virtualAvBridge,
         zeroAdbMirror,
+        multiNetwork,
         bleProximity,
         parallelChunkedTransfer,
         trackpadClient,
@@ -270,6 +283,7 @@ class DroidLinkV2Bridge(
         proximityAutoLock,
         screenshotAutoPush,
         quickNotes,
+        continuityV3,
         scheduledBackup
     )
 
@@ -278,6 +292,9 @@ class DroidLinkV2Bridge(
 
     init {
         modules.forEach { reconnectEngine.registerModule(it) }
+        notificationSync.onNotificationContentObserved = { sender, appName, body ->
+            continuityV3.inspectNotificationForOtp(sender = sender, appName = appName, body = body)
+        }
         bleProximity.onVerifiedPeerRssi = { _, rssiDbm, _ ->
             proximityAutoLock.onLocalBleRssiSample(rssiDbm)
         }
@@ -300,6 +317,7 @@ class DroidLinkV2Bridge(
         if (started) return
         started = true
         syncTrustedFromIdentityStore()
+        multiNetwork.refreshLocalInterfaces(publishToPeer = true)
         reconnectEngine.start()
         smsAndCall.startMonitoring()
         mediaAndRemote.startMediaObserver()
@@ -322,6 +340,8 @@ class DroidLinkV2Bridge(
         screenshotAutoPush.stopMonitoring()
         virtualAvBridge.stopStreaming(notifyMac = false)
         zeroAdbMirror.stopMirroring()
+        multiNetwork.release()
+        continuityV3.stopAll()
         trackpadClient.stopSession(notifyMac = false)
         reverseAudioPlayer.stopStreaming(notifyMac = false)
         findMyPhone.stopRinging(notifyMac = false)

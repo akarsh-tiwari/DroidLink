@@ -65,6 +65,10 @@ public enum DroidLinkCapabilities {
     public static let iosCompanionV2 = "ios_companion_v2"
     public static let zeroAdbMirrorV3 = "zero_adb_mirror_v3"
     public static let encryptedWebcamV3 = "encrypted_webcam_v3"
+    public static let continuityHandoffV3 = "continuity_handoff_v3"
+    public static let macQuickActionsV3 = "mac_quick_actions_v3"
+    public static let otpBridgeV3 = "otp_bridge_v3"
+    public static let focusTimerV3 = "focus_timer_v3"
 
     /// Full capability list advertised by macOS and Android v3.0.0 peers.
     public static let defaultFullV2: [String] = [
@@ -79,7 +83,8 @@ public enum DroidLinkCapabilities {
         storageDashboardV2, clipboardPinnedFileV2,
         findMyMacV2, screenshotAutoPushV2,
         quickNotesV2, scheduledBackupV2,
-        iosCompanionV2, zeroAdbMirrorV3, encryptedWebcamV3
+        iosCompanionV2, zeroAdbMirrorV3, encryptedWebcamV3,
+        continuityHandoffV3, macQuickActionsV3, otpBridgeV3, focusTimerV3
     ]
 
     /// Capabilities natively supported by iOS 16+ without private APIs or broken affordances.
@@ -99,7 +104,12 @@ public enum DroidLinkCapabilities {
         findMyMacV2,
         quickNotesV2,
         scheduledBackupV2,
-        iosCompanionV2
+        iosCompanionV2,
+        reverseAudioV2,
+        encryptedWebcamV3,
+        continuityHandoffV3,
+        macQuickActionsV3,
+        focusTimerV3
     ]
 
     /// Android-only capabilities gracefully omitted from iOS negotiation because iOS restricts them at the OS sandbox level.
@@ -473,6 +483,19 @@ public enum MessageType: String, Codable, CaseIterable, Sendable {
     case mirrorConfig = "mirror_config"
     case mirrorStatus = "mirror_status"
     case mirrorInput = "mirror_input"
+    case mirrorFileDrop = "mirror_file_drop"
+
+    // v3.0.0 Phase 2: 4-Mode Zero-Developer-Options Multi-Network & P2P ICE Signaling
+    case networkEndpoints = "network_endpoints"
+    case p2pIceSignal = "p2p_ice_signal"
+
+    // v3.0.0 Phase 4: Cross-Device Handoff, Mac Quick Actions, Smart 2FA OTP Bridge & Shared Focus Timer
+    case handoffActivity = "handoff_activity"
+    case handoffResume = "handoff_resume"
+    case macActionExec = "mac_action_exec"
+    case macActionResult = "mac_action_result"
+    case otpCodeBridge = "otp_code_bridge"
+    case focusTimerSync = "focus_timer_sync"
 
     // Error
     case error = "error"
@@ -1690,6 +1713,11 @@ public struct AvStreamConfigPayload: Codable, Sendable {
     public let micMuted: Bool?
     public let resolutionPreset: String?
     public let orientationDegrees: Int?
+    public let fps: Int?
+    public let exposureCompensation: Int?
+    public let focusNormX: Double?
+    public let focusNormY: Double?
+    public let orientationLocked: Bool?
 
     public init(
         sessionId: String,
@@ -1698,7 +1726,12 @@ public struct AvStreamConfigPayload: Codable, Sendable {
         zoomRatio: Double? = nil,
         micMuted: Bool? = nil,
         resolutionPreset: String? = nil,
-        orientationDegrees: Int? = nil
+        orientationDegrees: Int? = nil,
+        fps: Int? = nil,
+        exposureCompensation: Int? = nil,
+        focusNormX: Double? = nil,
+        focusNormY: Double? = nil,
+        orientationLocked: Bool? = nil
     ) {
         self.sessionId = sessionId
         self.cameraFacing = cameraFacing
@@ -1707,6 +1740,11 @@ public struct AvStreamConfigPayload: Codable, Sendable {
         self.micMuted = micMuted
         self.resolutionPreset = resolutionPreset
         self.orientationDegrees = orientationDegrees
+        self.fps = fps
+        self.exposureCompensation = exposureCompensation
+        self.focusNormX = focusNormX
+        self.focusNormY = focusNormY
+        self.orientationLocked = orientationLocked
     }
 }
 
@@ -2757,11 +2795,24 @@ public struct MirrorConfigPayload: Codable, Equatable, Sendable {
     public let bitrateBps: Int?
     public let fps: Int?
     public let requestKeyFrame: Bool
+    public let includeAudio: Bool?
+    public let scaleMode: String?
+    public let rotationOverrideDeg: Int?
 
-    public init(bitrateBps: Int? = nil, fps: Int? = nil, requestKeyFrame: Bool = false) {
+    public init(
+        bitrateBps: Int? = nil,
+        fps: Int? = nil,
+        requestKeyFrame: Bool = false,
+        includeAudio: Bool? = nil,
+        scaleMode: String? = nil,
+        rotationOverrideDeg: Int? = nil
+    ) {
         self.bitrateBps = bitrateBps
         self.fps = fps
         self.requestKeyFrame = requestKeyFrame
+        self.includeAudio = includeAudio
+        self.scaleMode = scaleMode
+        self.rotationOverrideDeg = rotationOverrideDeg
     }
 }
 
@@ -2774,6 +2825,9 @@ public struct MirrorStatusPayload: Codable, Equatable, Sendable {
     public let accessibilityReady: Bool
     public let encryptedTls: Bool
     public let message: String?
+    public let audioActive: Bool
+    public let targetFps: Int
+    public let bitrateBps: Int
 
     public init(
         active: Bool,
@@ -2783,7 +2837,10 @@ public struct MirrorStatusPayload: Codable, Equatable, Sendable {
         fps: Double = 0,
         accessibilityReady: Bool = false,
         encryptedTls: Bool = true,
-        message: String? = nil
+        message: String? = nil,
+        audioActive: Bool = false,
+        targetFps: Int = 60,
+        bitrateBps: Int = 8_000_000
     ) {
         self.active = active
         self.width = width
@@ -2793,6 +2850,9 @@ public struct MirrorStatusPayload: Codable, Equatable, Sendable {
         self.accessibilityReady = accessibilityReady
         self.encryptedTls = encryptedTls
         self.message = message
+        self.audioActive = audioActive
+        self.targetFps = targetFps
+        self.bitrateBps = bitrateBps
     }
 }
 
@@ -2830,6 +2890,225 @@ public struct MirrorInputPayload: Codable, Equatable, Sendable {
         self.durationMs = durationMs
         self.text = text
         self.globalAction = globalAction
+    }
+}
+
+public struct MirrorFileDropPayload: Codable, Equatable, Sendable {
+    public let fileNames: [String]
+    public let totalBytes: Int64
+    public let normX: Double
+    public let normY: Double
+
+    public init(fileNames: [String], totalBytes: Int64 = 0, normX: Double = 0.5, normY: Double = 0.5) {
+        self.fileNames = fileNames
+        self.totalBytes = totalBytes
+        self.normX = normX
+        self.normY = normY
+    }
+}
+
+public struct NetworkEndpointDescriptor: Codable, Equatable, Sendable {
+    public let mode: String
+    public let host: String
+    public let port: Int
+    public let priority: Int
+    public let interfaceName: String?
+
+    public init(
+        mode: String,
+        host: String,
+        port: Int = Int(DroidLinkPorts.wsPort),
+        priority: Int = 100,
+        interfaceName: String? = nil
+    ) {
+        self.mode = mode
+        self.host = host
+        self.port = port
+        self.priority = priority
+        self.interfaceName = interfaceName
+    }
+}
+
+public struct NetworkEndpointsPayload: Codable, Equatable, Sendable {
+    public let endpoints: [NetworkEndpointDescriptor]
+    public let activeMode: String
+    public let stunReflexiveIp: String?
+    public let stunReflexivePort: Int?
+
+    public init(
+        endpoints: [NetworkEndpointDescriptor],
+        activeMode: String,
+        stunReflexiveIp: String? = nil,
+        stunReflexivePort: Int? = nil
+    ) {
+        self.endpoints = endpoints
+        self.activeMode = activeMode
+        self.stunReflexiveIp = stunReflexiveIp
+        self.stunReflexivePort = stunReflexivePort
+    }
+}
+
+public struct P2pIceSignalPayload: Codable, Equatable, Sendable {
+    public let sessionId: String
+    public let kind: String
+    public let candidateIp: String?
+    public let candidatePort: Int?
+    public let ufrag: String?
+    public let keyMaterialB64: String?
+
+    public init(
+        sessionId: String,
+        kind: String,
+        candidateIp: String? = nil,
+        candidatePort: Int? = nil,
+        ufrag: String? = nil,
+        keyMaterialB64: String? = nil
+    ) {
+        self.sessionId = sessionId
+        self.kind = kind
+        self.candidateIp = candidateIp
+        self.candidatePort = candidatePort
+        self.ufrag = ufrag
+        self.keyMaterialB64 = keyMaterialB64
+    }
+}
+
+public struct HandoffActivityPayload: Codable, Equatable, Sendable {
+    public let activityId: String
+    public let kind: String
+    public let title: String
+    public let url: String?
+    public let textSnippet: String?
+    public let sourceDeviceName: String
+    public let sourcePlatform: String
+    public let expiresAtMs: Int64
+
+    public init(
+        activityId: String = UUID().uuidString,
+        kind: String = "browser_url",
+        title: String,
+        url: String? = nil,
+        textSnippet: String? = nil,
+        sourceDeviceName: String = "Mac",
+        sourcePlatform: String = "macos",
+        expiresAtMs: Int64 = Int64((Date().timeIntervalSince1970 + 300) * 1000)
+    ) {
+        self.activityId = activityId
+        self.kind = kind
+        self.title = title
+        self.url = url
+        self.textSnippet = textSnippet
+        self.sourceDeviceName = sourceDeviceName
+        self.sourcePlatform = sourcePlatform
+        self.expiresAtMs = expiresAtMs
+    }
+}
+
+public struct HandoffResumePayload: Codable, Equatable, Sendable {
+    public let activityId: String
+    public let accepted: Bool
+    public let targetPlatform: String
+
+    public init(activityId: String, accepted: Bool = true, targetPlatform: String = "macos") {
+        self.activityId = activityId
+        self.accepted = accepted
+        self.targetPlatform = targetPlatform
+    }
+}
+
+public struct MacActionExecPayload: Codable, Equatable, Sendable {
+    public let actionId: String
+    public let actionKind: String
+    public let argument: String?
+
+    public init(actionId: String = UUID().uuidString, actionKind: String, argument: String? = nil) {
+        self.actionId = actionId
+        self.actionKind = actionKind
+        self.argument = argument
+    }
+}
+
+public struct MacActionResultPayload: Codable, Equatable, Sendable {
+    public let actionId: String
+    public let actionKind: String
+    public let success: Bool
+    public let message: String
+    public let caffeineActive: Bool?
+    public let muted: Bool?
+    public let darkModeEnabled: Bool?
+
+    public init(
+        actionId: String,
+        actionKind: String,
+        success: Bool,
+        message: String,
+        caffeineActive: Bool? = nil,
+        muted: Bool? = nil,
+        darkModeEnabled: Bool? = nil
+    ) {
+        self.actionId = actionId
+        self.actionKind = actionKind
+        self.success = success
+        self.message = message
+        self.caffeineActive = caffeineActive
+        self.muted = muted
+        self.darkModeEnabled = darkModeEnabled
+    }
+}
+
+public struct OtpCodeBridgePayload: Codable, Equatable, Sendable {
+    public let otpId: String
+    public let code: String
+    public let sender: String
+    public let appName: String
+    public let receivedAtMs: Int64
+    public let expiresAtMs: Int64
+
+    public init(
+        otpId: String = UUID().uuidString,
+        code: String,
+        sender: String,
+        appName: String = "Messages",
+        receivedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        expiresAtMs: Int64 = Int64((Date().timeIntervalSince1970 + 90) * 1000)
+    ) {
+        self.otpId = otpId
+        self.code = code
+        self.sender = sender
+        self.appName = appName
+        self.receivedAtMs = receivedAtMs
+        self.expiresAtMs = expiresAtMs
+    }
+}
+
+public struct FocusTimerSyncPayload: Codable, Equatable, Sendable {
+    public let sessionId: String
+    public let label: String
+    public let phase: String
+    public let durationSeconds: Int
+    public let remainingSeconds: Int
+    public let isRunning: Bool
+    public let updatedAtMs: Int64
+    public let autoDndEnabled: Bool
+
+    public init(
+        sessionId: String = UUID().uuidString,
+        label: String = "Deep Focus",
+        phase: String = "focus",
+        durationSeconds: Int = 1500,
+        remainingSeconds: Int = 1500,
+        isRunning: Bool = false,
+        updatedAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000),
+        autoDndEnabled: Bool = true
+    ) {
+        self.sessionId = sessionId
+        self.label = label
+        self.phase = phase
+        self.durationSeconds = durationSeconds
+        self.remainingSeconds = remainingSeconds
+        self.isRunning = isRunning
+        self.updatedAtMs = updatedAtMs
+        self.autoDndEnabled = autoDndEnabled
     }
 }
 

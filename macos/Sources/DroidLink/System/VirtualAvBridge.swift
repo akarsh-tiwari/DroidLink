@@ -12,11 +12,19 @@ import Security
 public enum WebcamResolutionPreset: String, CaseIterable, Identifiable, Sendable {
     case hd720p = "720p"
     case fhd1080p = "1080p"
+    case fhd1080p60 = "1080p60"
 
     public var id: String { rawValue }
-    public var width: Int { self == .fhd1080p ? 1920 : 1280 }
-    public var height: Int { self == .fhd1080p ? 1080 : 720 }
-    public var defaultBitrateKbps: Int { self == .fhd1080p ? 6500 : 3500 }
+    public var width: Int { self == .hd720p ? 1280 : 1920 }
+    public var height: Int { self == .hd720p ? 720 : 1080 }
+    public var defaultFps: Int { self == .fhd1080p60 ? 60 : 30 }
+    public var defaultBitrateKbps: Int {
+        switch self {
+        case .hd720p: return 3500
+        case .fhd1080p: return 6500
+        case .fhd1080p60: return 9500
+        }
+    }
 }
 
 /// Low-latency LAN Webcam & Mic receiver for macOS.
@@ -36,6 +44,10 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
     @Published public var cameraFacing: String = "back"
     @Published public var resolutionPreset: WebcamResolutionPreset = .hd720p
     @Published public var torchEnabled: Bool = false
+    @Published public var zoomRatio: Double = 1.0
+    @Published public var exposureCompensation: Int = 0
+    @Published public var orientationLocked: Bool = false
+    @Published public var targetFps: Int = 30
     @Published public var micMuted: Bool = false
     @Published public var monitorMicLocally: Bool = false
     @Published public private(set) var isAudioStreaming: Bool = false
@@ -191,8 +203,11 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
         }
     }
 
-    public func updateStreamConfig(deviceId: String) {
+    public func updateStreamConfig(deviceId: String, focusPoint: CGPoint? = nil) {
         guard let sid = activeSessionId else { return }
+        let clampedZoom = max(1.0, min(8.0, zoomRatio))
+        let clampedExp = max(-12, min(12, exposureCompensation))
+        let effectiveFps = max(15, min(60, targetFps))
         Task {
             try? await router?.send(
                 type: .avStreamConfig,
@@ -200,10 +215,15 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
                     sessionId: sid,
                     cameraFacing: cameraFacing,
                     torchEnabled: torchEnabled,
-                    zoomRatio: nil,
+                    zoomRatio: clampedZoom,
                     micMuted: micMuted,
                     resolutionPreset: resolutionPreset.rawValue,
-                    orientationDegrees: orientationDegrees
+                    orientationDegrees: orientationDegrees,
+                    fps: effectiveFps,
+                    exposureCompensation: clampedExp,
+                    focusNormX: focusPoint.map { max(0.0, min(1.0, Double($0.x))) },
+                    focusNormY: focusPoint.map { max(0.0, min(1.0, Double($0.y))) },
+                    orientationLocked: orientationLocked
                 ),
                 toDeviceId: deviceId
             )

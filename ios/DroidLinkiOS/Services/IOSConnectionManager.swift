@@ -61,6 +61,8 @@ public final class IOSConnectionManager: ObservableObject {
     public let cameraStream: IOSCameraStreamService
     public let telemetry: IOSDeviceTelemetryService
     public let photoBackup: IOSPhotoBackupService
+    public let reverseAudio: ReverseAudioReceiver
+    public let continuityV3: SharedContinuityV3Controller
 
     private var wsClient: MTLSWebSocketClient?
     private var localIdentity: DroidLinkIdentityMaterial?
@@ -114,6 +116,11 @@ public final class IOSConnectionManager: ObservableObject {
         self.cameraStream = IOSCameraStreamService()
         self.telemetry = IOSDeviceTelemetryService()
         self.photoBackup = IOSPhotoBackupService()
+        self.reverseAudio = ReverseAudioReceiver()
+        self.continuityV3 = SharedContinuityV3Controller(
+            localPlatform: "ios",
+            localDeviceNameProvider: { deviceName }
+        )
     }
 
     public var isConnected: Bool {
@@ -276,6 +283,8 @@ public final class IOSConnectionManager: ObservableObject {
         trackpad.stopSession()
         cameraStream.stopStreaming(reason: "disconnected")
         bleProximity.stop()
+        reverseAudio.stop()
+        continuityV3.stop()
         connectionState = .disconnected
     }
 
@@ -331,8 +340,8 @@ public final class IOSConnectionManager: ObservableObject {
         host: String,
         port: UInt16 = DroidLinkPorts.wsPort,
         pinCode: String,
-        macName: String = "My Mac",
-        friendlyLabel: String = "Home Mac",
+        macName: String = "Mac",
+        friendlyLabel: String = "",
         preset: MacLocationPreset = .home
     ) {
         let trimmedHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -461,6 +470,8 @@ public final class IOSConnectionManager: ObservableObject {
         cameraStream.attach(router: router)
         telemetry.attach(router: router)
         photoBackup.attach(router: router)
+        reverseAudio.attach(router: router)
+        continuityV3.attach(router: router)
     }
 
     private func handleTransportStateChanged(_ newState: MTLSConnectionState) {
@@ -580,7 +591,9 @@ public final class IOSConnectionManager: ObservableObject {
             trackpad,
             cameraStream,
             telemetry,
-            photoBackup
+            photoBackup,
+            reverseAudio,
+            continuityV3
         ]
         for module in modules where module.handledTypes.contains(envelope.type) {
             await module.handle(envelope: envelope)

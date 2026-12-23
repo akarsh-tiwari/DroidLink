@@ -67,6 +67,8 @@
 		D1000000000000000000013A /* WirelessPairing.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000013A /* WirelessPairing.swift */; };
 		D1000000000000000000013B /* ZeroAdbMirrorReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000013B /* ZeroAdbMirrorReceiver.swift */; };
 		D1000000000000000000013C /* ZeroAdbMirrorWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000013C /* ZeroAdbMirrorWindow.swift */; };
+		D1000000000000000000013D /* MultiNetworkTransportManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000013D /* MultiNetworkTransportManager.swift */; };
+		D1000000000000000000013E /* ContinuityV3Manager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000013E /* ContinuityV3Manager.swift */; };
 		D10000000000000000000140 /* THIRD-PARTY-NOTICES.txt in Resources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000140 /* THIRD-PARTY-NOTICES.txt */; };
 		D10000000000000000000141 /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = D20000000000000000000141 /* libsqlite3.tbd */; };
 		D10000000000000000000142 /* SystemExtensions.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D20000000000000000000142 /* SystemExtensions.framework */; };
@@ -210,6 +212,8 @@
 		D2000000000000000000013A /* WirelessPairing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DroidLink/WirelessPairing.swift; sourceTree = "<group>"; };
 		D2000000000000000000013B /* ZeroAdbMirrorReceiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DroidLink/Mirror/ZeroAdbMirrorReceiver.swift; sourceTree = "<group>"; };
 		D2000000000000000000013C /* ZeroAdbMirrorWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DroidLink/Mirror/ZeroAdbMirrorWindow.swift; sourceTree = "<group>"; };
+		D2000000000000000000013D /* MultiNetworkTransportManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DroidLink/Network/MultiNetworkTransportManager.swift; sourceTree = "<group>"; };
+		D2000000000000000000013E /* ContinuityV3Manager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DroidLink/Productivity/ContinuityV3Manager.swift; sourceTree = "<group>"; };
 
 		D20000000000000000000140 /* THIRD-PARTY-NOTICES.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Resources/THIRD-PARTY-NOTICES.txt"; sourceTree = "<group>"; };
 		D20000000000000000000141 /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
@@ -351,6 +355,8 @@
 				D2000000000000000000013A /* WirelessPairing.swift */,
 				D2000000000000000000013B /* ZeroAdbMirrorReceiver.swift */,
 				D2000000000000000000013C /* ZeroAdbMirrorWindow.swift */,
+				D2000000000000000000013D /* MultiNetworkTransportManager.swift */,
+				D2000000000000000000013E /* ContinuityV3Manager.swift */,
 				D20000000000000000000201 /* SharedFrameIPC.swift */,
 				D20000000000000000000202 /* DroidLinkCameraProvider.swift */,
 				D20000000000000000000203 /* main.swift */,
@@ -606,6 +612,8 @@
 				D1000000000000000000013A /* WirelessPairing.swift in Sources */,
 				D1000000000000000000013B /* ZeroAdbMirrorReceiver.swift in Sources */,
 				D1000000000000000000013C /* ZeroAdbMirrorWindow.swift in Sources */,
+				D1000000000000000000013D /* MultiNetworkTransportManager.swift in Sources */,
+				D1000000000000000000013E /* ContinuityV3Manager.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

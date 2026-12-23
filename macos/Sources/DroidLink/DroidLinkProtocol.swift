@@ -53,6 +53,8 @@ enum DroidLinkProtocol {
         static let iosCompanionV2 = "ios_companion_v2"
         static let zeroAdbMirrorV3 = "zero_adb_mirror_v3"
         static let encryptedWebcamV3 = "encrypted_webcam_v3"
+        static let proMirror120FpsV3 = "pro_mirror_120fps_v3"
+        static let multiNetwork4ModeV3 = "multi_network_4mode_v3"
 
         static let defaultV2: [String] = [
             files, resume, folders, thumbnails, clipboardE2EE,
@@ -66,7 +68,8 @@ enum DroidLinkProtocol {
             storageDashboardV2, clipboardPinnedFileV2,
             findMyMacV2, screenshotAutoPushV2,
             quickNotesV2, scheduledBackupV2,
-            iosCompanionV2, zeroAdbMirrorV3, encryptedWebcamV3
+            iosCompanionV2, zeroAdbMirrorV3, encryptedWebcamV3,
+            proMirror120FpsV3, multiNetwork4ModeV3
         ]
     }
 

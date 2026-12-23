@@ -1,14 +1,14 @@
-# DroidLink `v2.5.0`
+# DroidLink `v3.0.0`
 
-> **Your Android. Your iPhone. Your Mac. One Zero-Cloud Continuity Ecosystem.**
+> **Your Android. Your iPhone. Your Mac. One Zero-Cloud, Zero-Developer-Options Continuity Ecosystem.**
 
-![Version](https://img.shields.io/badge/version-2.5.0-38BDF8?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-3.0.0-38BDF8?style=for-the-badge)
 ![Platforms](https://img.shields.io/badge/Platforms-Android_%E2%80%A2_macOS_%E2%80%A2_iOS-0B0F17?style=for-the-badge)
-![Security](https://img.shields.io/badge/Security-mTLS_1.3_%2B_BLE-10B981?style=for-the-badge)
-![Protocol](https://img.shields.io/badge/Protocol-v2-1E293B?style=for-the-badge)
-![License](https://img.shields.io/badge/License-Source--Available_Dual_v1.0-059669?style=for-the-badge)
+![Security](https://img.shields.io/badge/Security-mTLS_1.3_%2B_R8-10B981?style=for-the-badge)
+![Zero-Dev](https://img.shields.io/badge/Developer_Options-Not_Required-059669?style=for-the-badge)
+![License](https://img.shields.io/badge/License-Source--Available_Dual_v1.0-1E293B?style=for-the-badge)
 
-**DroidLink v2.5.0** is a native **Android + macOS + iOS Continuity Ecosystem** created by **Vaibhav Tripathi**. Engineered with **zero cloud servers, zero accounts, zero telemetry, hardware-backed Mutual-TLS 1.3, and `protocolVersion: 2`**, DroidLink delivers 20 tightly integrated continuity features: a native macOS CoreMediaIO Virtual Webcam, a zero-driver CoreAudio HAL Virtual Microphone, BLE proximity `"Chipkao-Transfer"` & biometric Auto-Lock/Unlock, 6-stream parallel SHA-256 chunked file transfers, Multi-Mac profile switching, Universal Clipboard with pinned items & file copy-paste, wireless precision trackpad, Focus ↔ Do Not Disturb sync, reverse Mac-to-phone audio streaming, scheduled nighttime photo backup, and a native SwiftUI iOS companion app powered by the shared `DroidLinkCore` Swift Package.
+**DroidLink v3.0.0** is a native **Android + macOS + iOS Continuity Ecosystem** created by **Vaibhav Tripathi**. Engineered with **zero cloud servers, zero accounts, zero telemetry, zero required Android Developer Options, and mandatory Mutual-TLS 1.3 across every control, data, webcam, and mirroring port**, DroidLink delivers 60/120 FPS Zero-ADB hardware screen mirroring with internal audio & Finder Drag-and-Drop, a 4-Mode Zero-Dev Multi-Network engine (USB Tethering, Direct Wi-Fi/Hotspot QR, Tailscale/WireGuard VPN, STUN/ICE), Pro 1080p60 CoreMediaIO Virtual Webcam, zero-driver CoreAudio HAL Virtual Microphone with unity-gain `tanh` soft-limiter DSP, Continuity v3 Suite (Cross-Device Handoff, Allowlisted Mac Quick Actions, Ephemeral 2FA OTP Auto-Bridge, Shared Focus Timer), 6-stream parallel SHA-256 transfers, BLE `"Chipkao-Transfer"`, and a native SwiftUI iOS companion powered by `DroidLinkCore`.
 
 ---
 
@@ -28,32 +28,22 @@
 
 | # | Feature | Android (12–15) | macOS (14+ Apple Silicon) | iOS (16+ iPhone / iPad) | Notes |
 |---:|---|:---:|:---:|:---:|---|
-| 1 | **Native macOS Virtual Webcam** | Sender (CameraX H.264) | CMIO System Extension | Sender (AVFoundation H.264) | Native `"DroidLink Virtual Camera"` in Zoom, Meet, Teams & OBS |
-| 2 | **BLE Proximity "Chipkao-Transfer"** | Zero-Location BLE | CoreBluetooth Radar | CoreBluetooth Radar | Rotating 15m HMAC beacons (`0.3m • Tap to Send`) |
-| 3 | **Parallel 6-Stream Chunked Transfer** | Room Resume Bitmap | SQLite3 + mTLS TCP | SQLite3 + Share Extension | Per-stream progress, `SHA-256`, Pause/Resume & History |
-| 4 | **Per-App Notification Filter** | Launcher App Rules | Mirror & Toggle Sync | — *(iOS sandbox)* | Allow WhatsApp/Slack/Telegram, mute noisy apps |
-| 5 | **Mac Dialer & Synced Call Log** | Telephony / Telecom | Dialpad & Call History | — *(iOS sandbox)* | Incoming, Outgoing & Missed call sync + Answer/Decline |
-| 6 | **Wireless Trackpad & Keyboard** | Full-Screen Touchpad | `CGEvent` Host Injector | Full-Screen Touchpad | Multi-touch gestures + macOS shortcut bar (`Cmd+C/V/Tab`, `Esc`) |
-| 7 | **Android Material You Home Widget** | Jetpack Glance Widget | Target Host | — *(Android widget)* | 1-tap Send File, Push Clipboard, Ring Mac & live battery |
-| 8 | **Bidirectional Focus ↔ DND Sync** | Notification Policy | Focus Shortcuts Sync | — *(iOS Focus native)* | Instant mirror with loop-prevention sequence tokens |
-| 9 | **Reverse Audio Streaming (Mac → Phone)** | Low-Latency `AudioTrack` | `ScreenCaptureKit` Audio | — *(Android audio sink)* | Listen to Mac system audio on phone speaker/earphones |
-| 10 | **Native Virtual Mic (Zero External Drivers)** | 48 kHz PCM Stream | CoreAudio HAL `.driver` | 48 kHz PCM Stream | Built-in `DroidLinkAudio.driver` — no BlackHole needed |
-| 11 | **Battery (<15%) & Storage Dashboard** | Telemetry Reporter | Alert + Storage Gauge | Battery & Storage View | Cycle-throttled `<15%` critical alert + category breakdown |
-| 12 | **Universal Clipboard (Pinned & Files)** | Focus / Tile / ProcessText | `NSPasteboard` (25 items) | Clipboard Sync + Pinned | Concealed/sensitive password clips strictly excluded |
-| 13 | **Find My Mac** | 1-Tap `"Ring My Mac"` | Full-Screen Chime Overlay | 1-Tap `"Ring My Mac"` | Overrides mute safely with `"Found It / Stop"` button |
-| 14 | **Rich Notification Inline Actions** | `RemoteInput` Executor | Reply / Read / Archive | — *(iOS sandbox)* | Reply to chats directly from macOS notification banners |
-| 15 | **BLE Auto-Lock & Biometric Auto-Unlock** | `BiometricPrompt` Signer | Hysteresis Policy Host | Proximity Lock Monitor | Walk-away lock (`<-82 dBm`, 12s) + nonce biometric unlock |
-| 16 | **Live Screenshot Auto-Push** | `MediaStore` Observer | Corner Preview Toast | Manual Share Sheet | Instant Mac toast: **Open • Copy • Save • Dismiss** |
-| 17 | **Multi-Mac Pairing & Profile Switcher** | `Home Mac` / `Office Mac` | Independent mTLS Host | `Home Mac` / `Office Mac` | Isolated ECDSA P-256 certificate pins per paired Mac |
-| 18 | **Shared Real-Time Quick Notes** | Live Compose Scratchpad | Live SwiftUI Scratchpad | Live SwiftUI Scratchpad | Bidirectional conflict-safe scratchpad synced over mTLS |
-| 19 | **Scheduled Nighttime Auto Photo Backup** | `WorkManager` (11PM–6AM) | Incremental Receiver | `BGProcessingTask` | Runs strictly on unmetered Wi-Fi + Charging |
-| 20 | **Native iOS Companion & Share Extension** | Companion Peer | Companion Host | SwiftUI App + `.appex` | Powered by shared `DroidLinkCore` Swift Package |
+| 1 | **Pro Native macOS Virtual Webcam (`:47924` mTLS)** | CameraX H.264 (`1080p60`, Zoom, Focus, Exposure, Torch) | CMIO System Extension | AVFoundation H.264 | Encrypted `"DroidLink Virtual Camera"` in Zoom, Meet, Teams & OBS |
+| 2 | **Zero-ADB 60/120 FPS Mirroring & Remote Control (`:47925` mTLS)** | `MediaProjection` + `AccessibilityService` + Internal Audio | Metal `AVSampleBufferDisplayLayer` + Drag & Drop | — *(Android mirror)* | Works with **Developer Options OFF**; optional `scrcpy` fallback |
+| 3 | **4-Mode Zero-Dev Multi-Network Engine** | USB Tethering · Wi-Fi/Hotspot QR · VPN · STUN/ICE | Automatic Interface Ranker + STUN | Direct Wi-Fi / VPN | Instant failover with 10s timeouts — never hangs on `"Sending..."` |
+| 4 | **Continuity v3 Suite (Handoff, Actions, 2FA, Focus)** | Handoff · Mac Actions · Local 2FA OTP · Focus Timer | Menu Bar Handoff · Concealed 2FA Copy · IOKit Caffeine | Handoff · Actions · Focus | 5m Handoff TTL, 90s ephemeral 2FA, allowlisted Mac controls |
+| 5 | **BLE Proximity "Chipkao-Transfer" & Auto-Lock/Unlock** | Zero-Location BLE + `BiometricPrompt` | CoreBluetooth Radar + Hysteresis | CoreBluetooth Radar | Rotating 15m HMAC beacons (`0.3m • Tap to Send`) + nonce unlock |
+| 6 | **Parallel 6-Stream Transfer & Smart Folder Sync** | Room Resume Bitmap + SHA-256 Conflict Planner | SQLite3 + mTLS TCP + Finder Share | SQLite3 + Share Extension | Per-stream progress, `SHA-256` delta-dedup & `KEEP_BOTH_RENAMED` |
+| 7 | **Native Virtual Mic (Unity-Gain `tanh` DSP)** | 48 kHz PCM + Soft-Limiter | CoreAudio HAL `.driver` (`tanhf`) | 48 kHz PCM Stream | Built-in `DroidLinkAudio.driver` — no BlackHole, zero clipping |
+| 8 | **Reverse Audio Streaming (Mac → Phone / iOS)** | Low-Latency `AudioTrack` (`0xD2` UDP) | `ScreenCaptureKit` Audio | `AVAudioEngine` Receiver (`DroidLinkCore`) | Listen to Mac system audio on Android or iPhone/iPad |
+| 9 | **Per-App Notification Filter & Rich Inline Actions** | Launcher Rules + `RemoteInput` | Reply / Read / Archive | — *(iOS sandbox)* | Android 13–15 Restricted Settings Helper guides sideload setup |
+| 10 | **Mac Dialer, Call Log, Trackpad, Glance Widget & Quick Notes** | Telephony · Trackpad · Glance · Room Notes | Dialpad · `CGEvent` · Web Companion (`:47980` PIN) | Trackpad · Quick Notes · Backup | Complete daily productivity across Android, macOS, and iOS |
 
 ---
 
-## Feature Showcase (20 Visual Previews)
+## Feature Showcase (Visual Previews)
 
-> All 20 previews are generated directly from the unified DroidLink v2.5.0 Obsidian-Slate design system (`scripts/generate_showcase_assets.py`).
+> All 20 showcase previews are rendered from the unified DroidLink Obsidian-Slate design system (`scripts/generate_showcase_assets.py`).
 
 ### 1. Core Hardware & Media Continuity
 
@@ -225,15 +215,15 @@ Read the full deep dive in **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** and 
 Requires **JDK 17+** and Android SDK 35 (compileSdk 35 / minSdk 31):
 
 ```bash
-# Run all JVM unit tests and build the debug APK
-cd android
-./gradlew testDebugUnitTest assembleDebug
+# Run all JVM unit tests and build Debug + R8-hardened Release APKs
+./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease
 
-# Output APK:
-# android/app/build/outputs/apk/debug/app-debug.apk
+# Output APKs:
+# app/build/outputs/apk/debug/app-debug.apk
+# app/build/outputs/apk/release/app-release.apk
 ```
 
-*(From the repository root, `./gradlew :app:testDebugUnitTest :app:assembleDebug` also builds and tests the Android module. On Termux ARM64, run `./android/build-termux.sh`.)*
+*(Release signing uses environment variables / GitHub Actions Secrets: `DROIDLINK_KEYSTORE_PATH`, `DROIDLINK_KEYSTORE_PASSWORD`, `DROIDLINK_KEY_ALIAS`, `DROIDLINK_KEY_PASSWORD`. No keystore passwords are hardcoded in Gradle.)*
 
 ---
 
@@ -326,17 +316,18 @@ See **[docs/PERMISSIONS.md](docs/PERMISSIONS.md)** for the full platform-by-plat
 
 ## Documentation & Security
 
-- **[CHANGELOG.md](CHANGELOG.md)** — Full `v2.5.0` release notes (`Added`, `Changed`, `Security`, `Architecture`)
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — `protocolVersion: 2`, multi-Mac mTLS pinning, BLE RSSI hysteresis, 6-stream SHA-256 transfer engine, CMIO Camera + CoreAudio HAL IPC, `DroidLinkCore`
+- **[CHANGELOG.md](CHANGELOG.md)** — Full `v3.0.0` & `v2.5.0` release notes (`Added`, `Changed`, `Security`)
+- **[INSTALL.md](INSTALL.md)** — Zero-Developer-Options setup guide for Android, macOS, and iOS
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — Protocol v2/v3, mTLS 1.3 pinning, 4-Mode Multi-Network, Zero-ADB Mirroring, CMIO Camera + CoreAudio HAL IPC, `DroidLinkCore`
 - **[docs/PERMISSIONS.md](docs/PERMISSIONS.md)** — Complete Android, macOS & iOS permissions table and graceful fallback behavior
-- **[SECURITY.md](SECURITY.md)** — Threat model, mTLS, biometric Auto-Unlock boundaries & vulnerability reporting
+- **[SECURITY.md](SECURITY.md)** — Threat model, mTLS 1.3 media encryption, R8 hardening, biometric Auto-Unlock boundaries & vulnerability reporting
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — Contribution workflow & coding standards
 
 ---
 
 ## License, Attribution & Commercial Royalty Terms
 
-**DroidLink v2.5.0** is created and maintained by **Vaibhav Tripathi** and released under the **[DroidLink Source-Available Dual License (v1.0)](LICENSE)**:
+**DroidLink v3.0.0** is created and maintained by **Vaibhav Tripathi** and released under the **[DroidLink Source-Available Dual License (v1.0)](LICENSE)**:
 
 - **Free Personal, Educational & Non-Commercial Use:**
   You may freely view, fork, build, modify, and use DroidLink for personal, educational, academic research, and non-commercial purposes — provided you retain copyright notices and display `"Built with DroidLink by Vaibhav Tripathi"` in source files and UI credits.

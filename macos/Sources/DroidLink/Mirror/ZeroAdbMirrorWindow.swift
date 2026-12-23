@@ -1,34 +1,72 @@
+import AVFoundation
 import AppKit
 import DroidLinkCore
 import SwiftUI
+import UniformTypeIdentifiers
 
-/// Native macOS Zero-ADB Phone Mirroring Window with mouse, drag, scroll, keyboard, and Android navigation bar.
+public enum MirrorScaleMode: String, CaseIterable, Sendable {
+    case fit = "Fit"
+    case fill = "Fill"
+    case nativeOneToOne = "1:1"
+
+    var next: MirrorScaleMode {
+        switch self {
+        case .fit: return .fill
+        case .fill: return .nativeOneToOne
+        case .nativeOneToOne: return .fit
+        }
+    }
+
+    var videoGravity: AVLayerVideoGravity {
+        switch self {
+        case .fit: return .resizeAspect
+        case .fill: return .resizeAspectFill
+        case .nativeOneToOne: return .resizeAspect
+        }
+    }
+}
+
+/// Native macOS Zero-ADB Pro Phone Mirroring Window with:
+/// - Zero-copy Metal-backed `AVSampleBufferDisplayLayer` (60/120 Hz ProMotion VSync)
+/// - Android 10+ Internal Audio Sync with mute/toggle
+/// - Fit / Fill / 1:1 scaling & manual 90° rotation + automatic portrait/landscape sizing
+/// - Finder/Desktop → Android Drag-and-Drop over mTLS 1.3 + Android → Mac Drag-Out chip
 @MainActor
 public final class ZeroAdbMirrorWindowController {
     public static let shared = ZeroAdbMirrorWindowController()
     private var window: NSWindow?
 
-    public func show(receiver: ZeroAdbMirrorReceiver, deviceName: String, onOpenScrcpyPowerMode: (() -> Void)? = nil) {
+    public func show(
+        receiver: ZeroAdbMirrorReceiver,
+        deviceName: String,
+        onSwitchToScrcpy: (() -> Void)? = nil,
+        onDropFiles: (([URL]) -> Void)? = nil,
+        onDragOutFileURL: (() -> URL?)? = nil
+    ) {
+        let contentView = ZeroAdbMirrorWindowView(
+            receiver: receiver,
+            deviceName: deviceName,
+            onSwitchToScrcpy: onSwitchToScrcpy,
+            onDropFiles: onDropFiles,
+            onDragOutFileURL: onDragOutFileURL
+        )
+
         if let existing = window {
-            existing.title = "\(deviceName) — DroidLink Zero-ADB Mirror"
+            existing.title = "\(deviceName) — DroidLink Zero-ADB Pro Mirror"
+            existing.contentView = NSHostingView(rootView: contentView)
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
         }
 
-        let contentView = ZeroAdbMirrorWindowView(
-            receiver: receiver,
-            deviceName: deviceName,
-            onOpenScrcpyPowerMode: onOpenScrcpyPowerMode
-        )
         let hosting = NSHostingView(rootView: contentView)
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 840),
+            contentRect: NSRect(x: 0, y: 0, width: 440, height: 860),
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered,
             defer: false
         )
-        win.title = "\(deviceName) — DroidLink Zero-ADB Mirror"
+        win.title = "\(deviceName) — DroidLink Zero-ADB Pro Mirror"
         win.contentView = hosting
         win.isReleasedWhenClosed = false
         win.center()
@@ -46,14 +84,18 @@ public final class ZeroAdbMirrorWindowController {
 public struct ZeroAdbMirrorWindowView: View {
     @ObservedObject var receiver: ZeroAdbMirrorReceiver
     let deviceName: String
-    var onOpenScrcpyPowerMode: (() -> Void)?
+    var onSwitchToScrcpy: (() -> Void)?
+    var onDropFiles: (([URL]) -> Void)?
+    var onDragOutFileURL: (() -> URL?)?
 
-    @State private var dragStartNorm: CGPoint?
-    @State private var keyInputText: String = ""
+    @State private var scaleMode: MirrorScaleMode = .fit
+    @State private var manualRotationSteps: Int = 0 // 0, 1, 2, 3 -> 0°, 90°, 180°, 270°
+    @State private var isDropTargeted: Bool = false
+    @State private var dropBannerText: String?
 
     public var body: some View {
         VStack(spacing: 0) {
-            // Top Status Bar
+            // Top Pro Status & Control Bar
             HStack(spacing: 8) {
                 Circle()
                     .fill(receiver.isStreaming ? Color.green : Color.orange)
@@ -62,6 +104,7 @@ public struct ZeroAdbMirrorWindowView: View {
                     .font(.system(size: 11.5, weight: .medium))
                     .lineLimit(1)
                 Spacer()
+
                 if receiver.isStreaming {
                     Text("\(Int(receiver.fps.rounded())) fps")
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
@@ -70,79 +113,141 @@ public struct ZeroAdbMirrorWindowView: View {
                         .background(Color.green.opacity(0.15), in: Capsule())
                         .foregroundStyle(.green)
                 }
-                Label("mTLS 1.3", systemImage: "lock.shield.fill")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(.blue)
-                if let onOpenScrcpyPowerMode {
-                    Button("ADB Mode") { onOpenScrcpyPowerMode() }
+
+                // 60 / 120 FPS Toggle
+                Button {
+                    receiver.setTargetFps(receiver.targetFps >= 90 ? 60 : 120)
+                } label: {
+                    Text(receiver.targetFps >= 90 ? "120Hz" : "60Hz")
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .tint(receiver.targetFps >= 90 ? .purple : .secondary)
+                .help("Toggle between 60 FPS and 120 FPS ProMotion target")
+
+                // Internal Audio Toggle / Mute
+                Button {
+                    if !receiver.includeAudio {
+                        receiver.setIncludeAudio(true)
+                        receiver.isAudioMuted = false
+                    } else {
+                        receiver.isAudioMuted.toggle()
+                    }
+                } label: {
+                    Image(systemName: (!receiver.includeAudio || receiver.isAudioMuted) ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .tint(receiver.audioActive && !receiver.isAudioMuted ? .blue : .secondary)
+                .help("Toggle or mute Android 10+ internal audio sync")
+
+                // Fit / Fill / 1:1 Scale Mode
+                Button(scaleMode.rawValue) {
+                    scaleMode = scaleMode.next
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help("Cycle scaling: Fit / Fill / 1:1 native pixels")
+
+                // Rotate 90° Override
+                Button {
+                    manualRotationSteps = (manualRotationSteps + 1) % 4
+                } label: {
+                    Image(systemName: "rotate.right")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help("Rotate mirror display 90° clockwise")
+
+                if let onSwitchToScrcpy {
+                    Button("ADB") { onSwitchToScrcpy() }
                         .buttonStyle(.bordered)
                         .controlSize(.mini)
-                        .help("Optional scrcpy/ADB power-user mirroring mode")
+                        .help("Switch to optional scrcpy/ADB power-user mode")
                 }
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .background(.ultraThinMaterial)
 
             Divider()
 
-            // Live Decoded Surface with Direct Pointer & Scroll Input
+            // Live Metal-Backed Zero-Copy VSync Surface + Interactive Pointer/Scroll/Drop Overlay
             ZStack {
                 Color.black
-                if let cgImage = receiver.latestFrame {
-                    GeometryReader { geo in
-                        let imgSize = CGSize(width: cgImage.width, height: cgImage.height)
-                        let fitted = fittedRect(imageSize: imgSize, container: geo.size)
-                        Image(decorative: cgImage, scale: 1.0)
-                            .resizable()
-                            .aspectRatio(contentMode: .fit)
-                            .frame(width: fitted.width, height: fitted.height)
-                            .position(x: fitted.midX, y: fitted.midY)
-                            .overlay(
-                                MirrorInteractiveOverlay(
-                                    onTap: { norm in
-                                        receiver.sendInput(MirrorInputPayload(action: "tap", normX: norm.x, normY: norm.y))
-                                    },
-                                    onDragEnd: { start, end, durationMs in
-                                        receiver.sendInput(MirrorInputPayload(
-                                            action: "swipe",
-                                            normX: start.x,
-                                            normY: start.y,
-                                            endNormX: end.x,
-                                            endNormY: end.y,
-                                            durationMs: durationMs
-                                        ))
-                                    },
-                                    onScroll: { norm, dx, dy in
-                                        receiver.sendInput(MirrorInputPayload(
-                                            action: "scroll",
-                                            normX: norm.x,
-                                            normY: norm.y,
-                                            deltaX: dx,
-                                            deltaY: dy,
-                                            durationMs: 120
-                                        ))
-                                    },
-                                    onKeyText: { text in
-                                        receiver.sendInput(MirrorInputPayload(action: "text", text: text))
-                                    }
-                                )
-                                .frame(width: fitted.width, height: fitted.height)
-                                .position(x: fitted.midX, y: fitted.midY)
+
+                GeometryReader { geo in
+                    let rawSize = CGSize(
+                        width: max(1, receiver.frameWidth > 0 ? receiver.frameWidth : 1080),
+                        height: max(1, receiver.frameHeight > 0 ? receiver.frameHeight : 2400)
+                    )
+                    let displayRect = computeDisplayRect(
+                        frameSize: rawSize,
+                        container: geo.size,
+                        mode: scaleMode,
+                        rotatedQuarterTurns: manualRotationSteps
+                    )
+
+                    ZStack {
+                        // Zero-copy Metal-backed AVSampleBufferDisplayLayer
+                        MetalMirrorDisplayView(
+                            receiver: receiver,
+                            videoGravity: scaleMode.videoGravity
+                        )
+                        .frame(width: displayRect.width, height: displayRect.height)
+                        .rotationEffect(.degrees(Double(manualRotationSteps * 90)))
+                        .position(x: displayRect.midX, y: displayRect.midY)
+
+                        // Pointer, Drag, Scroll, and Keyboard capture aligned to displayRect
+                        if receiver.hasReceivedVideoFrame {
+                            MirrorInteractiveOverlay(
+                                rotationQuarterTurns: manualRotationSteps,
+                                onTap: { norm in
+                                    receiver.sendInput(MirrorInputPayload(action: "tap", normX: norm.x, normY: norm.y))
+                                },
+                                onDragEnd: { start, end, durationMs in
+                                    receiver.sendInput(MirrorInputPayload(
+                                        action: "swipe",
+                                        normX: start.x,
+                                        normY: start.y,
+                                        endNormX: end.x,
+                                        endNormY: end.y,
+                                        durationMs: durationMs
+                                    ))
+                                },
+                                onScroll: { norm, dx, dy in
+                                    receiver.sendInput(MirrorInputPayload(
+                                        action: "scroll",
+                                        normX: norm.x,
+                                        normY: norm.y,
+                                        deltaX: dx,
+                                        deltaY: dy,
+                                        durationMs: 120
+                                    ))
+                                },
+                                onKeyText: { text in
+                                    receiver.sendInput(MirrorInputPayload(action: "text", text: text))
+                                }
                             )
+                            .frame(width: displayRect.width, height: displayRect.height)
+                            .position(x: displayRect.midX, y: displayRect.midY)
+                        }
                     }
-                } else {
+                }
+
+                if !receiver.hasReceivedVideoFrame {
                     VStack(spacing: 12) {
                         ProgressView()
                             .controlSize(.regular)
-                        Text("Zero-ADB Mirroring to \(deviceName)")
+                        Text("Zero-ADB Pro Mirroring to \(deviceName)")
                             .font(.headline)
                             .foregroundStyle(.white)
-                        Text("Approve the screen capture prompt on Android. No USB Debugging or Developer Options required.")
+                        Text("Approve the screen capture prompt on Android. Supports 60/120 FPS Metal VSync, internal audio, and Drag & Drop—with Developer Options OFF.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
-                            .frame(maxWidth: 300)
+                            .frame(maxWidth: 320)
                         Button("Request Mirror Start") {
                             receiver.startMirrorSession(deviceId: receiver.peerDeviceId)
                         }
@@ -150,13 +255,54 @@ public struct ZeroAdbMirrorWindowView: View {
                     }
                     .padding(24)
                 }
+
+                // Finder/Desktop -> Mirrored Android Drag-and-Drop Overlay
+                if isDropTargeted {
+                    RoundedRectangle(cornerRadius: 16)
+                        .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [8, 6]))
+                        .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 16))
+                        .overlay(
+                            VStack(spacing: 8) {
+                                Image(systemName: "arrow.down.doc.fill")
+                                    .font(.system(size: 36))
+                                    .foregroundStyle(.white)
+                                Text("Drop to Send to \(deviceName)")
+                                    .font(.headline)
+                                    .foregroundStyle(.white)
+                                Text("Encrypted mTLS 1.3 wireless transfer")
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.85))
+                            }
+                        )
+                        .padding(14)
+                        .allowsHitTesting(false)
+                }
+
+                // Drop confirmation toast
+                if let banner = dropBannerText {
+                    VStack {
+                        Spacer()
+                        Label(banner, systemImage: "checkmark.circle.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 8)
+                            .background(Color.black.opacity(0.82), in: Capsule())
+                            .padding(.bottom, 16)
+                    }
+                    .transition(.opacity)
+                    .allowsHitTesting(false)
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                handleFileDrop(providers: providers)
+            }
 
             Divider()
 
-            // Bottom Android Navigation + Keyboard Bar (AccessibilityService Global Actions)
-            HStack(spacing: 10) {
+            // Bottom Android Navigation + Drag-Out Chip + Stream Controls
+            HStack(spacing: 8) {
                 navButton("chevron.left", help: "Back") {
                     receiver.sendInput(MirrorInputPayload(action: "global_action", globalAction: "back"))
                 }
@@ -174,6 +320,21 @@ public struct ZeroAdbMirrorWindowView: View {
                 }
 
                 Spacer()
+
+                // Mirrored Android -> Mac Drag-Out chip for latest received file
+                if let dragURL = onDragOutFileURL?() {
+                    Label(dragURL.lastPathComponent, systemImage: "doc.on.doc")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .lineLimit(1)
+                        .frame(maxWidth: 110)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.accentColor.opacity(0.14), in: Capsule())
+                        .help("Drag this chip to Finder or Desktop to copy the latest Android file")
+                        .onDrag {
+                            NSItemProvider(contentsOf: dragURL) ?? NSItemProvider(object: dragURL as NSURL)
+                        }
+                }
 
                 Button {
                     receiver.requestKeyFrame()
@@ -195,35 +356,138 @@ public struct ZeroAdbMirrorWindowView: View {
                 .tint(receiver.isStreaming ? .red : .blue)
                 .controlSize(.small)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 10)
             .padding(.vertical, 8)
             .background(.ultraThinMaterial)
         }
     }
 
+    private func handleFileDrop(providers: [NSItemProvider]) -> Bool {
+        guard !providers.isEmpty else { return false }
+        let group = DispatchGroup()
+        let urlLock = NSLock()
+        var urls: [URL] = []
+
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            group.enter()
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                defer { group.leave() }
+                if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
+                    urlLock.lock()
+                    urls.append(url)
+                    urlLock.unlock()
+                } else if let url = item as? URL {
+                    urlLock.lock()
+                    urls.append(url)
+                    urlLock.unlock()
+                }
+            }
+        }
+
+        group.notify(queue: .main) {
+            guard !urls.isEmpty else { return }
+            receiver.notifyMirrorFileDrop(urls: urls)
+            onDropFiles?(urls)
+            let label = urls.count == 1
+                ? "Sending \(urls[0].lastPathComponent) to \(deviceName)…"
+                : "Sending \(urls.count) files to \(deviceName)…"
+            dropBannerText = label
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                if dropBannerText == label { dropBannerText = nil }
+            }
+        }
+        return true
+    }
+
     private func navButton(_ systemName: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: systemName)
-                .frame(width: 24, height: 22)
+                .frame(width: 22, height: 20)
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
         .help(help)
     }
 
-    private func fittedRect(imageSize: CGSize, container: CGSize) -> CGRect {
-        guard imageSize.width > 0, imageSize.height > 0, container.width > 0, container.height > 0 else {
+    private func computeDisplayRect(
+        frameSize: CGSize,
+        container: CGSize,
+        mode: MirrorScaleMode,
+        rotatedQuarterTurns: Int
+    ) -> CGRect {
+        guard frameSize.width > 0, frameSize.height > 0, container.width > 0, container.height > 0 else {
             return CGRect(origin: .zero, size: container)
         }
-        let scale = min(container.width / imageSize.width, container.height / imageSize.height)
-        let w = imageSize.width * scale
-        let h = imageSize.height * scale
-        return CGRect(x: (container.width - w) / 2, y: (container.height - h) / 2, width: w, height: h)
+        let swapAxes = (rotatedQuarterTurns % 2) != 0
+        let effectiveW = swapAxes ? frameSize.height : frameSize.width
+        let effectiveH = swapAxes ? frameSize.width : frameSize.height
+
+        switch mode {
+        case .fill:
+            return CGRect(origin: .zero, size: container)
+        case .nativeOneToOne:
+            let w = min(container.width, effectiveW / 2.0)
+            let h = min(container.height, effectiveH / 2.0)
+            return CGRect(x: (container.width - w) / 2, y: (container.height - h) / 2, width: w, height: h)
+        case .fit:
+            let scale = min(container.width / effectiveW, container.height / effectiveH)
+            let w = effectiveW * scale
+            let h = effectiveH * scale
+            return CGRect(x: (container.width - w) / 2, y: (container.height - h) / 2, width: w, height: h)
+        }
     }
 }
 
-/// AppKit NSView capturing mouse clicks, drags, scroll wheel events, and keystrokes over the mirrored frame.
+// MARK: - Zero-Copy Metal-Backed AVSampleBufferDisplayLayer NSViewRepresentable
+
+private struct MetalMirrorDisplayView: NSViewRepresentable {
+    let receiver: ZeroAdbMirrorReceiver
+    let videoGravity: AVLayerVideoGravity
+
+    func makeNSView(context: Context) -> SampleBufferDisplayNSView {
+        let view = SampleBufferDisplayNSView()
+        view.displayLayer.videoGravity = videoGravity
+        receiver.attachDisplayLayer(view.displayLayer)
+        return view
+    }
+
+    func updateNSView(_ nsView: SampleBufferDisplayNSView, context: Context) {
+        nsView.displayLayer.videoGravity = videoGravity
+        receiver.attachDisplayLayer(nsView.displayLayer)
+    }
+
+    static func dismantleNSView(_ nsView: SampleBufferDisplayNSView, coordinator: ()) {
+        nsView.displayLayer.flushAndRemoveImage()
+    }
+}
+
+private final class SampleBufferDisplayNSView: NSView {
+    let displayLayer = AVSampleBufferDisplayLayer()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        displayLayer.backgroundColor = NSColor.black.cgColor
+        displayLayer.videoGravity = .resizeAspect
+        layer = displayLayer
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        wantsLayer = true
+        layer = displayLayer
+    }
+
+    override func layout() {
+        super.layout()
+        displayLayer.frame = bounds
+    }
+}
+
+// MARK: - Interactive Pointer, Drag, Scroll, Keyboard Overlay
+
 private struct MirrorInteractiveOverlay: NSViewRepresentable {
+    let rotationQuarterTurns: Int
     let onTap: (CGPoint) -> Void
     let onDragEnd: (CGPoint, CGPoint, Int64) -> Void
     let onScroll: (CGPoint, Double, Double) -> Void
@@ -231,6 +495,7 @@ private struct MirrorInteractiveOverlay: NSViewRepresentable {
 
     func makeNSView(context: Context) -> InteractiveMirrorNSView {
         let view = InteractiveMirrorNSView()
+        view.rotationQuarterTurns = rotationQuarterTurns
         view.onTap = onTap
         view.onDragEnd = onDragEnd
         view.onScroll = onScroll
@@ -239,6 +504,7 @@ private struct MirrorInteractiveOverlay: NSViewRepresentable {
     }
 
     func updateNSView(_ nsView: InteractiveMirrorNSView, context: Context) {
+        nsView.rotationQuarterTurns = rotationQuarterTurns
         nsView.onTap = onTap
         nsView.onDragEnd = onDragEnd
         nsView.onScroll = onScroll
@@ -247,6 +513,7 @@ private struct MirrorInteractiveOverlay: NSViewRepresentable {
 }
 
 private final class InteractiveMirrorNSView: NSView {
+    var rotationQuarterTurns: Int = 0
     var onTap: ((CGPoint) -> Void)?
     var onDragEnd: ((CGPoint, CGPoint, Int64) -> Void)?
     var onScroll: ((CGPoint, Double, Double) -> Void)?
@@ -261,10 +528,17 @@ private final class InteractiveMirrorNSView: NSView {
         let loc = convert(event.locationInWindow, from: nil)
         let w = max(1, bounds.width)
         let h = max(1, bounds.height)
-        let nx = max(0, min(1, loc.x / w))
+        let rawX = max(0, min(1, loc.x / w))
         // Flip Y from AppKit bottom-left origin to Android top-left origin
-        let ny = max(0, min(1, 1.0 - (loc.y / h)))
-        return CGPoint(x: nx, y: ny)
+        let rawY = max(0, min(1, 1.0 - (loc.y / h)))
+
+        // Inverse-rotate normalized coordinates if the user applied a manual 90° rotation override
+        switch rotationQuarterTurns % 4 {
+        case 1: return CGPoint(x: rawY, y: 1.0 - rawX)
+        case 2: return CGPoint(x: 1.0 - rawX, y: 1.0 - rawY)
+        case 3: return CGPoint(x: 1.0 - rawY, y: rawX)
+        default: return CGPoint(x: rawX, y: rawY)
+        }
     }
 
     override func mouseDown(with event: NSEvent) {

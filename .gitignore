@@ -9,6 +9,16 @@ android/.kotlin/
 android/build/
 android/app/build/
 android/local.properties
+local.properties
+.gradle/
+.kotlin/
+.build-outputs/
+build/
+app/build/
+.env
+*.jks
+*.p12
+*.keystore
 .DS_Store
 *.xcuserdata
 __pycache__/

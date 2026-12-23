@@ -201,6 +201,19 @@ object MessageTypes {
     const val MIRROR_CONFIG = "mirror_config"
     const val MIRROR_STATUS = "mirror_status"
     const val MIRROR_INPUT = "mirror_input"
+    const val MIRROR_FILE_DROP = "mirror_file_drop"
+
+    // v3.0.0 Phase 2: 4-Mode Zero-Developer-Options Multi-Network & P2P ICE Signaling
+    const val NETWORK_ENDPOINTS = "network_endpoints"
+    const val P2P_ICE_SIGNAL = "p2p_ice_signal"
+
+    // v3.0.0 Phase 4: Cross-Device Handoff, Mac Quick Actions, Smart 2FA OTP Bridge & Shared Focus Timer
+    const val HANDOFF_ACTIVITY = "handoff_activity"
+    const val HANDOFF_RESUME = "handoff_resume"
+    const val MAC_ACTION_EXEC = "mac_action_exec"
+    const val MAC_ACTION_RESULT = "mac_action_result"
+    const val OTP_CODE_BRIDGE = "otp_code_bridge"
+    const val FOCUS_TIMER_SYNC = "focus_timer_sync"
 
     // Error
     const val ERROR = "error"
@@ -796,7 +809,12 @@ data class AvStreamConfigPayload(
     val zoomRatio: Double? = null,
     val micMuted: Boolean? = null,
     val resolutionPreset: String? = null,
-    val orientationDegrees: Int? = null
+    val orientationDegrees: Int? = null,
+    val fps: Int? = null,
+    val exposureCompensation: Int? = null,
+    val focusNormX: Double? = null,
+    val focusNormY: Double? = null,
+    val orientationLocked: Boolean? = null
 )
 
 @Serializable
@@ -1310,7 +1328,10 @@ data class MirrorStopPayload(
 data class MirrorConfigPayload(
     val bitrateBps: Int? = null,
     val fps: Int? = null,
-    val requestKeyFrame: Boolean = false
+    val requestKeyFrame: Boolean = false,
+    val includeAudio: Boolean? = null,
+    val scaleMode: String? = null,
+    val rotationOverrideDeg: Int? = null
 )
 
 @Serializable
@@ -1322,7 +1343,10 @@ data class MirrorStatusPayload(
     val fps: Double = 0.0,
     val accessibilityReady: Boolean = false,
     val encryptedTls: Boolean = true,
-    val message: String? = null
+    val message: String? = null,
+    val audioActive: Boolean = false,
+    val targetFps: Int = 60,
+    val bitrateBps: Int = 8_000_000
 )
 
 @Serializable
@@ -1335,6 +1359,7 @@ data class MirrorInputPayload(
     val normY: Double = 0.0,
     /** Optional end coordinate for swipe/drag gestures */
     val endNormX: Double? = null,
+    /** Optional end coordinate for swipe/drag gestures */
     val endNormY: Double? = null,
     /** Scroll delta or duration in ms */
     val deltaX: Double = 0.0,
@@ -1343,6 +1368,105 @@ data class MirrorInputPayload(
     /** Text to inject or global action name ("back", "home", "recents", "notifications", "quick_settings", "lock", "screenshot") */
     val text: String? = null,
     val globalAction: String? = null
+)
+
+@Serializable
+data class MirrorFileDropPayload(
+    val fileNames: List<String>,
+    val totalBytes: Long = 0L,
+    val normX: Double = 0.5,
+    val normY: Double = 0.5
+)
+
+@Serializable
+data class NetworkEndpointDescriptor(
+    /** "usb_tethering", "wifi_lan", "hotspot", "mesh_vpn", "p2p_ice" */
+    val mode: String,
+    val host: String,
+    val port: Int = DroidLinkPorts.WS_PORT,
+    val priority: Int = 100,
+    val interfaceName: String? = null
+)
+
+@Serializable
+data class NetworkEndpointsPayload(
+    val endpoints: List<NetworkEndpointDescriptor>,
+    val activeMode: String,
+    val stunReflexiveIp: String? = null,
+    val stunReflexivePort: Int? = null
+)
+
+@Serializable
+data class P2pIceSignalPayload(
+    val sessionId: String,
+    /** "offer", "answer", "candidate", "punch_ack" */
+    val kind: String,
+    val candidateIp: String? = null,
+    val candidatePort: Int? = null,
+    val ufrag: String? = null,
+    val keyMaterialB64: String? = null
+)
+
+@Serializable
+data class HandoffActivityPayload(
+    val activityId: String,
+    /** "browser_url", "quick_note", "text_draft" */
+    val kind: String = "browser_url",
+    val title: String,
+    val url: String? = null,
+    val textSnippet: String? = null,
+    val sourceDeviceName: String = "Android",
+    val sourcePlatform: String = "android",
+    val expiresAtMs: Long = System.currentTimeMillis() + 300_000L
+)
+
+@Serializable
+data class HandoffResumePayload(
+    val activityId: String,
+    val accepted: Boolean = true,
+    val targetPlatform: String = "macos"
+)
+
+@Serializable
+data class MacActionExecPayload(
+    val actionId: String,
+    /** Allowlisted actions only: "lock_screen", "sleep_display", "toggle_caffeine", "capture_screenshot", "toggle_mute", "toggle_dark_mode", "open_clipboard_url" */
+    val actionKind: String,
+    val argument: String? = null
+)
+
+@Serializable
+data class MacActionResultPayload(
+    val actionId: String,
+    val actionKind: String,
+    val success: Boolean,
+    val message: String,
+    val caffeineActive: Boolean? = null,
+    val muted: Boolean? = null,
+    val darkModeEnabled: Boolean? = null
+)
+
+@Serializable
+data class OtpCodeBridgePayload(
+    val otpId: String,
+    val code: String,
+    val sender: String,
+    val appName: String = "Messages",
+    val receivedAtMs: Long = System.currentTimeMillis(),
+    val expiresAtMs: Long = System.currentTimeMillis() + 90_000L
+)
+
+@Serializable
+data class FocusTimerSyncPayload(
+    val sessionId: String,
+    val label: String = "Deep Focus",
+    /** "idle", "focus", "short_break", "long_break" */
+    val phase: String = "focus",
+    val durationSeconds: Int = 1500,
+    val remainingSeconds: Int = 1500,
+    val isRunning: Boolean = false,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val autoDndEnabled: Boolean = true
 )
 
 @Serializable

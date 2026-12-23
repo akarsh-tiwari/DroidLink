@@ -168,8 +168,7 @@ public struct DashboardView: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
                         if manager.profiles.isEmpty {
-                            macPlaceholderPill(label: "Home Mac", symbol: "house.fill")
-                            macPlaceholderPill(label: "Office Mac", symbol: "briefcase.fill")
+                            macPlaceholderPill(label: "Pair a Mac to Begin", symbol: "qrcode.viewfinder")
                         } else {
                             ForEach(manager.profiles) { profile in
                                 let isSelected = profile.deviceId == manager.activeProfile?.deviceId

@@ -24,13 +24,18 @@ private struct WhatsNewFeatureItem: Identifiable {
 private let v2Features: [WhatsNewFeatureItem] = [
     WhatsNewFeatureItem(
         symbol: "rectangle.inset.filled.and.person.filled",
-        title: "Zero-ADB Screen Mirroring & Remote Control (v3.0.0)",
-        subtitle: "Hardware H.264 MediaProjection streaming over mTLS 1.3 (port 47925) decoded via VideoToolbox with Accessibility touch/keyboard control."
+        title: "Zero-ADB Pro Mirroring: 60/120 FPS, Audio & Drag-Drop (v3.0.0)",
+        subtitle: "Hardware H.264 MediaProjection streaming over mTLS 1.3 (port 47925) decoded via VideoToolbox with Accessibility touch/keyboard control, internal audio sync, and Finder drag-and-drop."
+    ),
+    WhatsNewFeatureItem(
+        symbol: "sparkles.rectangle.stack.fill",
+        title: "Continuity v3 Suite: Handoff, 2FA OTP, Quick Actions & Focus Timer (v3.0.0)",
+        subtitle: "Cross-device URL/app Handoff, ephemeral 90-second 2FA OTP auto-bridge, allowlisted Mac Quick Actions, and synchronized Pomodoro Focus Timers across Android, macOS, and iOS."
     ),
     WhatsNewFeatureItem(
         symbol: "lock.shield.fill",
         title: "Encrypted Virtual Webcam & Token-Protected Web Companion (v3.0.0)",
-        subtitle: "Port 47924 upgraded to pinned mTLS 1.3, Web Companion hardened with PIN/QR tokens + disk streaming + WebSockets, and 10s LAN transfer failover."
+        subtitle: "Port 47924 upgraded to pinned mTLS 1.3 with 1080p60 Pro controls, Web Companion hardened with PIN/QR tokens + disk streaming + WebSockets, and 10s LAN failover."
     ),
     WhatsNewFeatureItem(
         symbol: "cursorarrow.motionlines",

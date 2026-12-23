@@ -339,8 +339,24 @@ public struct ContinuityBentoOverviewGrid: View {
                 }
 
                 HStack(spacing: 8) {
-                    profilePill(name: Host.current().localizedName ?? "Home Mac", subtitle: "Active Host", active: true)
-                    profilePill(name: "Office Mac", subtitle: "Standby Profile", active: false)
+                    profilePill(
+                        name: Host.current().localizedName ?? "This Mac",
+                        subtitle: "Local Host · v3.0.0",
+                        active: true
+                    )
+                    if let peerName = appState.activeContinuityPeerName {
+                        profilePill(
+                            name: peerName,
+                            subtitle: appState.continuityConnected ? "Connected Peer" : "Last Paired Peer",
+                            active: appState.continuityConnected
+                        )
+                    } else {
+                        profilePill(
+                            name: "No Paired Device",
+                            subtitle: "Click Pair to connect",
+                            active: false
+                        )
+                    }
                 }
 
                 if !appState.trustStore.pairedDevices.isEmpty {

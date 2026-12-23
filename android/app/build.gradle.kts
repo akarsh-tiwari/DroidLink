@@ -12,11 +12,22 @@ base {
     archivesName.set("DroidLink")
 }
 
-val keystoreFile = System.getenv("MACCONNECT_KEYSTORE_PATH")?.let(::File)
-    ?: File(System.getProperty("user.home"), ".android/macconnect-release.jks")
-val keystorePassword = System.getenv("MACCONNECT_KEYSTORE_PASSWORD") ?: "MacConnectLocal2026"
-val keyAliasName = System.getenv("MACCONNECT_KEY_ALIAS") ?: "macconnect"
-val keyPasswordValue = System.getenv("MACCONNECT_KEY_PASSWORD") ?: keystorePassword
+val keystorePath = System.getenv("MACCONNECT_KEYSTORE_PATH")
+    ?: System.getenv("DROIDLINK_KEYSTORE_PATH")
+val keystoreFile = keystorePath?.takeIf { it.isNotBlank() }?.let(::File)
+val keystorePassword = System.getenv("MACCONNECT_KEYSTORE_PASSWORD")
+    ?: System.getenv("DROIDLINK_KEYSTORE_PASSWORD")
+val keyAliasName = System.getenv("MACCONNECT_KEY_ALIAS")
+    ?: System.getenv("DROIDLINK_KEY_ALIAS")
+val keyPasswordValue = System.getenv("MACCONNECT_KEY_PASSWORD")
+    ?: System.getenv("DROIDLINK_KEY_PASSWORD")
+    ?: keystorePassword
+
+val hasReleaseSigningSecrets = keystoreFile != null &&
+    keystoreFile.exists() &&
+    !keystorePassword.isNullOrBlank() &&
+    !keyAliasName.isNullOrBlank() &&
+    !keyPasswordValue.isNullOrBlank()
 
 android {
     namespace = "com.macconnect.app"
@@ -35,7 +46,7 @@ android {
     }
 
     signingConfigs {
-        if (keystoreFile.exists()) {
+        if (hasReleaseSigningSecrets) {
             create("release") {
                 storeFile = keystoreFile
                 storePassword = keystorePassword

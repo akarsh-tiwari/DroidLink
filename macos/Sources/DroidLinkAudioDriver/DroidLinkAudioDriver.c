@@ -114,6 +114,25 @@ static void DroidLink_EnsureShmMapped(DroidLinkDriverState* st) {
     st->localReadFrameIdx = atomic_load_explicit(&ring->writeFrameIdx, memory_order_acquire);
 }
 
+/*
+ * Unity-gain soft-limiter with NaN/Inf sanitization.
+ * Passes samples within [-0.85, +0.85] at pure unity gain (0 dB change) and smoothly
+ * saturates peaks above 0.85 via tanhf toward +-0.985 to prevent digital clipping.
+ */
+static inline Float32 DroidLink_SoftLimitSample(Float32 sample) {
+    if (!isfinite(sample)) {
+        return 0.0f;
+    }
+    const Float32 knee = 0.85f;
+    const Float32 headroom = 0.135f;
+    Float32 absVal = fabsf(sample);
+    if (absVal <= knee) {
+        return sample;
+    }
+    Float32 limited = knee + headroom * tanhf((absVal - knee) / headroom);
+    return (sample < 0.0f) ? -limited : limited;
+}
+
 static void DroidLink_ReadInputFrames(DroidLinkDriverState* st, UInt32 frameCount, Float32* outBuffer) {
     const size_t totalSamples = (size_t)frameCount * DROIDLINK_MIC_CHANNELS;
 
@@ -164,8 +183,8 @@ static void DroidLink_ReadInputFrames(DroidLinkDriverState* st, UInt32 frameCoun
         uint64_t slot = (readIdx + f) % DROIDLINK_MIC_CAPACITY_FRAMES;
         size_t srcBase = (size_t)slot * DROIDLINK_MIC_CHANNELS;
         size_t dstBase = (size_t)f * DROIDLINK_MIC_CHANNELS;
-        outBuffer[dstBase]     = ring->samples[srcBase] * gain;
-        outBuffer[dstBase + 1] = ring->samples[srcBase + 1] * gain;
+        outBuffer[dstBase]     = DroidLink_SoftLimitSample(ring->samples[srcBase] * gain);
+        outBuffer[dstBase + 1] = DroidLink_SoftLimitSample(ring->samples[srcBase + 1] * gain);
     }
 
     if (toCopy < frameCount) {

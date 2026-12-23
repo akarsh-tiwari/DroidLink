@@ -116,6 +116,75 @@ struct MenuPopoverView: View {
                 incomingCallCompactBanner(call)
             }
 
+            if let otp = state.continuityV3.activeOtp {
+                HStack(spacing: 8) {
+                    Image(systemName: "key.fill")
+                        .foregroundStyle(emeraldAccent)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("2FA from \(otp.sender)")
+                            .font(.caption.weight(.semibold))
+                        Text("\(otp.code) • expires in \(state.continuityV3.otpSecondsRemaining)s")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Copy") {
+                        state.continuityV3.copyActiveOtpToPasteboard()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                .padding(8)
+                .background(emeraldAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            }
+
+            if let handoff = state.continuityV3.incomingHandoff {
+                HStack(spacing: 8) {
+                    Image(systemName: "arrow.up.forward.app.fill")
+                        .foregroundStyle(cobaltAccent)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text("Continue from \(handoff.sourceDeviceName)")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text(handoff.title)
+                            .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button("Open") {
+                        state.continuityV3.resumeIncomingHandoff()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+                .padding(8)
+                .background(cobaltAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+            }
+
+            if state.continuityV3.focusTimer.phase != "idle" {
+                let rem = state.continuityV3.focusTimer.remainingSeconds
+                HStack(spacing: 8) {
+                    Image(systemName: "timer")
+                        .foregroundStyle(cobaltAccent)
+                    Text("\(state.continuityV3.focusTimer.label) • \(String(format: "%02d:%02d", rem / 60, rem % 60))")
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                    Spacer()
+                    Button(state.continuityV3.focusTimer.isRunning ? "Pause" : "Resume") {
+                        state.continuityV3.toggleFocusPause()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    Button("Reset") {
+                        state.continuityV3.resetFocusTimer()
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+            }
+
             if let activeJob = state.transferJobs.first(where: {
                 $0.status == .waitingApproval || $0.status == .transferring
             }) {
@@ -170,6 +239,27 @@ struct MenuPopoverView: View {
                     state.showFiles()
                 }
             }
+
+            // 4-Mode Zero-Dev Multi-Network Status Strip
+            HStack(spacing: 6) {
+                Image(systemName: "point.3.connected.trianglepath.dotted")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.blue)
+                Text(state.multiNetwork.statusDetail)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer()
+                Button("Probe STUN") {
+                    state.multiNetwork.probeStunAndSignalP2p()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .help("Discover NAT reflexive IP:port via RFC 5389 STUN for P2P ICE hole-punching")
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
 
             // Instant 1-Tap Clipboard & Latest Screenshot Handoff
             HStack(spacing: 8) {

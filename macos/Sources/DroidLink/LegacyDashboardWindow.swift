@@ -1246,7 +1246,7 @@ struct DashboardView: View {
                     set: { state.setLaunchAtLogin($0) }
                 ))
                 Toggle("Switch off Wireless ADB when quitting DroidLink", isOn: $state.autoDisableWirelessOnQuit)
-                Button("What's New in v2.5.0") {
+                Button("What's New in v\(AppState.appVersion)") {
                     controller.showWhatsNewSheet = true
                 }
             }

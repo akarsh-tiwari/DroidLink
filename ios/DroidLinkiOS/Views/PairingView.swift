@@ -12,7 +12,7 @@ public struct PairingView: View {
     @State private var manualHost: String = ""
     @State private var manualPort: String = "\(DroidLinkPorts.wsPort)"
     @State private var pinCode: String = ""
-    @State private var friendlyLabel: String = "Home Mac"
+    @State private var friendlyLabel: String = ""
     @State private var selectedPreset: MacLocationPreset = .home
     @State private var qrScanError: String?
 
@@ -136,7 +136,7 @@ public struct PairingView: View {
                         Button {
                             manualHost = mac.host
                             manualPort = "\(mac.port)"
-                            if friendlyLabel == "Home Mac" { friendlyLabel = mac.name }
+                            if friendlyLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { friendlyLabel = mac.name }
                         } label: {
                             HStack {
                                 Image(systemName: "desktopcomputer")
@@ -232,7 +232,7 @@ public struct PairingView: View {
     private var profilePresetInputs: some View {
         DroidLinkCard(padding: 12) {
             VStack(spacing: 10) {
-                TextField("Profile Label (Home / Office Mac)", text: $friendlyLabel)
+                TextField("Mac Name (optional)", text: $friendlyLabel)
                     .textFieldStyle(.roundedBorder)
                 Picker("Preset", selection: $selectedPreset) {
                     ForEach(MacLocationPreset.allCases) { preset in

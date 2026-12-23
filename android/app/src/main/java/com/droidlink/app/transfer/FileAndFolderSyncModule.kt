@@ -60,6 +60,104 @@ data class AndroidTransferProgress(
     val errorMessage: String? = null
 )
 
+enum class SyncConflictPolicy {
+    KEEP_NEWEST,
+    KEEP_BOTH_RENAMED,
+    PREFER_ANDROID,
+    PREFER_MAC
+}
+
+data class FolderSyncPlan(
+    val pullFromRemotePaths: List<String>,
+    val pushToRemotePaths: List<String>,
+    val conflictRenameLocalPaths: List<String>,
+    val skippedIdenticalCount: Int
+)
+
+/**
+ * Pure SHA-256 delta-deduplication and deterministic conflict planner for Two-Way Folder Sync.
+ * Identical SHA-256 files are always skipped regardless of filesystem timestamp skew.
+ */
+object FolderSyncPlanner {
+
+    fun plan(
+        localEntries: List<FolderSyncFileEntry>,
+        remoteEntries: List<FolderSyncFileEntry>,
+        policy: SyncConflictPolicy = SyncConflictPolicy.KEEP_NEWEST
+    ): FolderSyncPlan {
+        val localByPath = localEntries.filterNot { it.deleted }.associateBy { it.relativePath }
+        val remoteByPath = remoteEntries.filterNot { it.deleted }.associateBy { it.relativePath }
+        val allPaths = (localByPath.keys + remoteByPath.keys).sorted()
+
+        val pullPaths = mutableListOf<String>()
+        val pushPaths = mutableListOf<String>()
+        val renameConflictPaths = mutableListOf<String>()
+        var skippedIdentical = 0
+
+        for (path in allPaths) {
+            val local = localByPath[path]
+            val remote = remoteByPath[path]
+            when {
+                local == null && remote != null -> {
+                    pullPaths.add(path)
+                }
+                local != null && remote == null -> {
+                    pushPaths.add(path)
+                }
+                local != null && remote != null -> {
+                    val identicalHash = local.sha256.isNotBlank() &&
+                        remote.sha256.isNotBlank() &&
+                        local.sha256.equals(remote.sha256, ignoreCase = true)
+                    if (identicalHash) {
+                        skippedIdentical++
+                    } else {
+                        when (policy) {
+                            SyncConflictPolicy.KEEP_NEWEST -> {
+                                if (remote.modifiedMs >= local.modifiedMs) {
+                                    pullPaths.add(path)
+                                } else {
+                                    pushPaths.add(path)
+                                }
+                            }
+                            SyncConflictPolicy.KEEP_BOTH_RENAMED -> {
+                                renameConflictPaths.add(path)
+                                pullPaths.add(path)
+                            }
+                            SyncConflictPolicy.PREFER_ANDROID -> {
+                                pushPaths.add(path)
+                            }
+                            SyncConflictPolicy.PREFER_MAC -> {
+                                pullPaths.add(path)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        return FolderSyncPlan(
+            pullFromRemotePaths = pullPaths,
+            pushToRemotePaths = pushPaths,
+            conflictRenameLocalPaths = renameConflictPaths,
+            skippedIdenticalCount = skippedIdentical
+        )
+    }
+
+    fun buildConflictCopyPath(
+        relativePath: String,
+        originTag: String = "android",
+        timestampMs: Long = System.currentTimeMillis()
+    ): String {
+        val slashIdx = relativePath.lastIndexOf('/')
+        val dir = if (slashIdx >= 0) relativePath.substring(0, slashIdx + 1) else ""
+        val fileName = if (slashIdx >= 0) relativePath.substring(slashIdx + 1) else relativePath
+        val dotIdx = fileName.lastIndexOf('.')
+        val stem = if (dotIdx > 0) fileName.substring(0, dotIdx) else fileName
+        val ext = if (dotIdx > 0) fileName.substring(dotIdx) else ""
+        return "${dir}${stem}_conflict_${originTag}_${timestampMs}${ext}"
+    }
+}
+
 /**
  * Android AirDrop-grade File Transfer, Auto Photo Backup (MediaStore watcher on Wi-Fi),
  * Two-Way Folder Sync, and 1-Click Open Link/Text handler.
@@ -99,6 +197,9 @@ class FileAndFolderSyncModule(
 
     @Volatile
     var autoAcceptTrustedMac: Boolean = true
+
+    @Volatile
+    var conflictPolicy: SyncConflictPolicy = SyncConflictPolicy.KEEP_NEWEST
 
     private val syncFolder = File(
         appContext.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),
@@ -347,20 +448,36 @@ class FileAndFolderSyncModule(
 
     private suspend fun handleRemoteSyncManifest(remote: FolderSyncManifestPayload, requesterDeviceId: String) {
         val localEntries = scanSyncFolder()
-        val localByPath = localEntries.associateBy { it.relativePath }
-        val remoteByPath = remote.files.associateBy { it.relativePath }
+        val plan = FolderSyncPlanner.plan(
+            localEntries = localEntries,
+            remoteEntries = remote.files,
+            policy = conflictPolicy
+        )
 
-        val requestedFromMac = remote.files.filter { rf ->
-            !rf.deleted && (localByPath[rf.relativePath] == null ||
-                (localByPath[rf.relativePath]!!.sha256 != rf.sha256 && rf.modifiedMs > localByPath[rf.relativePath]!!.modifiedMs))
-        }.map { it.relativePath }
+        // Preserve conflicting local edits under a deterministic renamed copy before pulling remote
+        for (conflictRelPath in plan.conflictRenameLocalPaths) {
+            val localFile = File(syncFolder, conflictRelPath)
+            if (localFile.exists() && localFile.isFile) {
+                val backupRelPath = FolderSyncPlanner.buildConflictCopyPath(conflictRelPath, originTag = "android")
+                val backupFile = File(syncFolder, backupRelPath)
+                backupFile.parentFile?.mkdirs()
+                if (localFile.renameTo(backupFile) || runCatching { localFile.copyTo(backupFile, overwrite = true); true }.getOrDefault(false)) {
+                    queueLocalFileOffer(
+                        file = backupFile,
+                        relativePath = backupRelPath,
+                        batchId = remote.syncRootId,
+                        targetDeviceId = requesterDeviceId
+                    )
+                }
+            }
+        }
 
-        if (requestedFromMac.isNotEmpty()) {
+        if (plan.pullFromRemotePaths.isNotEmpty()) {
             router.send(
                 type = MessageTypes.FOLDER_SYNC_DIFF,
                 payload = FolderSyncDiffPayload(
                     syncRootId = remote.syncRootId,
-                    requestedPaths = requestedFromMac,
+                    requestedPaths = plan.pullFromRemotePaths,
                     deletePaths = emptyList()
                 ),
                 serializer = FolderSyncDiffPayload.serializer(),
@@ -368,14 +485,16 @@ class FileAndFolderSyncModule(
             )
         }
 
-        // Offer newer local Android sync files back to Mac
-        for (lf in localEntries) {
-            val rf = remoteByPath[lf.relativePath]
-            if (rf == null || (rf.sha256 != lf.sha256 && lf.modifiedMs > rf.modifiedMs)) {
-                val file = File(syncFolder, lf.relativePath)
-                if (file.exists()) {
-                    queueLocalFileOffer(file, lf.relativePath, batchId = remote.syncRootId, targetDeviceId = requesterDeviceId)
-                }
+        // Offer newer/preferred local Android sync files back to Mac (SHA-256 identical files already skipped)
+        for (pushRelPath in plan.pushToRemotePaths) {
+            val file = File(syncFolder, pushRelPath)
+            if (file.exists() && file.isFile) {
+                queueLocalFileOffer(
+                    file = file,
+                    relativePath = pushRelPath,
+                    batchId = remote.syncRootId,
+                    targetDeviceId = requesterDeviceId
+                )
             }
         }
     }

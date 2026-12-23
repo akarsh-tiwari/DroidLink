@@ -90,7 +90,22 @@ class ZeroAdbMirrorModule(
             maxWidth = config.maxWidth,
             maxHeight = config.maxHeight,
             fps = config.fps,
-            bitrateBps = config.bitrateBps
+            bitrateBps = config.bitrateBps,
+            includeAudio = config.includeAudio
+        )
+    }
+
+    fun updateLiveMirrorConfig(
+        fps: Int? = null,
+        bitrateBps: Int? = null,
+        includeAudio: Boolean? = null,
+        requestKeyFrame: Boolean = false
+    ) {
+        ScreenMirrorService.updateConfig(
+            fps = fps,
+            bitrateBps = bitrateBps,
+            includeAudio = includeAudio,
+            requestKeyFrame = requestKeyFrame
         )
     }
 
@@ -138,9 +153,12 @@ class ZeroAdbMirrorModule(
                 val cfg = runCatching {
                     ProtocolCodec.decodePayload(envelope, MirrorConfigPayload.serializer())
                 }.getOrNull() ?: return
-                if (cfg.requestKeyFrame) {
-                    ScreenMirrorService.requestKeyFrame()
-                }
+                ScreenMirrorService.updateConfig(
+                    fps = cfg.fps,
+                    bitrateBps = cfg.bitrateBps,
+                    includeAudio = cfg.includeAudio,
+                    requestKeyFrame = cfg.requestKeyFrame
+                )
             }
 
             MessageTypes.MIRROR_INPUT -> {
@@ -171,7 +189,10 @@ class ZeroAdbMirrorModule(
                     fps = st.fps,
                     accessibilityReady = DroidLinkAccessibilityService.isConnected.value,
                     encryptedTls = st.encryptedTls,
-                    message = st.lastError
+                    message = st.lastError,
+                    audioActive = st.audioActive,
+                    targetFps = st.targetFps,
+                    bitrateBps = st.bitrateBps
                 ),
                 serializer = MirrorStatusPayload.serializer()
             )

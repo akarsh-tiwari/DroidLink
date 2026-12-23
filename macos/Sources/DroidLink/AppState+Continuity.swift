@@ -11,6 +11,12 @@ extension AppState {
         transferEngine.startServer()
         parallelChunkedTransfer.startServer()
         zeroAdbMirror.startServerIfNeeded()
+        multiNetwork.refreshLocalInterfaces(publishToPeer: false)
+        continuityV3.onCapturedScreenshot = { [weak self] url, _ in
+            Task { @MainActor in
+                self?.sendFilesViaContinuity([url])
+            }
+        }
         sessionManager.startServer()
         discovery.start()
         clipboardManager.startMonitoring()
@@ -354,6 +360,12 @@ extension AppState {
                 if s.zeroAdbMirror.handledTypes.contains(envelope.type) {
                     await s.zeroAdbMirror.handle(envelope: envelope)
                 }
+                if s.multiNetwork.handledTypes.contains(envelope.type) {
+                    await s.multiNetwork.handle(envelope: envelope)
+                }
+                if s.continuityV3.handledTypes.contains(envelope.type) {
+                    await s.continuityV3.handle(envelope: envelope)
+                }
                 if s.bleProximityEngine.handledTypes.contains(envelope.type) {
                     await s.bleProximityEngine.handle(envelope: envelope)
                 }
@@ -640,8 +652,9 @@ extension AppState {
 
         if continuityConnected, let peer = activeContinuityDevice {
             let usbAvailable = continuityTransport == .usb && forwardedUSBSerial != nil
-            let lanCandidates = [continuityPeerHost, peer.lastKnownIP ?? ""]
+            let baseLanCandidates = [continuityPeerHost, peer.lastKnownIP ?? ""]
                 .filter { !$0.isEmpty && $0 != "127.0.0.1" }
+            let lanCandidates = multiNetwork.rankedPeerHosts(fallbackHosts: baseLanCandidates)
             let host = usbAvailable ? "127.0.0.1" : (lanCandidates.first ?? continuityPeerHost)
             let port = usbAvailable ? DroidLinkProtocol.usbForwardedTransferPort : peer.transferPort
 

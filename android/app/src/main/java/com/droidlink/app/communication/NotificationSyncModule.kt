@@ -109,6 +109,9 @@ class NotificationSyncModule(
     @Volatile
     private var listenerService: DroidLinkNotificationListenerService? = null
 
+    @Volatile
+    var onNotificationContentObserved: ((sender: String, appName: String, body: String) -> Unit)? = null
+
     init {
         NotificationSyncBridge.attachModule(this)
         scope.launch {
@@ -310,6 +313,16 @@ class NotificationSyncModule(
     internal fun onNotificationPosted(sbn: StatusBarNotification, isUpdate: Boolean = false) {
         if (shouldIgnore(sbn)) return
         val payload = buildPayload(sbn, includeIcon = true) ?: return
+        val combinedBody = listOfNotNull(payload.title, payload.text, payload.bigText)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+        if (combinedBody.isNotBlank()) {
+            onNotificationContentObserved?.invoke(
+                payload.title.ifBlank { payload.appName },
+                payload.appName,
+                combinedBody
+            )
+        }
 
         scope.launch {
             router.send(

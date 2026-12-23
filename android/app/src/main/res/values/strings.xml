@@ -23,4 +23,14 @@
     <string name="zero_adb_mirror_subtitle">Hardware H.264 over mTLS 1.3 · No Developer Options required</string>
     <string name="wifi_direct_qr_title">Routerless Wi-Fi Direct Hotspot</string>
     <string name="wifi_direct_qr_subtitle">Scan from your Mac or join with the credentials below when no Wi-Fi router is available.</string>
+    <string name="multi_network_card_title">4-Mode Zero-Dev Transports</string>
+    <string name="multi_network_card_subtitle">USB Tethering · Direct Wi-Fi/Hotspot · Mesh VPN · P2P STUN/ICE</string>
+    <string name="restricted_settings_title">Android 13–15 Restricted Settings Helper</string>
+    <string name="restricted_settings_subtitle">Unlock Accessibility &amp; Notification Sync for sideloaded installs in two taps.</string>
+    <string name="continuity_v3_title">Continuity v3 Suite</string>
+    <string name="continuity_v3_subtitle">Handoff · Mac Quick Actions · 2FA Auto-Bridge · Shared Focus</string>
+    <string name="continuity_handoff_cta">Handoff Clipboard / Link</string>
+    <string name="continuity_otp_title">Smart 2FA OTP Auto-Bridge</string>
+    <string name="continuity_otp_subtitle">Streams verification codes ephemerally over mTLS (90s auto-expire)</string>
+    <string name="continuity_focus_title">Shared Focus Timer</string>
 </resources>

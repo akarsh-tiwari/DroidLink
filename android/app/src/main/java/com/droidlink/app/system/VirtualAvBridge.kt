@@ -54,6 +54,10 @@ data class WebcamStreamUiState(
     val orientationDegrees: Int = 0,
     val micMuted: Boolean = false,
     val torchEnabled: Boolean = false,
+    val zoomRatio: Float = 1.0f,
+    val exposureCompensation: Int = 0,
+    val orientationLocked: Boolean = false,
+    val targetFps: Int = 30,
     val fps: Double = 0.0,
     val bitrateKbps: Int = 0,
     val pixelFormat: String = "h264",
@@ -338,6 +342,36 @@ class VirtualAvBridge(
         cameraStreamer.reconfigure(torch = enabled)
     }
 
+    fun setZoomRatio(zoom: Float) {
+        val clamped = zoom.coerceIn(1.0f, 8.0f)
+        _uiState.update { it.copy(zoomRatio = clamped) }
+        cameraStreamer.reconfigure(zoom = clamped.toDouble())
+    }
+
+    fun setExposureCompensation(index: Int) {
+        val clamped = index.coerceIn(-12, 12)
+        _uiState.update { it.copy(exposureCompensation = clamped) }
+        cameraStreamer.reconfigure(exposureCompensation = clamped)
+    }
+
+    fun triggerFocusAt(normX: Float, normY: Float) {
+        cameraStreamer.reconfigure(
+            focusNormX = normX.coerceIn(0f, 1f).toDouble(),
+            focusNormY = normY.coerceIn(0f, 1f).toDouble()
+        )
+    }
+
+    fun setOrientationLocked(locked: Boolean) {
+        _uiState.update { it.copy(orientationLocked = locked) }
+        cameraStreamer.reconfigure(orientationLock = locked)
+    }
+
+    fun setTargetFps(fps: Int) {
+        val clamped = fps.coerceIn(15, 60)
+        _uiState.update { it.copy(targetFps = clamped) }
+        cameraStreamer.reconfigure(fps = clamped)
+    }
+
     private fun startStreaming(
         config: AvStreamStartPayload,
         host: String,
@@ -443,7 +477,13 @@ class VirtualAvBridge(
                 while (isActive && _isStreaming.value) {
                     val n = recorder.read(pcmBuf, 0, pcmBuf.size)
                     if (n > 0) {
-                        val outBytes = if (micMuted) ByteArray(n) else pcmBuf.copyOf(n)
+                        val outBytes = if (micMuted) {
+                            ByteArray(n)
+                        } else {
+                            pcmBuf.copyOf(n).also {
+                                com.droidlink.app.mirror.ScreenMirrorService.softLimitPcm16InPlace(it, n)
+                            }
+                        }
                         val level = if (micMuted) 0f else computeNormalizedRms(outBytes, n)
                         _uiState.update { it.copy(micLevel = level) }
                         bytesSentCounter.addAndGet(n.toLong())
@@ -533,12 +573,25 @@ class VirtualAvBridge(
             torchEnabled = enabled
             _uiState.update { it.copy(torchEnabled = enabled) }
         }
+        cfg.zoomRatio?.let { z ->
+            _uiState.update { it.copy(zoomRatio = z.toFloat().coerceIn(1.0f, 8.0f)) }
+        }
+        cfg.exposureCompensation?.let { exp ->
+            _uiState.update { it.copy(exposureCompensation = exp.coerceIn(-12, 12)) }
+        }
+        cfg.orientationLocked?.let { locked ->
+            _uiState.update { it.copy(orientationLocked = locked) }
+        }
+        cfg.fps?.let { f ->
+            _uiState.update { it.copy(targetFps = f.coerceIn(15, 60)) }
+        }
         val nextPreset = cfg.resolutionPreset?.let { WebcamResolutionPreset.fromId(it) }
         if (nextPreset != null) {
-            _uiState.update { it.copy(resolutionPreset = nextPreset) }
+            _uiState.update { it.copy(resolutionPreset = nextPreset, targetFps = cfg.fps ?: nextPreset.defaultFps) }
             pendingStartConfig = pendingStartConfig?.copy(
                 width = nextPreset.width,
                 height = nextPreset.height,
+                fps = cfg.fps ?: nextPreset.defaultFps,
                 bitrateKbps = nextPreset.defaultBitrateKbps
             )
         }
@@ -551,7 +604,12 @@ class VirtualAvBridge(
             preset = nextPreset,
             torch = cfg.torchEnabled,
             zoom = cfg.zoomRatio,
-            explicitOrientationDeg = cfg.orientationDegrees
+            explicitOrientationDeg = cfg.orientationDegrees,
+            fps = cfg.fps,
+            exposureCompensation = cfg.exposureCompensation,
+            focusNormX = cfg.focusNormX,
+            focusNormY = cfg.focusNormY,
+            orientationLock = cfg.orientationLocked
         )
     }
 

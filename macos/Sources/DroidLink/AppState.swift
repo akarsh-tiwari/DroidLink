@@ -177,6 +177,8 @@ final class AppState: ObservableObject {
         router: v2TransportRouter,
         keychain: keychain
     )
+    lazy var multiNetwork = MultiNetworkTransportManager(router: v2TransportRouter)
+    lazy var continuityV3 = ContinuityV3Manager(router: v2TransportRouter)
     lazy var trackpadReceiver = WirelessTrackpadReceiver(router: v2TransportRouter)
     lazy var reverseAudioStreamer = ReverseAudioStreamer(router: v2TransportRouter)
     lazy var proximityAutoLockManager = ProximityAutoLockManager(
@@ -414,6 +416,18 @@ final class AppState: ObservableObject {
             deviceName: peerName,
             onSwitchToScrcpy: { [weak self] in
                 self?.mirrorViaScrcpy(startApp: nil)
+            },
+            onDropFiles: { [weak self] urls in
+                self?.sendFilesViaContinuity(urls)
+            },
+            onDragOutFileURL: { [weak self] in
+                guard let self else { return nil }
+                for job in self.transferJobs where job.direction == .inbound {
+                    if case .completed(let urls) = job.status, let first = urls.first {
+                        return first
+                    }
+                }
+                return nil
             }
         )
         zeroAdbMirror.startMirrorSession(deviceId: targetId)

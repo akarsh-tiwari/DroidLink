@@ -294,7 +294,7 @@ fun Phase5BentoDashboardSection(
             .testTag("phase5_bento_dashboard"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. Multi-Mac Profile Switcher Bento Card (Home Mac / Office Mac)
+        // 1. Multi-Mac Profile Switcher Bento Card
         MultiMacProfileSwitcherBentoCard(
             activeMac = connection.activeMac,
             trustedMacs = trustedMacs,
@@ -376,7 +376,7 @@ private fun MultiMacProfileSwitcherBentoCard(
                     Text("Multi-Mac Profiles", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
                 }
                 Text(
-                    text = "${trustedMacs.size.coerceAtLeast(1)} Profile(s) · Protocol v2",
+                    text = if (trustedMacs.isEmpty()) "No Macs paired yet" else "${trustedMacs.size} Profile(s) · v3.0.0",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -389,31 +389,37 @@ private fun MultiMacProfileSwitcherBentoCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (trustedMacs.isEmpty()) {
-                    listOf("Home Mac", "Office Mac").forEachIndexed { idx, placeholderName ->
-                        Surface(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onPairNewMac() }
-                                .testTag("bento_mac_preset_$idx"),
-                            shape = RoundedCornerShape(14.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    Surface(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onPairNewMac() }
+                            .testTag("bento_pair_first_mac_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    if (idx == 0) Icons.Default.Home else Icons.Default.Work,
-                                    contentDescription = placeholderName,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
+                            Icon(
+                                Icons.Default.Devices,
+                                contentDescription = "Pair a Mac",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Column {
+                                Text(
+                                    "Pair Your Mac",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold
                                 )
-                                Column {
-                                    Text(placeholderName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                                    Text("Tap to pair", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                                Text(
+                                    "Scan QR code or enter 6-digit PIN",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }

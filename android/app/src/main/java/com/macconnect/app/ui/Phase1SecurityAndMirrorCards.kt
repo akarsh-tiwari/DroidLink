@@ -29,7 +29,10 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.VolumeOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -71,6 +74,8 @@ fun ZeroAdbMirrorControlCard(
     onRequestStartMirror: () -> Unit,
     onStopMirror: () -> Unit,
     onDismissPendingRequest: () -> Unit,
+    onSelectFps: (Int) -> Unit = {},
+    onToggleInternalAudio: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -113,7 +118,11 @@ fun ZeroAdbMirrorControlCard(
                     )
                     Text(
                         text = if (mirrorState.isActive) {
-                            "Live · ${mirrorState.width}×${mirrorState.height} · ${mirrorState.fps.toInt()} FPS · mTLS 1.3"
+                            buildString {
+                                append("Live · ${mirrorState.width}×${mirrorState.height} · ${mirrorState.fps.toInt()}/${mirrorState.targetFps} FPS")
+                                if (mirrorState.audioActive) append(" · Audio")
+                                append(" · mTLS 1.3")
+                            }
                         } else {
                             stringResource(R.string.zero_adb_mirror_subtitle)
                         },
@@ -235,6 +244,42 @@ fun ZeroAdbMirrorControlCard(
                     )
                     Spacer(Modifier.width(6.dp))
                     Text(if (accessibilityReady) "Control On" else "Enable Control")
+                }
+            }
+
+            if (mirrorState.isActive) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val nextFps = if (mirrorState.targetFps >= 90) 60 else 120
+                    OutlinedButton(
+                        onClick = { onSelectFps(nextFps) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("toggle_mirror_fps_button")
+                    ) {
+                        Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("${mirrorState.targetFps} FPS")
+                    }
+                    FilledTonalButton(
+                        onClick = { onToggleInternalAudio(!mirrorState.audioActive) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("toggle_mirror_audio_button")
+                    ) {
+                        Icon(
+                            imageVector = if (mirrorState.audioActive) Icons.Default.VolumeUp else Icons.Default.VolumeOff,
+                            contentDescription = "Toggle internal Android audio sync",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (mirrorState.audioActive) "Audio On" else "Audio Off")
+                    }
                 }
             }
 

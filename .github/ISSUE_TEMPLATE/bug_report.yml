@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a crash, connection issue, UI glitch, or protocol bug in DroidLink v2.5.0
+description: Report a crash, connection issue, UI glitch, or protocol bug in DroidLink v3.0.0
 title: "[Bug]: "
 labels: ["bug", "triage"]
 body:
@@ -28,7 +28,7 @@ body:
     attributes:
       label: DroidLink Version & OS Versions
       description: Include DroidLink version and exact OS versions (e.g., macOS 15.2 Apple Silicon, Android 15 Pixel 9, iOS 18.2).
-      placeholder: "DroidLink v2.5.0 | macOS 15.2 (M3) | Android 15 (API 35)"
+      placeholder: "DroidLink v3.0.0 | macOS 15.2 (M3) | Android 15 (API 35)"
     validations:
       required: true
 
@@ -38,6 +38,8 @@ body:
       label: Connection Transport
       options:
         - Wi-Fi LAN (mTLS 47921/47922)
+        - Zero-ADB Mirroring / Webcam (mTLS 47925/47924)
+        - Wi-Fi Direct / Android Hotspot
         - USB-C ADB Forward (127.0.0.1:47931/47932)
         - BLE Proximity (Chipkao-Transfer / Auto-Lock)
         - Both Wi-Fi and USB-C

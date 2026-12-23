@@ -14,9 +14,11 @@ import android.view.OrientationEventListener
 import android.view.Surface
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.SurfaceOrientedMeteringPointFactory
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -43,19 +45,25 @@ enum class WebcamResolutionPreset(
     val id: String,
     val width: Int,
     val height: Int,
-    val defaultBitrateKbps: Int
+    val defaultBitrateKbps: Int,
+    val defaultFps: Int = 30
 ) {
-    HD_720P("720p", 1280, 720, 3_500),
-    FHD_1080P("1080p", 1920, 1080, 6_500);
+    HD_720P("720p", 1280, 720, 3_500, 30),
+    FHD_1080P("1080p", 1920, 1080, 6_500, 30),
+    FHD_1080P_60("1080p60", 1920, 1080, 9_500, 60);
 
     companion object {
         fun fromId(id: String?): WebcamResolutionPreset = when (id?.lowercase()) {
+            "1080p60", "fhd60" -> FHD_1080P_60
             "1080p", "fhd" -> FHD_1080P
             else -> HD_720P
         }
 
-        fun fromDimensions(width: Int, height: Int): WebcamResolutionPreset =
-            if (width >= 1920 || height >= 1080) FHD_1080P else HD_720P
+        fun fromDimensions(width: Int, height: Int, fps: Int = 30): WebcamResolutionPreset = when {
+            (width >= 1920 || height >= 1080) && fps >= 50 -> FHD_1080P_60
+            width >= 1920 || height >= 1080 -> FHD_1080P
+            else -> HD_720P
+        }
     }
 }
 
@@ -247,6 +255,8 @@ class CameraXWebcamStreamer(
     @Volatile private var currentPixelFormat: String = "h264"
     @Volatile private var torchEnabled: Boolean = false
     @Volatile private var zoomRatio: Float = 1.0f
+    @Volatile private var exposureIndex: Int = 0
+    @Volatile private var orientationLocked: Boolean = false
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var boundCamera: Camera? = null
@@ -290,7 +300,12 @@ class CameraXWebcamStreamer(
         preset: WebcamResolutionPreset? = null,
         torch: Boolean? = null,
         zoom: Double? = null,
-        explicitOrientationDeg: Int? = null
+        explicitOrientationDeg: Int? = null,
+        fps: Int? = null,
+        exposureCompensation: Int? = null,
+        focusNormX: Double? = null,
+        focusNormY: Double? = null,
+        orientationLock: Boolean? = null
     ) {
         var needsRebind = false
         if (cameraFacing != null) {
@@ -303,7 +318,18 @@ class CameraXWebcamStreamer(
         if (preset != null && preset != currentPreset) {
             currentPreset = preset
             currentBitrateKbps = preset.defaultBitrateKbps
+            currentFps = preset.defaultFps
             needsRebind = true
+        }
+        if (fps != null) {
+            val clampedFps = fps.coerceIn(15, 60)
+            if (clampedFps != currentFps) {
+                currentFps = clampedFps
+                needsRebind = true
+            }
+        }
+        if (orientationLock != null) {
+            orientationLocked = orientationLock
         }
         if (explicitOrientationDeg != null) {
             val q = WebcamFrameCodec.quantizeOrientation(explicitOrientationDeg)
@@ -319,8 +345,36 @@ class CameraXWebcamStreamer(
             zoomRatio = zoom.toFloat().coerceIn(1.0f, 8.0f)
             boundCamera?.cameraControl?.setZoomRatio(zoomRatio)
         }
+        if (exposureCompensation != null) {
+            exposureIndex = exposureCompensation
+            applyExposureLocked()
+        }
+        if (focusNormX != null && focusNormY != null) {
+            triggerAutoFocus(focusNormX.toFloat(), focusNormY.toFloat())
+        }
         if (needsRebind && running.get()) {
             bindCameraPipeline()
+        }
+    }
+
+    private fun applyExposureLocked() {
+        val cam = boundCamera ?: return
+        runCatching {
+            val range = cam.cameraInfo.exposureState.exposureCompensationRange
+            val clamped = exposureIndex.coerceIn(range.lower, range.upper)
+            cam.cameraControl.setExposureCompensationIndex(clamped)
+        }
+    }
+
+    private fun triggerAutoFocus(normX: Float, normY: Float) {
+        val cam = boundCamera ?: return
+        runCatching {
+            val factory = SurfaceOrientedMeteringPointFactory(1.0f, 1.0f)
+            val point = factory.createPoint(normX.coerceIn(0f, 1f), normY.coerceIn(0f, 1f))
+            val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+                .setAutoCancelDuration(4, java.util.concurrent.TimeUnit.SECONDS)
+                .build()
+            cam.cameraControl.startFocusAndMetering(action)
         }
     }
 
@@ -335,7 +389,7 @@ class CameraXWebcamStreamer(
             orientationListener?.disable()
             val listener = object : OrientationEventListener(appContext) {
                 override fun onOrientationChanged(orientation: Int) {
-                    if (orientation == ORIENTATION_UNKNOWN) return
+                    if (orientation == ORIENTATION_UNKNOWN || orientationLocked) return
                     val quantized = WebcamFrameCodec.quantizeOrientation(orientation)
                     if (currentOrientationDeg.getAndSet(quantized) != quantized) {
                         onOrientationChanged(quantized)

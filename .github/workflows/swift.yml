@@ -1,22 +1,45 @@
-# This workflow will build a Swift project
-# For more information see: https://docs.github.com/en/actions/automating-builds-and-tests/building-and-testing-swift
-
-name: Swift
+name: Swift (DroidLinkCore & macOS)
 
 on:
   push:
     branches: [ "main" ]
   pull_request:
     branches: [ "main" ]
+  workflow_dispatch:
+
+concurrency:
+  group: swift-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
-
-    runs-on: macos-latest
-
+  droidlink-core:
+    name: DroidLinkCore SwiftPM Tests
+    runs-on: macos-15
     steps:
-    - uses: actions/checkout@v4
-    - name: Build
-      run: swift build -v
-    - name: Run tests
-      run: swift test -v
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Swift toolchain
+        run: swift --version
+
+      - name: Build & Test DroidLinkCore
+        working-directory: DroidLinkCore
+        run: swift test --enable-code-coverage
+
+  macos-host:
+    name: macOS Host Build & Unit Tests
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build & Test macOS Swift package
+        working-directory: macos
+        run: swift test
+
+      - name: Compile CoreAudio HAL C11 Driver (syntax & warnings check)
+        working-directory: macos
+        run: |
+          clang -std=c11 -Wall -Wextra -fsyntax-only \
+            -I Sources/DroidLinkAudioDriver \
+            Sources/DroidLinkAudioDriver/DroidLinkAudioDriver.c

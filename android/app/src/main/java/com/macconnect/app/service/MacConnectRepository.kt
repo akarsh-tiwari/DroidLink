@@ -14,6 +14,9 @@ import com.droidlink.app.control.FindMacState
 import com.droidlink.app.input.WirelessTrackpadClient
 import com.droidlink.app.mirror.MirrorStreamUiState
 import com.droidlink.app.mirror.PendingMirrorStartRequest
+import com.droidlink.app.network.MultiNetworkUiState
+import com.droidlink.app.productivity.ContinuityV3UiState
+import com.droidlink.app.productivity.MacRemoteActionKind
 import com.droidlink.app.protocol.ClipboardFileHandlePayload
 import com.droidlink.app.protocol.InstalledAppInfo
 import com.droidlink.app.protocol.PinnedSnippetItem
@@ -133,6 +136,8 @@ class MacConnectRepository(context: Context) {
     val mirrorState: StateFlow<MirrorStreamUiState> get() = v2Bridge.zeroAdbMirror.streamState
     val mirrorAccessibilityReady: StateFlow<Boolean> get() = v2Bridge.zeroAdbMirror.accessibilityReady
     val pendingMirrorStartRequest: StateFlow<PendingMirrorStartRequest?> get() = v2Bridge.zeroAdbMirror.pendingStartRequest
+    val multiNetworkState: StateFlow<MultiNetworkUiState> get() = v2Bridge.multiNetwork.state
+    val continuityV3State: StateFlow<ContinuityV3UiState> get() = v2Bridge.continuityV3.uiState
     val wifiDirectCredentials: StateFlow<WifiDirectCredentials?> get() = networkMonitor.wifiDirectCredentials
     val wifiDirectError: StateFlow<String?> get() = networkMonitor.wifiDirectError
     val trackpadClient: WirelessTrackpadClient get() = v2Bridge.trackpadClient
@@ -148,12 +153,71 @@ class MacConnectRepository(context: Context) {
         v2Bridge.zeroAdbMirror.startWithProjectionConsent(resultCode, resultData)
     }
 
+    fun updateZeroAdbMirrorConfig(
+        fps: Int? = null,
+        bitrateBps: Int? = null,
+        includeAudio: Boolean? = null
+    ) {
+        v2Bridge.zeroAdbMirror.updateLiveMirrorConfig(
+            fps = fps,
+            bitrateBps = bitrateBps,
+            includeAudio = includeAudio
+        )
+    }
+
     fun stopZeroAdbMirror() {
         v2Bridge.zeroAdbMirror.stopMirroring()
     }
 
     fun dismissMirrorRequest() {
         v2Bridge.zeroAdbMirror.dismissPendingRequest()
+    }
+
+    fun refreshMultiNetwork() {
+        v2Bridge.multiNetwork.refreshLocalInterfaces(publishToPeer = true)
+    }
+
+    fun startLocalOnlyHotspot() {
+        v2Bridge.multiNetwork.startLocalOnlyHotspot()
+    }
+
+    fun stopLocalOnlyHotspot() {
+        v2Bridge.multiNetwork.stopLocalOnlyHotspot()
+    }
+
+    fun probeStunP2p() {
+        v2Bridge.multiNetwork.probeStunAndSignalP2p()
+    }
+
+    fun broadcastHandoffFromClipboard(): Boolean =
+        v2Bridge.continuityV3.broadcastHandoffFromClipboard()
+
+    fun resumeIncomingHandoff() {
+        v2Bridge.continuityV3.resumeIncomingHandoff()
+    }
+
+    fun dismissIncomingHandoff() {
+        v2Bridge.continuityV3.dismissIncomingHandoff()
+    }
+
+    fun triggerMacQuickAction(kind: MacRemoteActionKind) {
+        v2Bridge.continuityV3.triggerMacAction(kind)
+    }
+
+    fun setOtpBridgeEnabled(enabled: Boolean) {
+        v2Bridge.continuityV3.setOtpBridgeEnabled(enabled)
+    }
+
+    fun startFocusSession(minutes: Int = 25, phase: String = "focus", label: String = "Deep Focus") {
+        v2Bridge.continuityV3.startFocusSession(durationMinutes = minutes, label = label, phase = phase)
+    }
+
+    fun toggleFocusTimerPause() {
+        v2Bridge.continuityV3.toggleFocusTimerPause()
+    }
+
+    fun resetFocusTimer() {
+        v2Bridge.continuityV3.resetFocusTimer()
     }
 
     fun startWifiDirectHotspot() {
