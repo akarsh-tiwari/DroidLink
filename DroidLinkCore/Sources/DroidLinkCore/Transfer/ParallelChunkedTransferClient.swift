@@ -618,13 +618,13 @@ public final class ParallelChunkedTransferClient: ObservableObject, DroidLinkFea
                     if matches {
                         let urls = await MainActor.run { (inboundPartURLs[transferId], inboundFinalURLs[transferId], inboundOffers[transferId]) }
                         if let partURL = urls.0 {
-                            fileWriteLock.lock()
-                            if let handle = try? FileHandle(forWritingTo: partURL) {
-                                try? handle.seek(toOffset: UInt64(offsetBytes))
-                                handle.write(payload)
-                                try? handle.close()
+                            fileWriteLock.withLock {
+                                if let handle = try? FileHandle(forWritingTo: partURL) {
+                                    try? handle.seek(toOffset: UInt64(offsetBytes))
+                                    handle.write(payload)
+                                    try? handle.close()
+                                }
                             }
-                            fileWriteLock.unlock()
 
                             let verifiedTotal = store.markChunkVerified(
                                 transferId: transferId,

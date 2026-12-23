@@ -116,24 +116,20 @@ public final class MTLSWebSocketClient: DroidLinkTransportRouter, @unchecked Sen
     }
 
     public var state: MTLSConnectionState {
-        lock.lock()
-        defer { lock.unlock() }
-        return currentState
+        lock.withLock { currentState }
     }
 
     public var connectedPeerFingerprint: String {
-        lock.lock()
-        defer { lock.unlock() }
-        return observedPeerFingerprint
+        lock.withLock { observedPeerFingerprint }
     }
 
     public func connect(configuration: MTLSWebSocketConfiguration) {
         disconnect()
-        lock.lock()
-        activeConfig = configuration
-        observedPeerFingerprint = ""
-        currentState = .connecting(host: configuration.host, port: configuration.port)
-        lock.unlock()
+        lock.withLock {
+            activeConfig = configuration
+            observedPeerFingerprint = ""
+            currentState = .connecting(host: configuration.host, port: configuration.port)
+        }
         onStateChanged?(.connecting(host: configuration.host, port: configuration.port))
 
         guard let nwPort = NWEndpoint.Port(rawValue: configuration.port) else {
@@ -147,16 +143,17 @@ public final class MTLSWebSocketClient: DroidLinkTransportRouter, @unchecked Sen
             allowUnpinnedForPairing: configuration.allowUnpinnedForPairing,
             verifyQueue: queue
         ) { [weak self] fp in
-            self?.lock.lock()
-            self?.observedPeerFingerprint = fp
-            self?.lock.unlock()
+            guard let self else { return }
+            self.lock.withLock {
+                self.observedPeerFingerprint = fp
+            }
         }
 
         let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(configuration.host), port: nwPort)
         let conn = NWConnection(to: endpoint, using: params)
-        lock.lock()
-        self.connection = conn
-        lock.unlock()
+        lock.withLock {
+            self.connection = conn
+        }
 
         conn.stateUpdateHandler = { [weak self] nwState in
             guard let self else { return }
@@ -183,11 +180,12 @@ public final class MTLSWebSocketClient: DroidLinkTransportRouter, @unchecked Sen
 
     public func disconnect() {
         stopHeartbeat()
-        lock.lock()
-        let existing = connection
-        connection = nil
-        currentState = .disconnected
-        lock.unlock()
+        let existing: NWConnection? = lock.withLock {
+            let previous = connection
+            connection = nil
+            currentState = .disconnected
+            return previous
+        }
         existing?.stateUpdateHandler = nil
         existing?.cancel()
         onStateChanged?(.disconnected)
@@ -208,9 +206,7 @@ public final class MTLSWebSocketClient: DroidLinkTransportRouter, @unchecked Sen
     }
 
     public func sendRawTextData(_ data: Data) async throws {
-        lock.lock()
-        let conn = connection
-        lock.unlock()
+        let conn = lock.withLock { connection }
         guard let conn else {
             throw NSError(domain: "DroidLink.WS", code: 10, userInfo: [NSLocalizedDescriptionKey: "Not connected to Mac"])
         }
@@ -263,17 +259,17 @@ public final class MTLSWebSocketClient: DroidLinkTransportRouter, @unchecked Sen
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
                 guard let self, !Task.isCancelled else { break }
-                let seq: Int
                 let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                self.lock.lock()
-                self.pingSeq += 1
-                seq = self.pingSeq
-                self.pendingPingSentAtMs[seq] = nowMs
-                if self.pendingPingSentAtMs.count > 16 {
-                    self.pendingPingSentAtMs.removeAll()
-                    self.pendingPingSentAtMs[seq] = nowMs
+                let seq: Int = self.lock.withLock {
+                    self.pingSeq += 1
+                    let nextSeq = self.pingSeq
+                    self.pendingPingSentAtMs[nextSeq] = nowMs
+                    if self.pendingPingSentAtMs.count > 16 {
+                        self.pendingPingSentAtMs.removeAll()
+                        self.pendingPingSentAtMs[nextSeq] = nowMs
+                    }
+                    return nextSeq
                 }
-                self.lock.unlock()
                 try? await self.send(type: .ping, payload: PingPayload(seq: seq))
             }
         }
@@ -286,9 +282,7 @@ public final class MTLSWebSocketClient: DroidLinkTransportRouter, @unchecked Sen
 
     private func recordPong(seq: Int) {
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        lock.lock()
-        let sent = pendingPingSentAtMs.removeValue(forKey: seq)
-        lock.unlock()
+        let sent = lock.withLock { pendingPingSentAtMs.removeValue(forKey: seq) }
         if let sent {
             let rtt = max(1, Int(nowMs - sent))
             onLatencySampleMs?(rtt)
@@ -296,9 +290,9 @@ public final class MTLSWebSocketClient: DroidLinkTransportRouter, @unchecked Sen
     }
 
     private func transitionState(_ newState: MTLSConnectionState) {
-        lock.lock()
-        currentState = newState
-        lock.unlock()
+        lock.withLock {
+            currentState = newState
+        }
         onStateChanged?(newState)
     }
 }
@@ -338,29 +332,28 @@ public final class PinnedURLSessionWebSocketClient: NSObject, URLSessionDelegate
         config.timeoutIntervalForRequest = 12
         let urlSession = URLSession(configuration: config, delegate: self, delegateQueue: nil)
         let task = urlSession.webSocketTask(with: url)
-        lock.lock()
-        self.session = urlSession
-        self.webSocketTask = task
-        lock.unlock()
+        lock.withLock {
+            self.session = urlSession
+            self.webSocketTask = task
+        }
         task.resume()
         receiveLoop(task: task)
     }
 
     public func disconnect() {
-        lock.lock()
-        let task = webSocketTask
-        let sess = session
-        webSocketTask = nil
-        session = nil
-        lock.unlock()
+        let (task, sess): (URLSessionWebSocketTask?, URLSession?) = lock.withLock {
+            let currentTask = webSocketTask
+            let currentSession = session
+            webSocketTask = nil
+            session = nil
+            return (currentTask, currentSession)
+        }
         task?.cancel(with: .normalClosure, reason: nil)
         sess?.invalidateAndCancel()
     }
 
     public func sendText(_ text: String) async throws {
-        lock.lock()
-        let task = webSocketTask
-        lock.unlock()
+        let task = lock.withLock { webSocketTask }
         guard let task else {
             throw NSError(domain: "DroidLink.URLSessionWS", code: 1, userInfo: [NSLocalizedDescriptionKey: "WebSocket not connected"])
         }
@@ -395,9 +388,9 @@ public final class PinnedURLSessionWebSocketClient: NSObject, URLSessionDelegate
         let method = challenge.protectionSpace.authenticationMethod
         if method == NSURLAuthenticationMethodServerTrust, let trust = challenge.protectionSpace.serverTrust {
             if let fp = CertificatePinValidator.leafFingerprint(from: trust) {
-                lock.lock()
-                observedFingerprint = fp
-                lock.unlock()
+                lock.withLock {
+                    observedFingerprint = fp
+                }
             }
             if let expectedFingerprint, !expectedFingerprint.isEmpty {
                 if CertificatePinValidator.verify(trust: trust, expectedFingerprint: expectedFingerprint) {
