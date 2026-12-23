@@ -42,6 +42,8 @@ public struct DashboardWindowView: View {
     @ObservedObject private var appState: DroidLinkAppState
     @ObservedObject private var trustStore: DeviceTrustStore
     @ObservedObject private var reconnectEngine: AutoReconnectEngine
+    @ObservedObject private var fileSync: FileAndFolderSyncModule
+    @ObservedObject private var clipboard: ClipboardHistoryModule
 
     @State private var selectedSection: DashboardSection = .overview
     @State private var showPairingSheet: Bool = false
@@ -55,6 +57,8 @@ public struct DashboardWindowView: View {
         self.appState = appState
         self.trustStore = appState.trustStore
         self.reconnectEngine = appState.reconnectEngine
+        self.fileSync = appState.fileSync
+        self.clipboard = appState.clipboard
         self._selectedSection = State(initialValue: initialSection)
     }
 
@@ -413,8 +417,8 @@ public struct DashboardWindowView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     Text("Transfer & Continuity Preferences")
                         .font(.headline)
-                    Toggle("Auto-Accept Files from Trusted Paired Devices", isOn: $appState.fileSync.autoAcceptTrustedDevices)
-                    Toggle("Auto-Sync Clipboard Bidirectionally", isOn: $appState.clipboard.autoSyncEnabled)
+                    Toggle("Auto-Accept Files from Trusted Paired Devices", isOn: $fileSync.autoAcceptTrustedDevices)
+                    Toggle("Auto-Sync Clipboard Bidirectionally", isOn: $clipboard.autoSyncEnabled)
                     Text("Photo Backup Folder: ~/Pictures/DroidLink Backup")
                         .font(.caption)
                         .foregroundStyle(.secondary)

@@ -25,10 +25,10 @@ public enum VirtualMicDriverStatus: Equatable, Sendable {
 /// `DroidLinkAudio.driver` HAL plug-in (zero BlackHole dependency, #10).
 @MainActor
 public final class VirtualMicDriverManager: ObservableObject {
-    public static let driverBundleName = "DroidLinkAudio.driver"
-    public static let installDestinationPath = "/Library/Audio/Plug-Ins/HAL/DroidLinkAudio.driver"
-    public static let expectedDeviceUID = "com.droidlink.audio.virtualmic.device"
-    public static let expectedDeviceName = "DroidLink Virtual Mic"
+    nonisolated public static let driverBundleName = "DroidLinkAudio.driver"
+    nonisolated public static let installDestinationPath = "/Library/Audio/Plug-Ins/HAL/DroidLinkAudio.driver"
+    nonisolated public static let expectedDeviceUID = "com.droidlink.audio.virtualmic.device"
+    nonisolated public static let expectedDeviceName = "DroidLink Virtual Mic"
 
     @Published public private(set) var status: VirtualMicDriverStatus = .notInstalled
     @Published public private(set) var driverBundlePresentOnDisk: Bool = false

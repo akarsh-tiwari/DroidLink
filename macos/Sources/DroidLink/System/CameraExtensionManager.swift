@@ -29,8 +29,8 @@ public enum CameraExtensionStatus: Equatable, Sendable {
 /// via `OSSystemExtensionManager`, and writes decoded frames into the App Group shared memory IPC ring.
 @MainActor
 public final class CameraExtensionManager: NSObject, ObservableObject {
-    public static let extensionBundleId = "com.droidlink.macos.camera-extension"
-    public static let virtualCameraLocalizedName = "DroidLink Virtual Camera"
+    nonisolated public static let extensionBundleId = "com.droidlink.macos.camera-extension"
+    nonisolated public static let virtualCameraLocalizedName = "DroidLink Virtual Camera"
 
     @Published public private(set) var status: CameraExtensionStatus = .notInstalled
     @Published public private(set) var statusDetail: String = "Install the virtual camera extension so DroidLink appears in Zoom, Google Meet, Teams, and Photo Booth."

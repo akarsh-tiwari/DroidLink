@@ -30,10 +30,10 @@ public final class LocalWebCompanionServer: ObservableObject {
     @Published public private(set) var receivedFromIPhoneCount: Int = 0
     @Published public private(set) var connectedWebSocketClients: Int = 0
 
-    public static let webPort: UInt16 = 47980
-    private static let maxHeaderBytes = 64 * 1024
-    private static let maxApiJsonBodyBytes = 2 * 1024 * 1024
-    private static let streamChunkSize = 65_536
+    nonisolated public static let webPort: UInt16 = 47980
+    nonisolated private static let maxHeaderBytes = 64 * 1024
+    nonisolated private static let maxApiJsonBodyBytes = 2 * 1024 * 1024
+    nonisolated private static let streamChunkSize = 65_536
 
     private let macName: String
     private let downloadsDir: URL

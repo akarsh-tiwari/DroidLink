@@ -17,8 +17,8 @@ import VideoToolbox
 /// - Relays mouse/touch/drag/scroll/keyboard/navigation and live FPS/bitrate/audio config back to Android.
 @MainActor
 public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModule {
-    public static let frameMagicDLM3: UInt32 = 0x444C4D33 // "DLM3" H.264 video
-    public static let frameMagicDLA3: UInt32 = 0x444C4133 // "DLA3" 48kHz stereo PCM16 internal audio
+    nonisolated public static let frameMagicDLM3: UInt32 = 0x444C4D33 // "DLM3" H.264 video
+    nonisolated public static let frameMagicDLA3: UInt32 = 0x444C4133 // "DLA3" 48kHz stereo PCM16 internal audio
 
     @Published public private(set) var isListening: Bool = false
     @Published public private(set) var isStreaming: Bool = false

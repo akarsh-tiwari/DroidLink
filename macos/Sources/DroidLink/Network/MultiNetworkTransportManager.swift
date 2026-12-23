@@ -54,9 +54,9 @@ public struct StunReflexiveAddress: Equatable, Sendable {
 /// 4. P2P STUN/ICE UDP Hole-Punching (RFC 5389 STUN Binding + `p2p_ice_signal`)
 @MainActor
 public final class MultiNetworkTransportManager: ObservableObject, DroidLinkFeatureModule {
-    public static let defaultStunHost = "stun.l.google.com"
-    public static let defaultStunPort: UInt16 = 19302
-    private static let stunMagicCookie: UInt32 = 0x2112A442
+    nonisolated public static let defaultStunHost = "stun.l.google.com"
+    nonisolated public static let defaultStunPort: UInt16 = 19302
+    nonisolated private static let stunMagicCookie: UInt32 = 0x2112A442
 
     @Published public private(set) var activeMode: ZeroDevTransportMode = .wifiLanOrHotspot
     @Published public private(set) var usbTetheringIp: String?

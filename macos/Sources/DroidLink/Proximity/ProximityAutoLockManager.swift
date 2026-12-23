@@ -532,7 +532,7 @@ public final class ProximityAutoLockManager: ObservableObject, DroidLinkFeatureM
     private var evalTimer: Timer?
     private var screenObservers: [NSObjectProtocol] = []
 
-    private static let policyDefaultsKey = "com.droidlink.macos.proximity.autolock.policy.v25"
+    nonisolated private static let policyDefaultsKey = "com.droidlink.macos.proximity.autolock.policy.v25"
 
     public init(
         keychain: DroidLinkKeychain = .shared,

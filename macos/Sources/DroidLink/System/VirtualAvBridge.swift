@@ -71,8 +71,8 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
     /// Hook for external CoreMediaIO / preview consumers.
     public nonisolated(unsafe) var onDecodedVideoFrame: ((CVPixelBuffer, CMTime) -> Void)?
 
-    public static let mediaStreamPort: UInt16 = 47924
-    public static let v2MagicByte: UInt8 = 0xD2
+    nonisolated public static let mediaStreamPort: UInt16 = 47924
+    nonisolated public static let v2MagicByte: UInt8 = 0xD2
 
     private weak var router: DroidLinkTransportRouter?
     private let keychain: DroidLinkKeychain

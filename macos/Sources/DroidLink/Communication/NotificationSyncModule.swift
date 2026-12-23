@@ -33,11 +33,11 @@ public final class NotificationSyncModule: NSObject, ObservableObject, DroidLink
     private let hasValidBundle: Bool
     private var registeredCategories: [String: UNNotificationCategory] = [:]
 
-    private static let categoryReplyable = "DROIDLINK_NOTIF_REPLYABLE"
-    private static let categoryStandard = "DROIDLINK_NOTIF_STANDARD"
-    private static let actionReply = "DROIDLINK_ACTION_REPLY"
-    private static let actionDismiss = "DROIDLINK_ACTION_DISMISS"
-    private static let dynamicActionPrefix = "DROIDLINK_RICH_ACTION::"
+    nonisolated private static let categoryReplyable = "DROIDLINK_NOTIF_REPLYABLE"
+    nonisolated private static let categoryStandard = "DROIDLINK_NOTIF_STANDARD"
+    nonisolated private static let actionReply = "DROIDLINK_ACTION_REPLY"
+    nonisolated private static let actionDismiss = "DROIDLINK_ACTION_DISMISS"
+    nonisolated private static let dynamicActionPrefix = "DROIDLINK_RICH_ACTION::"
 
     public init(router: DroidLinkTransportRouter? = nil, directory: URL? = nil) {
         self.router = router
