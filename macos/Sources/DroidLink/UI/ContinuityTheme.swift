@@ -82,6 +82,11 @@ public struct ContinuityFloatingBannersBar: View {
     let deviceId: String
     @State private var dismissedScreenshotId: String?
 
+    public init(appState: DroidLinkAppState, deviceId: String) {
+        self.appState = appState
+        self.deviceId = deviceId
+    }
+
     public var body: some View {
         VStack(spacing: 8) {
             // 1. BLE Proximity Floating Pill
@@ -194,6 +199,18 @@ public struct ContinuityBentoOverviewGrid: View {
     let deviceId: String
     let onNavigate: (DashboardSection) -> Void
     let onOpenPairing: () -> Void
+
+    public init(
+        appState: DroidLinkAppState,
+        deviceId: String,
+        onNavigate: @escaping (DashboardSection) -> Void,
+        onOpenPairing: @escaping () -> Void
+    ) {
+        self.appState = appState
+        self.deviceId = deviceId
+        self.onNavigate = onNavigate
+        self.onOpenPairing = onOpenPairing
+    }
 
     public var body: some View {
         VStack(spacing: 14) {
@@ -398,8 +415,8 @@ public struct ContinuityBentoOverviewGrid: View {
     private var deviceHealthBentoCard: some View {
         let battery = appState.systemSync.phoneBatteryByDevice[deviceId]
         let storage = appState.systemSync.storageStatusByDevice[deviceId]
-        let usedFraction = (storage != nil && (storage?.totalBytes ?? 0) > 0)
-            ? Double(storage?.usedBytes ?? 0) / Double(storage?.totalBytes ?? 1)
+        let usedFraction = (storage != nil && (storage?.internalTotalBytes ?? 0) > 0)
+            ? Double(storage?.internalUsedBytes ?? 0) / Double(storage?.internalTotalBytes ?? 1)
             : 0.44
         return ContinuityBentoCard {
             VStack(alignment: .leading, spacing: 10) {
@@ -417,7 +434,7 @@ public struct ContinuityBentoOverviewGrid: View {
 
                 HStack {
                     Text(storage != nil
-                         ? "\(ByteCountFormatter.string(fromByteCount: storage!.freeBytes, countStyle: .file)) free"
+                         ? "\(ByteCountFormatter.string(fromByteCount: storage!.internalFreeBytes, countStyle: .file)) free"
                          : "Low-battery threshold < \(appState.systemSync.lowBatteryThresholdPercent)%")
                         .font(.caption2)
                         .foregroundStyle(.secondary)

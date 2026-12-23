@@ -413,7 +413,7 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
     public func handle(envelope: RawWireEnvelope) async {
         switch envelope.type {
         case .chunkedTransferOffer:
-            if let offer = try? ProtocolCodec.decodePayload(envelope, as: ChunkedTransferOfferPayload.self) {
+            if let offer = try? envelope.decodePayload(ChunkedTransferOfferPayload.self) {
                 if listener == nil { startServer() }
                 let finalURL = Self.resolveDestinationURL(
                     baseDirectory: downloadsDirectory,
@@ -475,12 +475,12 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
                 )
             }
         case .chunkedTransferAccept:
-            if let accept = try? ProtocolCodec.decodePayload(envelope, as: ChunkedTransferAcceptPayload.self),
+            if let accept = try? envelope.decodePayload(ChunkedTransferAcceptPayload.self),
                let cont = pendingAccepts.removeValue(forKey: accept.transferId) {
                 cont.resume(returning: accept)
             }
         case .chunkedTransferResumeQuery:
-            if let query = try? ProtocolCodec.decodePayload(envelope, as: ChunkedTransferResumeQueryPayload.self) {
+            if let query = try? envelope.decodePayload(ChunkedTransferResumeQueryPayload.self) {
                 let verified = Array(store.verifiedChunkIndices(for: query.transferId)).sorted()
                 let total = store.record(byId: query.transferId)?.totalChunks ?? 0
                 try? await router?.send(
@@ -494,11 +494,11 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
                 )
             }
         case .chunkedTransferPause:
-            if let p = try? ProtocolCodec.decodePayload(envelope, as: ChunkedTransferPausePayload.self), p.paused {
+            if let p = try? envelope.decodePayload(ChunkedTransferPausePayload.self), p.paused {
                 pauseTransfer(p.transferId, notifyPeer: false)
             }
         case .chunkedTransferComplete:
-            if let done = try? ProtocolCodec.decodePayload(envelope, as: ChunkedTransferCompletePayload.self),
+            if let done = try? envelope.decodePayload(ChunkedTransferCompletePayload.self),
                done.success, var rec = store.record(byId: done.transferId) {
                 rec.status = .completed
                 rec.bytesTransferred = rec.totalBytes
@@ -837,9 +837,9 @@ public struct ParallelTransferHistoryView: View {
 private final class OutboundTransferProgress {
     var bytesVerified: Int64
     var verifiedCount: Int
-    var record: ChunkedTransferRecord
+    var record: TransferHistoryRecord
 
-    init(bytesVerified: Int64, verifiedCount: Int, record: ChunkedTransferRecord) {
+    init(bytesVerified: Int64, verifiedCount: Int, record: TransferHistoryRecord) {
         self.bytesVerified = bytesVerified
         self.verifiedCount = verifiedCount
         self.record = record

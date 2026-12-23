@@ -1,62 +1,62 @@
 import CryptoKit
 import Foundation
 
-/// Canonical DroidLink Continuity Wire Protocol v1 models, shared byte-for-byte with Android.
-enum DroidLinkProtocol {
-    static let version = 2
-    static let maxSupportedVersion = 2
-    static let minCompatibleVersion = 1
-    static let bonjourServiceType = "_droidlink._tcp"
-    static let defaultControlPort: UInt16 = 47921
-    static let defaultTransferPort: UInt16 = 47922
-    static let udpBeaconPort: UInt16 = 47923
-    static let virtualWebcamPort: UInt16 = 47924
-    static let mirrorStreamPort: UInt16 = 47925
-    static let usbForwardedControlPort: Int = 47931
-    static let usbForwardedTransferPort: Int = 47932
+/// Canonical DroidLink Continuity Wire Protocol models, shared byte-for-byte with Android.
+public enum DroidLinkProtocol {
+    public static let version = 2
+    public static let maxSupportedVersion = 2
+    public static let minCompatibleVersion = 1
+    public static let bonjourServiceType = "_droidlink._tcp"
+    public static let defaultControlPort: UInt16 = 47921
+    public static let defaultTransferPort: UInt16 = 47922
+    public static let udpBeaconPort: UInt16 = 47923
+    public static let virtualWebcamPort: UInt16 = 47924
+    public static let mirrorStreamPort: UInt16 = 47925
+    public static let usbForwardedControlPort: Int = 47931
+    public static let usbForwardedTransferPort: Int = 47932
 
-    static let maxControlFrameBytes = 2 * 1024 * 1024
-    static let maxTransferHeaderBytes = 64 * 1024
-    static let maxClipboardImageBytes = 1_572_864
-    static let maxFilesPerOffer = 1000
-    static let fileChunkSize = 256 * 1024
+    public static let maxControlFrameBytes = 2 * 1024 * 1024
+    public static let maxTransferHeaderBytes = 64 * 1024
+    public static let maxClipboardImageBytes = 1_572_864
+    public static let maxFilesPerOffer = 1000
+    public static let fileChunkSize = 256 * 1024
 
-    enum Capability {
-        static let files = "files"
-        static let resume = "resume"
-        static let folders = "folders"
-        static let thumbnails = "thumbnails"
-        static let clipboardE2EE = "clipboard_e2ee"
-        static let notifications = "notifications"
-        static let calls = "calls"
-        static let sms = "sms"
-        static let battery = "battery"
-        static let virtualWebcamV2 = "virtual_webcam_v2"
-        static let bleProximityChipkaoV2 = "ble_proximity_chipkao_v2"
-        static let parallelChunkedTransferV2 = "parallel_chunked_transfer_v2"
-        static let chunkedTransferParallel = parallelChunkedTransferV2
-        static let multiHostPairingV2 = "multi_host_pairing_v2"
-        static let wirelessTrackpadV2 = "wireless_trackpad_v2"
-        static let reverseAudioV2 = "reverse_audio_v2"
-        static let nativeVirtualMicV2 = "native_virtual_mic_v2"
-        static let bleProximityAutoLockV2 = "ble_proximity_autolock_v2"
-        static let appNotificationFilterV2 = "app_notification_filter_v2"
-        static let richNotificationActionsV2 = "rich_notification_actions_v2"
-        static let callHistoryDialerV2 = "call_history_dialer_v2"
-        static let dndBidirectionalV2 = "dnd_bidirectional_v2"
-        static let storageDashboardV2 = "storage_dashboard_v2"
-        static let clipboardPinnedFileV2 = "clipboard_pinned_file_v2"
-        static let findMyMacV2 = "find_my_mac_v2"
-        static let screenshotAutoPushV2 = "screenshot_autopush_v2"
-        static let quickNotesV2 = "quick_notes_v2"
-        static let scheduledBackupV2 = "scheduled_backup_v2"
-        static let iosCompanionV2 = "ios_companion_v2"
-        static let zeroAdbMirrorV3 = "zero_adb_mirror_v3"
-        static let encryptedWebcamV3 = "encrypted_webcam_v3"
-        static let proMirror120FpsV3 = "pro_mirror_120fps_v3"
-        static let multiNetwork4ModeV3 = "multi_network_4mode_v3"
+    public enum Capability {
+        public static let files = "files"
+        public static let resume = "resume"
+        public static let folders = "folders"
+        public static let thumbnails = "thumbnails"
+        public static let clipboardE2EE = "clipboard_e2ee"
+        public static let notifications = "notifications"
+        public static let calls = "calls"
+        public static let sms = "sms"
+        public static let battery = "battery"
+        public static let virtualWebcamV2 = "virtual_webcam_v2"
+        public static let bleProximityChipkaoV2 = "ble_proximity_chipkao_v2"
+        public static let parallelChunkedTransferV2 = "parallel_chunked_transfer_v2"
+        public static let chunkedTransferParallel = parallelChunkedTransferV2
+        public static let multiHostPairingV2 = "multi_host_pairing_v2"
+        public static let wirelessTrackpadV2 = "wireless_trackpad_v2"
+        public static let reverseAudioV2 = "reverse_audio_v2"
+        public static let nativeVirtualMicV2 = "native_virtual_mic_v2"
+        public static let bleProximityAutoLockV2 = "ble_proximity_autolock_v2"
+        public static let appNotificationFilterV2 = "app_notification_filter_v2"
+        public static let richNotificationActionsV2 = "rich_notification_actions_v2"
+        public static let callHistoryDialerV2 = "call_history_dialer_v2"
+        public static let dndBidirectionalV2 = "dnd_bidirectional_v2"
+        public static let storageDashboardV2 = "storage_dashboard_v2"
+        public static let clipboardPinnedFileV2 = "clipboard_pinned_file_v2"
+        public static let findMyMacV2 = "find_my_mac_v2"
+        public static let screenshotAutoPushV2 = "screenshot_autopush_v2"
+        public static let quickNotesV2 = "quick_notes_v2"
+        public static let scheduledBackupV2 = "scheduled_backup_v2"
+        public static let iosCompanionV2 = "ios_companion_v2"
+        public static let zeroAdbMirrorV3 = "zero_adb_mirror_v3"
+        public static let encryptedWebcamV3 = "encrypted_webcam_v3"
+        public static let proMirror120FpsV3 = "pro_mirror_120fps_v3"
+        public static let multiNetwork4ModeV3 = "multi_network_4mode_v3"
 
-        static let defaultV2: [String] = [
+        public static let defaultV2: [String] = [
             files, resume, folders, thumbnails, clipboardE2EE,
             notifications, calls, sms, battery,
             virtualWebcamV2, bleProximityChipkaoV2,
@@ -72,10 +72,10 @@ enum DroidLinkProtocol {
             proMirror120FpsV3, multiNetwork4ModeV3
         ]
 
-        static let defaultMacCapabilities: [String] = defaultV2
+        public static let defaultMacCapabilities: [String] = defaultV2
     }
 
-    enum BinaryStatus: UInt8 {
+    public enum BinaryStatus: UInt8 {
         case rejected = 0
         case ready = 1
         case verifiedOK = 2
@@ -83,7 +83,7 @@ enum DroidLinkProtocol {
         case resumeOffset = 4
     }
 
-    enum MessageType: String, Codable {
+    public enum MessageType: String, Codable {
         case hello
         case helloAck = "hello_ack"
         case helloUntrusted = "hello_untrusted"
@@ -123,7 +123,7 @@ enum DroidLinkProtocol {
     }
 
     /// Deterministic 6-digit Short Authentication String (SAS) derived from both peers' X.509 SHA-256 fingerprints.
-    static func sasCode(fingerprintA: String, fingerprintB: String) -> String {
+    public static func sasCode(fingerprintA: String, fingerprintB: String) -> String {
         let a = fingerprintA.uppercased()
         let b = fingerprintB.uppercased()
         let ordered = a < b ? "\(a):\(b)" : "\(b):\(a)"
@@ -138,7 +138,7 @@ enum DroidLinkProtocol {
     }
 
     /// Computes HMAC-SHA256 proof over `clientFp:serverFp` using a one-time QR pairing token.
-    static func qrPairingProof(token: String, clientFingerprint: String, serverFingerprint: String) -> String {
+    public static func qrPairingProof(token: String, clientFingerprint: String, serverFingerprint: String) -> String {
         let key = SymmetricKey(data: Data(token.utf8))
         let message = "\(clientFingerprint.uppercased()):\(serverFingerprint.uppercased())"
         let mac = HMAC<SHA256>.authenticationCode(for: Data(message.utf8), using: key)

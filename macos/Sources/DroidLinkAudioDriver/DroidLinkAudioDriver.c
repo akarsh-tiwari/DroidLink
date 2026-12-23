@@ -92,7 +92,7 @@ static void DroidLink_EnsureShmMapped(DroidLinkDriverState* st) {
     }
 
     struct stat sb;
-    if (fstat(fd, &sb) != 0 || (size_t)sb.st_size < sizeof(DroidLinkMicSharedRing)) {
+    if (fstat(fd, &sb) != 0 || sb.st_size < 0 || (size_t)sb.st_size < sizeof(DroidLinkMicSharedRing)) {
         close(fd);
         return;
     }

@@ -1,125 +1,11 @@
+import DroidLinkCore
 import Foundation
 
-public enum ReverseAudioCodecKind: UInt8, Codable, Sendable {
-    case pcm16 = 1
-    case opus = 2
+public typealias ReverseAudioCodecKind = ReverseAudioCodec
 
-    public var wireName: String {
-        switch self {
-        case .pcm16: return "pcm16"
-        case .opus: return "opus"
-        }
-    }
-
-    public static func fromWireName(_ name: String) -> ReverseAudioCodecKind {
+public extension ReverseAudioCodec {
+    static func fromWireName(_ name: String) -> ReverseAudioCodec {
         name.lowercased() == "opus" ? .opus : .pcm16
-    }
-}
-
-public struct ReverseAudioPacket: Equatable, Sendable {
-    public let codec: ReverseAudioCodecKind
-    public let sequenceNumber: Int32
-    public let ptsUs: Int64
-    public let sampleRateHz: Int
-    public let channels: Int
-    public let flags: UInt8
-    public let payload: Data
-
-    public init(
-        codec: ReverseAudioCodecKind,
-        sequenceNumber: Int32,
-        ptsUs: Int64,
-        sampleRateHz: Int = 48_000,
-        channels: Int = 2,
-        flags: UInt8 = 0,
-        payload: Data
-    ) {
-        self.codec = codec
-        self.sequenceNumber = sequenceNumber
-        self.ptsUs = ptsUs
-        self.sampleRateHz = sampleRateHz
-        self.channels = channels
-        self.flags = flags
-        self.payload = payload
-    }
-}
-
-/// Byte-for-byte mirror of Android `ReverseAudioPacketCodec` (20-byte big-endian UDP framing).
-public enum ReverseAudioPacketCodec {
-    public static let magic: UInt8 = 0xD2
-    public static let headerSizeBytes: Int = 20
-    public static let maxPayloadBytes: Int = 8_192
-    public static let flagSilence: UInt8 = 1 << 0
-    public static let flagReset: UInt8 = 1 << 1
-
-    public static func encode(_ packet: ReverseAudioPacket) -> Data? {
-        guard packet.payload.count <= maxPayloadBytes, (1...2).contains(packet.channels) else {
-            return nil
-        }
-        let scaledRate = UInt16(max(80, min(1920, packet.sampleRateHz / 100)))
-        var data = Data(capacity: headerSizeBytes + packet.payload.count)
-        data.append(magic)
-        data.append(packet.codec.rawValue)
-
-        var seqBE = packet.sequenceNumber.bigEndian
-        withUnsafeBytes(of: &seqBE) { data.append(contentsOf: $0) }
-
-        var ptsBE = packet.ptsUs.bigEndian
-        withUnsafeBytes(of: &ptsBE) { data.append(contentsOf: $0) }
-
-        var rateBE = scaledRate.bigEndian
-        withUnsafeBytes(of: &rateBE) { data.append(contentsOf: $0) }
-
-        data.append(UInt8(packet.channels))
-        data.append(packet.flags)
-
-        var lenBE = UInt16(packet.payload.count).bigEndian
-        withUnsafeBytes(of: &lenBE) { data.append(contentsOf: $0) }
-
-        data.append(packet.payload)
-        return data
-    }
-
-    public static func decode(_ data: Data) -> ReverseAudioPacket? {
-        guard data.count >= headerSizeBytes else { return nil }
-        let base = data.startIndex
-        guard data[base] == magic,
-              let codec = ReverseAudioCodecKind(rawValue: data[base + 1]) else {
-            return nil
-        }
-
-        let seq = data.subdata(in: (base + 2)..<(base + 6)).withUnsafeBytes {
-            Int32(bigEndian: $0.loadUnaligned(as: Int32.self))
-        }
-        let ptsUs = data.subdata(in: (base + 6)..<(base + 14)).withUnsafeBytes {
-            Int64(bigEndian: $0.loadUnaligned(as: Int64.self))
-        }
-        let scaledRate = Int(data.subdata(in: (base + 14)..<(base + 16)).withUnsafeBytes {
-            UInt16(bigEndian: $0.loadUnaligned(as: UInt16.self))
-        })
-        let channels = Int(data[base + 16])
-        let flags = data[base + 17]
-        let payloadLen = Int(data.subdata(in: (base + 18)..<(base + 20)).withUnsafeBytes {
-            UInt16(bigEndian: $0.loadUnaligned(as: UInt16.self))
-        })
-
-        guard (1...2).contains(channels),
-              (80...1920).contains(scaledRate),
-              payloadLen <= maxPayloadBytes,
-              headerSizeBytes + payloadLen <= data.count else {
-            return nil
-        }
-
-        let payload = data.subdata(in: (base + headerSizeBytes)..<(base + headerSizeBytes + payloadLen))
-        return ReverseAudioPacket(
-            codec: codec,
-            sequenceNumber: seq,
-            ptsUs: ptsUs,
-            sampleRateHz: scaledRate * 100,
-            channels: channels,
-            flags: flags,
-            payload: payload
-        )
     }
 }
 
@@ -131,6 +17,24 @@ public struct AudioJitterBufferStats: Equatable, Sendable {
     public let underrunCount: Int
     public let packetLossCount: Int
     public let primed: Bool
+
+    public init(
+        bufferedPackets: Int,
+        jitterMs: Double,
+        droppedLatePackets: Int,
+        overflowDrops: Int,
+        underrunCount: Int,
+        packetLossCount: Int,
+        primed: Bool
+    ) {
+        self.bufferedPackets = bufferedPackets
+        self.jitterMs = jitterMs
+        self.droppedLatePackets = droppedLatePackets
+        self.overflowDrops = overflowDrops
+        self.underrunCount = underrunCount
+        self.packetLossCount = packetLossCount
+        self.primed = primed
+    }
 }
 
 /// Deterministic sequence-ordered jitter buffer matching Android `AudioJitterBuffer`.
