@@ -158,8 +158,9 @@ public final class ParallelChunkedTransferClient: ObservableObject, DroidLinkFea
         pausedTransfers.remove(transferId)
         cancelledTransfers.remove(transferId)
 
-        let task = Task { [weak self] in
-            await self?.runOutboundTransfer(
+        let task = Task<Void, Never> { [weak self] in
+            guard let self else { return }
+            await self.runOutboundTransfer(
                 transferId: transferId,
                 fileURL: fileURL,
                 mimeType: mimeType,

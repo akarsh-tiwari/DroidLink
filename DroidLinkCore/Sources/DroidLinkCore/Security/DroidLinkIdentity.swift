@@ -5,7 +5,7 @@ import Foundation
 import Security
 
 /// Represents the local device's ECDSA P-256 mutual-TLS identity.
-public struct DroidLinkIdentityMaterial: Sendable {
+public struct DroidLinkIdentityMaterial: @unchecked Sendable {
     public let deviceId: String
     public let secIdentity: SecIdentity?
     public let certificateDER: Data
