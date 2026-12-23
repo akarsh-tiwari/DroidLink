@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 
 /// DroidLink Android Storage Browser (`adb ls/push/pull` + Finder drag & drop file promises + DroidLink TLS fallback).
 @MainActor

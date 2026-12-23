@@ -45,7 +45,7 @@ public final class LocalWebCompanionServer: ObservableObject {
     private var listener: NWListener?
     private let serverQueue = DispatchQueue(label: "com.droidlink.macos.webcompanion", qos: .userInitiated)
     private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
-    private var cachedHtml: Data = Data()
+    private let cachedHtml: Data
 
     private let authLock = NSLock()
     private nonisolated(unsafe) var sessionToken: String = ""

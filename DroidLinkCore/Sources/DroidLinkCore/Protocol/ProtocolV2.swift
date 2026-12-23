@@ -231,7 +231,12 @@ public enum DroidLinkCrypto {
         let ordered = a < b ? "\(a):\(b)" : "\(b):\(a)"
         let digest = SHA256.hash(data: Data(ordered.utf8))
         let bytes = Array(digest)
-        let num = (UInt32(bytes[0]) << 24 | UInt32(bytes[1]) << 16 | UInt32(bytes[2]) << 8 | UInt32(bytes[3])) % 1_000_000
+        let b0: UInt32 = UInt32(bytes[0]) << 24
+        let b1: UInt32 = UInt32(bytes[1]) << 16
+        let b2: UInt32 = UInt32(bytes[2]) << 8
+        let b3: UInt32 = UInt32(bytes[3])
+        let rawNum: UInt32 = b0 | b1 | b2 | b3
+        let num: UInt32 = rawNum % 1_000_000
         return String(format: "%06u", num)
     }
 

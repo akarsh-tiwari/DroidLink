@@ -265,7 +265,7 @@ private final class QRScannerViewController: UIViewController, AVCaptureMetadata
     var onCodeScanned: ((String) -> Void)?
     var onError: ((String) -> Void)?
 
-    private let session = AVCaptureSession()
+    private nonisolated(unsafe) let session = AVCaptureSession()
     private var previewLayer: AVCaptureVideoPreviewLayer?
     private var hasDelivered = false
 

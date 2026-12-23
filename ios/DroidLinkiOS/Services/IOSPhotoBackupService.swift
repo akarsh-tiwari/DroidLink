@@ -1,6 +1,7 @@
 // Built with DroidLink by Vaibhav Tripathi.
 
 import BackgroundTasks
+import Combine
 import DroidLinkCore
 import Foundation
 import Network
@@ -91,7 +92,7 @@ public final class IOSPhotoBackupService: ObservableObject, DroidLinkFeatureModu
     ]
 
     private weak var router: DroidLinkTransportRouter?
-    private let pathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
+    private nonisolated(unsafe) let pathMonitor = NWPathMonitor(requiredInterfaceType: .wifi)
     private let monitorQueue = DispatchQueue(label: "com.droidlink.ios.backup.wifi", qos: .utility)
     private let storageDirectory: URL
 

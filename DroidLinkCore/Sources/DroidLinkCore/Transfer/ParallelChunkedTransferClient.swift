@@ -4,6 +4,9 @@ import CryptoKit
 import Foundation
 import Network
 import Security
+#if canImport(Combine)
+import Combine
+#endif
 
 /// Cross-platform parallel multi-stream mTLS chunked file transfer engine (4–6 concurrent TCP streams,
 /// 2–4 MB chunks, per-chunk SHA-256 verification, SQLite3 resume bitmap, live speed & ETA).
@@ -467,7 +470,7 @@ public final class ParallelChunkedTransferClient: ObservableObject, DroidLinkFea
 
         while let spec = workQueue.next() {
             let shouldStop = await MainActor.run {
-                pausedTransfers.contains(transferId) || cancelledTransfers.contains(transferId)
+                self.pausedTransfers.contains(transferId) || self.cancelledTransfers.contains(transferId)
             }
             if shouldStop || Task.isCancelled { return nil }
 
@@ -516,14 +519,14 @@ public final class ParallelChunkedTransferClient: ObservableObject, DroidLinkFea
                 )
 
                 await MainActor.run {
-                    if var rec = store.record(byId: transferId) {
+                    if var rec = self.store.record(byId: transferId) {
                         rec.bytesTransferred = verifiedBytes
                         rec.verifiedChunks = verifiedCount
                         rec.speedBytesPerSec = speedBps
                         rec.etaSeconds = eta
                         rec.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
-                        store.upsertRecord(rec)
-                        reloadHistory()
+                        self.store.upsertRecord(rec)
+                        self.reloadHistory()
                     }
                 }
             } catch {
@@ -594,19 +597,19 @@ public final class ParallelChunkedTransferClient: ObservableObject, DroidLinkFea
             defer { conn.cancel() }
             while !Task.isCancelled {
                 do {
-                    let magic = try await readExact(4, from: conn)
+                    let magic = try await self.readExact(4, from: conn)
                     guard magic == ChunkTransferPlanner.frameMagic else { break }
-                    let idLen = Int(try await readUInt16BE(from: conn))
-                    let idData = try await readExact(idLen, from: conn)
+                    let idLen = Int(try await self.readUInt16BE(from: conn))
+                    let idData = try await self.readExact(idLen, from: conn)
                     guard let transferId = String(data: idData, encoding: .utf8) else { break }
-                    let chunkIndex = Int(try await readInt32BE(from: conn))
-                    let offsetBytes = try await readInt64BE(from: conn)
-                    let lengthBytes = Int(try await readInt32BE(from: conn))
-                    let shaLen = Int(try await readUInt16BE(from: conn))
-                    let shaData = try await readExact(shaLen, from: conn)
+                    let chunkIndex = Int(try await self.readInt32BE(from: conn))
+                    let offsetBytes = try await self.readInt64BE(from: conn)
+                    let lengthBytes = Int(try await self.readInt32BE(from: conn))
+                    let shaLen = Int(try await self.readUInt16BE(from: conn))
+                    let shaData = try await self.readExact(shaLen, from: conn)
                     let expectedSha = String(data: shaData, encoding: .utf8) ?? ""
                     guard lengthBytes > 0, lengthBytes <= ChunkTransferPlanner.chunkSize4MB else { break }
-                    let payload = try await readExact(lengthBytes, from: conn)
+                    let payload = try await self.readExact(lengthBytes, from: conn)
                     let actualSha = ChunkTransferPlanner.sha256Hex(payload)
                     let matches = actualSha.caseInsensitiveCompare(expectedSha) == .orderedSame
 
@@ -616,9 +619,11 @@ public final class ParallelChunkedTransferClient: ObservableObject, DroidLinkFea
                     withUnsafeBytes(of: &idxBE) { ack.append(contentsOf: $0) }
 
                     if matches {
-                        let urls = await MainActor.run { (inboundPartURLs[transferId], inboundFinalURLs[transferId], inboundOffers[transferId]) }
+                        let urls = await MainActor.run {
+                            (self.inboundPartURLs[transferId], self.inboundFinalURLs[transferId], self.inboundOffers[transferId])
+                        }
                         if let partURL = urls.0 {
-                            fileWriteLock.withLock {
+                            self.fileWriteLock.withLock {
                                 if let handle = try? FileHandle(forWritingTo: partURL) {
                                     try? handle.seek(toOffset: UInt64(offsetBytes))
                                     handle.write(payload)
@@ -626,16 +631,16 @@ public final class ParallelChunkedTransferClient: ObservableObject, DroidLinkFea
                                 }
                             }
 
-                            let verifiedTotal = store.markChunkVerified(
+                            let verifiedTotal = self.store.markChunkVerified(
                                 transferId: transferId,
                                 chunkIndex: chunkIndex,
                                 offsetBytes: offsetBytes,
                                 lengthBytes: lengthBytes,
                                 sha256Hex: actualSha
                             )
-                            let verifiedCount = store.verifiedChunkIndices(for: transferId).count
+                            let verifiedCount = self.store.verifiedChunkIndices(for: transferId).count
                             await MainActor.run {
-                                if var rec = store.record(byId: transferId) {
+                                if var rec = self.store.record(byId: transferId) {
                                     rec.bytesTransferred = verifiedTotal
                                     rec.verifiedChunks = verifiedCount
                                     if let offer = urls.2, verifiedCount >= offer.totalChunks, let finalURL = urls.1 {
@@ -645,13 +650,13 @@ public final class ParallelChunkedTransferClient: ObservableObject, DroidLinkFea
                                         rec.etaSeconds = 0
                                     }
                                     rec.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
-                                    store.upsertRecord(rec)
-                                    reloadHistory()
+                                    self.store.upsertRecord(rec)
+                                    self.reloadHistory()
                                 }
                             }
                         }
                     }
-                    try await sendAll(ack, on: conn)
+                    try await self.sendAll(ack, on: conn)
                 } catch {
                     break
                 }
@@ -764,12 +769,12 @@ private final class ChunkWorkQueue: @unchecked Sendable {
     }
 
     func next() -> ChunkSpec? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard cursor < chunks.count else { return nil }
-        let item = chunks[cursor]
-        cursor += 1
-        return item
+        lock.withLock {
+            guard cursor < chunks.count else { return nil }
+            let item = chunks[cursor]
+            cursor += 1
+            return item
+        }
     }
 }
 
@@ -778,10 +783,10 @@ private final class LockedBool: @unchecked Sendable {
     private var value = false
 
     func setIfFalse() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        if value { return false }
-        value = true
-        return true
+        lock.withLock {
+            if value { return false }
+            value = true
+            return true
+        }
     }
 }

@@ -1,5 +1,7 @@
 import AVFoundation
 import AppKit
+import Combine
+import CoreImage
 import CoreMedia
 import CoreVideo
 import DroidLinkCore
@@ -50,7 +52,7 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
     private let videoAssembler = MirrorAvccSampleBufferAssembler()
     private let fallbackDecoder = MirrorH264HardwareDecoder()
     private let audioPlayer = MirrorInternalAudioPlayer()
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private nonisolated(unsafe) let ciContext = CIContext(options: [.useSoftwareRenderer: false])
 
     private let displayLayerLock = NSLock()
     private nonisolated(unsafe) weak var displayLayer: AVSampleBufferDisplayLayer?
@@ -598,19 +600,19 @@ private final class MirrorAvccSampleBufferAssembler: @unchecked Sendable {
     }
 
     private func createDisplaySampleBuffer(avcc: Data, formatDesc: CMVideoFormatDescription, ptsUs: Int64) -> CMSampleBuffer? {
-        var mutableAvcc = avcc
+        let byteCount = avcc.count
         var blockBuffer: CMBlockBuffer?
-        let status = mutableAvcc.withUnsafeMutableBytes { raw -> OSStatus in
+        let status = avcc.withUnsafeBytes { raw -> OSStatus in
             guard let base = raw.baseAddress else { return -1 }
             var buf: CMBlockBuffer?
             let s1 = CMBlockBufferCreateWithMemoryBlock(
                 allocator: kCFAllocatorDefault,
                 memoryBlock: nil,
-                blockLength: mutableAvcc.count,
+                blockLength: byteCount,
                 blockAllocator: kCFAllocatorDefault,
                 customBlockSource: nil,
                 offsetToData: 0,
-                dataLength: mutableAvcc.count,
+                dataLength: byteCount,
                 flags: 0,
                 blockBufferOut: &buf
             )
@@ -619,7 +621,7 @@ private final class MirrorAvccSampleBufferAssembler: @unchecked Sendable {
                 with: base,
                 blockBuffer: b,
                 offsetIntoDestination: 0,
-                dataLength: mutableAvcc.count
+                dataLength: byteCount
             )
             blockBuffer = b
             return s2
@@ -900,18 +902,19 @@ private final class MirrorH264HardwareDecoder: @unchecked Sendable {
         withUnsafeBytes(of: &lenBE) { avcc.append(contentsOf: $0) }
         avcc.append(nalu)
 
+        let byteCount = avcc.count
         var blockBuffer: CMBlockBuffer?
-        let status = avcc.withUnsafeMutableBytes { raw -> OSStatus in
+        let status = avcc.withUnsafeBytes { raw -> OSStatus in
             guard let base = raw.baseAddress else { return -1 }
             var buf: CMBlockBuffer?
             let s1 = CMBlockBufferCreateWithMemoryBlock(
                 allocator: kCFAllocatorDefault,
                 memoryBlock: nil,
-                blockLength: avcc.count,
+                blockLength: byteCount,
                 blockAllocator: kCFAllocatorDefault,
                 customBlockSource: nil,
                 offsetToData: 0,
-                dataLength: avcc.count,
+                dataLength: byteCount,
                 flags: 0,
                 blockBufferOut: &buf
             )
@@ -920,7 +923,7 @@ private final class MirrorH264HardwareDecoder: @unchecked Sendable {
                 with: base,
                 blockBuffer: b,
                 offsetIntoDestination: 0,
-                dataLength: avcc.count
+                dataLength: byteCount
             )
             blockBuffer = b
             return s2

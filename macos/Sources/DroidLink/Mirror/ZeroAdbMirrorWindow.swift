@@ -365,26 +365,22 @@ public struct ZeroAdbMirrorWindowView: View {
     private func handleFileDrop(providers: [NSItemProvider]) -> Bool {
         guard !providers.isEmpty else { return false }
         let group = DispatchGroup()
-        let urlLock = NSLock()
-        var urls: [URL] = []
+        let collector = LockedDropURLCollector()
 
         for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
             group.enter()
             provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
                 defer { group.leave() }
                 if let data = item as? Data, let url = URL(dataRepresentation: data, relativeTo: nil) {
-                    urlLock.lock()
-                    urls.append(url)
-                    urlLock.unlock()
+                    collector.append(url)
                 } else if let url = item as? URL {
-                    urlLock.lock()
-                    urls.append(url)
-                    urlLock.unlock()
+                    collector.append(url)
                 }
             }
         }
 
         group.notify(queue: .main) {
+            let urls = collector.snapshot()
             guard !urls.isEmpty else { return }
             receiver.notifyMirrorFileDrop(urls: urls)
             onDropFiles?(urls)
@@ -586,3 +582,21 @@ private final class InteractiveMirrorNSView: NSView {
         }
     }
 }
+
+private final class LockedDropURLCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var urls: [URL] = []
+
+    func append(_ url: URL) {
+        lock.withLock {
+            urls.append(url)
+        }
+    }
+
+    func snapshot() -> [URL] {
+        lock.withLock {
+            urls
+        }
+    }
+}
+

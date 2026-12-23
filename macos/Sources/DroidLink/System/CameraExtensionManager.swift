@@ -1,4 +1,5 @@
 import AVFoundation
+import Combine
 import CoreVideo
 import Foundation
 import SystemExtensions
@@ -20,6 +21,8 @@ public enum CameraExtensionStatus: Equatable, Sendable {
         case .failed(let msg): return "Error: \(msg)"
         }
     }
+
+    public var displayLabel: String { displayTitle }
 }
 
 /// Manages installation, upgrade, and deactivation of `com.droidlink.macos.camera-extension`

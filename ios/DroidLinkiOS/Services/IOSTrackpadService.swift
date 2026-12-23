@@ -1,5 +1,6 @@
 // Built with DroidLink by Vaibhav Tripathi.
 
+import Combine
 import DroidLinkCore
 import Foundation
 import Network
@@ -170,7 +171,7 @@ public final class IOSTrackpadService: ObservableObject, DroidLinkFeatureModule 
         self.udpConnection = conn
     }
 
-    private func receivePongLoop(on conn: NWConnection) {
+    private nonisolated func receivePongLoop(on conn: NWConnection) {
         conn.receiveMessage { [weak self] data, _, _, error in
             guard let self, error == nil else { return }
             if let data,

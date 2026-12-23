@@ -28,8 +28,8 @@ public final class WirelessTrackpadReceiver: ObservableObject, DroidLinkFeatureM
     private var udpListener: NWListener?
     private let ioQueue = DispatchQueue(label: "com.droidlink.macos.trackpad", qos: .userInteractive)
     private var activeConnections: [NWConnection] = []
-    private var pinchAccumulator: Float = 0
-    private var dragActive: Bool = false
+    private nonisolated(unsafe) var pinchAccumulator: Float = 0
+    private nonisolated(unsafe) var dragActive: Bool = false
     private let port: UInt16
 
     public init(router: DroidLinkTransportRouter? = nil, port: UInt16 = DroidLinkPorts.trackpadUdpPort) {

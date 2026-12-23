@@ -5,6 +5,7 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import Network
 import CryptoKit
+import Security
 
 public struct NearbyBeaconPacket: Codable, Sendable {
     public let v: Int

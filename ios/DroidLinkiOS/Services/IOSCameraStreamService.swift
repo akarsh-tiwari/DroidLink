@@ -1,6 +1,7 @@
 // Built with DroidLink by Vaibhav Tripathi.
 
 import AVFoundation
+import Combine
 import CoreMedia
 import CoreVideo
 import DroidLinkCore
@@ -63,7 +64,7 @@ public final class IOSCameraStreamService: NSObject, ObservableObject, DroidLink
     @Published public private(set) var liveFps: Double = 0
     @Published public private(set) var statusText: String = "Ready"
 
-    public let captureSession = AVCaptureSession()
+    public nonisolated(unsafe) let captureSession = AVCaptureSession()
     public let handledTypes: Set<MessageType> = [
         .avStreamConfig,
         .avStreamStop
@@ -72,7 +73,7 @@ public final class IOSCameraStreamService: NSObject, ObservableObject, DroidLink
     private weak var router: DroidLinkTransportRouter?
     private let captureQueue = DispatchQueue(label: "com.droidlink.ios.camera.capture", qos: .userInteractive)
     private let networkQueue = DispatchQueue(label: "com.droidlink.ios.camera.net", qos: .userInteractive)
-    private var videoOutput: AVCaptureVideoDataOutput?
+    private nonisolated(unsafe) var videoOutput: AVCaptureVideoDataOutput?
     private var compressionSession: VTCompressionSession?
     private var tcpConnection: NWConnection?
     private var audioEngine: AVAudioEngine?

@@ -137,6 +137,14 @@ public final class DroidLinkAppState: ObservableObject {
         return trustStore.device(for: id)
     }
 
+    public var activeContinuityPeerName: String? {
+        effectiveDevice?.deviceName
+    }
+
+    public var continuityConnected: Bool {
+        transportPillText(for: effectiveDeviceId).isConnected
+    }
+
     public func transportPillText(for deviceId: String?) -> (label: String, isConnected: Bool, isUsb: Bool) {
         guard let id = deviceId, let state = reconnectEngine.connectionStates[id] else {
             return ("Offline", false, false)

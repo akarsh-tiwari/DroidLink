@@ -1,6 +1,7 @@
 // Built with DroidLink by Vaibhav Tripathi.
 
 import AppKit
+import Combine
 import Foundation
 import IOKit.pwr_mgt
 import UserNotifications
@@ -39,7 +40,7 @@ public final class ContinuityV3Manager: ObservableObject, DroidLinkFeatureModule
     public var onAutoDndToggle: ((Bool) -> Void)?
 
     private weak var router: DroidLinkTransportRouter?
-    private var caffeineAssertionId: IOPMAssertionID = 0
+    private nonisolated(unsafe) var caffeineAssertionId: IOPMAssertionID = 0
     private var focusTickTimer: Timer?
     private var otpExpiryTimer: Timer?
 

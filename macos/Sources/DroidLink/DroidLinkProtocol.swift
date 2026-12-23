@@ -71,6 +71,8 @@ enum DroidLinkProtocol {
             iosCompanionV2, zeroAdbMirrorV3, encryptedWebcamV3,
             proMirror120FpsV3, multiNetwork4ModeV3
         ]
+
+        static let defaultMacCapabilities: [String] = defaultV2
     }
 
     enum BinaryStatus: UInt8 {
@@ -127,7 +129,11 @@ enum DroidLinkProtocol {
         let ordered = a < b ? "\(a):\(b)" : "\(b):\(a)"
         let digest = SHA256.hash(data: Data(ordered.utf8))
         let bytes = Array(digest)
-        let num = (UInt32(bytes[0]) << 24 | UInt32(bytes[1]) << 16 | UInt32(bytes[2]) << 8 | UInt32(bytes[3])) % 1_000_000
+        let b0 = UInt32(bytes[0]) << 24
+        let b1 = UInt32(bytes[1]) << 16
+        let b2 = UInt32(bytes[2]) << 8
+        let b3 = UInt32(bytes[3])
+        let num = (b0 | b1 | b2 | b3) % 1_000_000
         return String(format: "%06u", num)
     }
 
@@ -174,10 +180,13 @@ struct HelloPayload: Codable, Equatable {
 }
 
 public struct NegotiatedSessionCapabilities: Equatable, Sendable {
+    public static let v1Fallback = NegotiatedSessionCapabilities(negotiatedVersion: 1, activeCapabilities: [])
+
     public let negotiatedVersion: Int
     public let activeCapabilities: Set<String>
 
     public var protocolVersion: Int { negotiatedVersion }
+    public var capabilities: Set<String> { activeCapabilities }
 
     public init(negotiatedVersion: Int, activeCapabilities: Set<String>) {
         self.negotiatedVersion = negotiatedVersion
@@ -203,6 +212,20 @@ public enum ProtocolNegotiator {
         let shared = Set(localCapabilities).intersection(Set(peerCapabilities ?? []))
         let filtered: Set<String> = version < 2 ? shared.filter { !$0.hasSuffix("_v2") } : shared
         return NegotiatedSessionCapabilities(negotiatedVersion: version, activeCapabilities: filtered)
+    }
+
+    public static func negotiate(
+        localVersion: Int = DroidLinkProtocol.maxSupportedVersion,
+        localCapabilities: [String] = DroidLinkProtocol.Capability.defaultV2,
+        remoteVersion: Int?,
+        remoteCapabilities: [String]?
+    ) -> NegotiatedSessionCapabilities {
+        negotiate(
+            localVersion: localVersion,
+            peerVersion: remoteVersion,
+            localCapabilities: localCapabilities,
+            peerCapabilities: remoteCapabilities
+        )
     }
 }
 

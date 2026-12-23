@@ -1,7 +1,9 @@
+import Combine
 import Darwin
 import DroidLinkCore
 import Foundation
 import Network
+import Security
 import SystemConfiguration
 
 public enum ZeroDevTransportMode: String, CaseIterable, Sendable {
@@ -368,7 +370,11 @@ public final class MultiNetworkTransportManager: ObservableObject, DroidLinkFeat
         guard bytes.count >= 20, expectedTxId.count == 12 else { return nil }
         let msgType = (UInt16(bytes[0]) << 8) | UInt16(bytes[1])
         let msgLen = Int((UInt16(bytes[2]) << 8) | UInt16(bytes[3]))
-        let cookie = (UInt32(bytes[4]) << 24) | (UInt32(bytes[5]) << 16) | (UInt32(bytes[6]) << 8) | UInt32(bytes[7])
+        let c0 = UInt32(bytes[4]) << 24
+        let c1 = UInt32(bytes[5]) << 16
+        let c2 = UInt32(bytes[6]) << 8
+        let c3 = UInt32(bytes[7])
+        let cookie = c0 | c1 | c2 | c3
         guard msgType == 0x0101, cookie == stunMagicCookie else { return nil }
         guard Array(bytes[8..<20]) == expectedTxId else { return nil }
 

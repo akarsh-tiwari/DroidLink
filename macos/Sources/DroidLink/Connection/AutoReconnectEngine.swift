@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import Network
 import Security
@@ -220,14 +221,9 @@ public final class AutoReconnectEngine: ObservableObject, DroidLinkTransportRout
         connectionStates[deviceId] = .handshaking(endpoint: "\(host):\(port)")
 
         let established: Bool = await withCheckedContinuation { continuation in
-            var resumed = false
-            let lock = NSLock()
-
-            func finish(_ ok: Bool) {
-                lock.lock()
-                defer { lock.unlock() }
-                guard !resumed else { return }
-                resumed = true
+            let once = ReconnectContinuationOnceFlag()
+            let finish: @Sendable (Bool) -> Void = { ok in
+                guard once.tryClaim() else { return }
                 continuation.resume(returning: ok)
             }
 
@@ -679,3 +675,17 @@ public final class AutoReconnectEngine: ObservableObject, DroidLinkTransportRout
         return nil
     }
 }
+
+private final class ReconnectContinuationOnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func tryClaim() -> Bool {
+        lock.withLock {
+            guard !claimed else { return false }
+            claimed = true
+            return true
+        }
+    }
+}
+

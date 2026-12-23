@@ -7,6 +7,7 @@ import CoreMedia
 import CoreVideo
 import CoreImage
 import AVFoundation
+import DroidLinkCore
 import Security
 
 public enum WebcamResolutionPreset: String, CaseIterable, Identifiable, Sendable {
@@ -68,7 +69,7 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
     ]
 
     /// Hook for external CoreMediaIO / preview consumers.
-    public var onDecodedVideoFrame: ((CVPixelBuffer, CMTime) -> Void)?
+    public nonisolated(unsafe) var onDecodedVideoFrame: ((CVPixelBuffer, CMTime) -> Void)?
 
     public static let mediaStreamPort: UInt16 = 47924
     public static let v2MagicByte: UInt8 = 0xD2
@@ -80,7 +81,7 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
     private let mediaQueue = DispatchQueue(label: "com.droidlink.macos.avbridge", qos: .userInteractive)
     private let decoder = H264HardwareDecoder()
     private let audioRouter = PcmVirtualAudioPlayer()
-    private let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private nonisolated(unsafe) let ciContext = CIContext(options: [.useSoftwareRenderer: false])
     private var frameCounter = 0
     private var lastFpsTick = Date()
     private nonisolated(unsafe) var latestOrientationDeg: Int = 0

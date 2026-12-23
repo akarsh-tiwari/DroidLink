@@ -3,6 +3,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import Network
+import Security
 import UniformTypeIdentifiers
 
 /// UI model for a DroidLink AirDrop-grade file/folder transfer session (inbound or outbound).

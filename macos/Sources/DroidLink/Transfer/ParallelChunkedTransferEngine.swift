@@ -271,9 +271,12 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
         let streamCount = min(plan.parallelStreams, max(1, accept.maxParallelStreams))
         let workQueue = ChunkWorkQueue(specs: pendingSpecs)
         let startTime = Date()
-        var bytesVerified = alreadyVerified.reduce(Int64(0)) { $0 + Int64(plan.chunks[$1].lengthBytes) }
-        let initialBytes = bytesVerified
-        var verifiedCount = alreadyVerified.count
+        let initialBytes = alreadyVerified.reduce(Int64(0)) { $0 + Int64(plan.chunks[$1].lengthBytes) }
+        let progress = OutboundTransferProgress(
+            bytesVerified: initialBytes,
+            verifiedCount: alreadyVerified.count,
+            record: record
+        )
         var networkFailed = false
 
         guard let identityInfo = try? keychain.ensureIdentity(),
@@ -286,26 +289,26 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
             candidateHosts.append(h)
         }
         if candidateHosts.isEmpty {
-            record.status = .failed
-            record.errorMessage = "Android Wi-Fi IP unavailable — reconnect and retry"
-            store.upsertRecord(record)
+            progress.record.status = .failed
+            progress.record.errorMessage = "Android Wi-Fi IP unavailable — reconnect and retry"
+            store.upsertRecord(progress.record)
             reloadHistory()
             return
         }
 
-        let failureReasonLock = NSLock()
-        var firstFailureReason: String?
+        let failureReasonBox = LockedFirstFailureReason()
+        let hostsSnapshot = candidateHosts
 
         await withTaskGroup(of: Bool.self) { group in
             for _ in 0..<streamCount {
                 group.addTask { [weak self] in
                     guard let self else { return false }
                     var activeConn: NWConnection?
-                    for hostCandidate in candidateHosts {
+                    for hostCandidate in hostsSnapshot {
                         let tls = DroidLinkSessionManager.makeTLSParameters(secIdentity: secIdentity, peerCertBox: nil, isServer: false)
                         let tcp = NWProtocolTCP.Options()
                         tcp.noDelay = true
-                        let timeoutSec: Double = (hostCandidate == "127.0.0.1" && candidateHosts.count > 1) ? 2.5 : 10.0
+                        let timeoutSec: Double = (hostCandidate == "127.0.0.1" && hostsSnapshot.count > 1) ? 2.5 : 10.0
                         let attempt = NWConnection(to: .hostPort(host: NWEndpoint.Host(hostCandidate), port: nwPort), using: NWParameters(tls: tls, tcp: tcp))
                         if await Self.awaitConnectionReady(attempt, timeoutSeconds: timeoutSec) {
                             activeConn = attempt
@@ -314,11 +317,7 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
                         attempt.cancel()
                     }
                     guard let conn = activeConn else {
-                        failureReasonLock.lock()
-                        if firstFailureReason == nil {
-                            firstFailureReason = "Timed out connecting to \(candidateHosts.joined(separator: ", ")):\(accept.dataPort) (10s)"
-                        }
-                        failureReasonLock.unlock()
+                        failureReasonBox.setIfNil("Timed out connecting to \(hostsSnapshot.joined(separator: ", ")):\(accept.dataPort) (10s)")
                         return false
                     }
                     defer { conn.cancel() }
@@ -343,11 +342,7 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
                             )
                             let ok = await Self.sendFrameAndReadAck(conn: conn, frame: frame, expectedIndex: spec.index)
                             guard ok else {
-                                failureReasonLock.lock()
-                                if firstFailureReason == nil {
-                                    firstFailureReason = "Chunk \(spec.index) write/ACK timed out (10s) — tap Retry"
-                                }
-                                failureReasonLock.unlock()
+                                failureReasonBox.setIfNil("Chunk \(spec.index) write/ACK timed out (10s) — tap Retry")
                                 return false
                             }
 
@@ -360,17 +355,17 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
                             )
 
                             await MainActor.run {
-                                bytesVerified += Int64(spec.lengthBytes)
-                                verifiedCount += 1
+                                progress.bytesVerified += Int64(spec.lengthBytes)
+                                progress.verifiedCount += 1
                                 let elapsed = max(0.05, Date().timeIntervalSince(startTime))
-                                let speed = Int64(Double(bytesVerified - initialBytes) / elapsed)
-                                let eta = ChunkTransferPlanner.computeEtaSeconds(remainingBytes: totalBytes - bytesVerified, speedBytesPerSec: speed)
-                                record.bytesTransferred = bytesVerified
-                                record.verifiedChunks = verifiedCount
-                                record.speedBytesPerSec = speed
-                                record.etaSeconds = eta
-                                record.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
-                                self.store.upsertRecord(record)
+                                let speed = Int64(Double(progress.bytesVerified - initialBytes) / elapsed)
+                                let eta = ChunkTransferPlanner.computeEtaSeconds(remainingBytes: totalBytes - progress.bytesVerified, speedBytesPerSec: speed)
+                                progress.record.bytesTransferred = progress.bytesVerified
+                                progress.record.verifiedChunks = progress.verifiedCount
+                                progress.record.speedBytesPerSec = speed
+                                progress.record.etaSeconds = eta
+                                progress.record.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
+                                self.store.upsertRecord(progress.record)
                                 self.reloadHistory()
                             }
                         } catch {
@@ -386,22 +381,20 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
         }
 
         if pausedTransfers.contains(transferId) || networkFailed {
-            record.status = .paused
-            record.speedBytesPerSec = 0
-            record.etaSeconds = 0
-            failureReasonLock.lock()
-            let errMsg = firstFailureReason
-            failureReasonLock.unlock()
-            record.errorMessage = networkFailed ? (errMsg ?? "Transfer timed out (10s) — tap Retry to resume") : "Paused"
-            store.upsertRecord(record)
-        } else if verifiedCount >= plan.chunks.count {
-            record.status = .completed
-            record.bytesTransferred = totalBytes
-            record.verifiedChunks = plan.chunks.count
-            record.speedBytesPerSec = 0
-            record.etaSeconds = 0
-            record.errorMessage = nil
-            store.upsertRecord(record)
+            progress.record.status = .paused
+            progress.record.speedBytesPerSec = 0
+            progress.record.etaSeconds = 0
+            let errMsg = failureReasonBox.get()
+            progress.record.errorMessage = networkFailed ? (errMsg ?? "Transfer timed out (10s) — tap Retry to resume") : "Paused"
+            store.upsertRecord(progress.record)
+        } else if progress.verifiedCount >= plan.chunks.count {
+            progress.record.status = .completed
+            progress.record.bytesTransferred = totalBytes
+            progress.record.verifiedChunks = plan.chunks.count
+            progress.record.speedBytesPerSec = 0
+            progress.record.etaSeconds = 0
+            progress.record.errorMessage = nil
+            store.upsertRecord(progress.record)
             try? await router?.send(
                 type: .chunkedTransferComplete,
                 payload: ChunkedTransferCompletePayload(
@@ -555,13 +548,13 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
                     continue
                 }
 
-                fileWriteLock.lock()
-                if let fh = try? FileHandle(forWritingTo: partURL) {
-                    try? fh.seek(toOffset: UInt64(offsetBytes))
-                    fh.write(payload)
-                    try? fh.close()
+                fileWriteLock.withLock {
+                    if let fh = try? FileHandle(forWritingTo: partURL) {
+                        try? fh.seek(toOffset: UInt64(offsetBytes))
+                        fh.write(payload)
+                        try? fh.close()
+                    }
                 }
-                fileWriteLock.unlock()
 
                 let totalVerified = store.markChunkVerified(
                     transferId: transferId,
@@ -604,13 +597,9 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
 
     private nonisolated static func awaitConnectionReady(_ conn: NWConnection, timeoutSeconds: Double = 10.0) async -> Bool {
         await withCheckedContinuation { cont in
-            let resumed = NSLock()
-            var done = false
-            func finish(_ value: Bool) {
-                resumed.lock()
-                defer { resumed.unlock() }
-                guard !done else { return }
-                done = true
+            let once = TransferContinuationOnceFlag()
+            let finish: @Sendable (Bool) -> Void = { value in
+                guard once.tryClaim() else { return }
                 if !value { conn.cancel() }
                 cont.resume(returning: value)
             }
@@ -634,13 +623,9 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
 
     private nonisolated static func sendFrameAndReadAck(conn: NWConnection, frame: Data, expectedIndex: Int, timeoutSeconds: Double = 10.0) async -> Bool {
         let sent: Bool = await withCheckedContinuation { cont in
-            let lock = NSLock()
-            var done = false
-            func finish(_ ok: Bool) {
-                lock.lock()
-                defer { lock.unlock() }
-                guard !done else { return }
-                done = true
+            let once = TransferContinuationOnceFlag()
+            let finish: @Sendable (Bool) -> Void = { ok in
+                guard once.tryClaim() else { return }
                 if !ok { conn.cancel() }
                 cont.resume(returning: ok)
             }
@@ -663,13 +648,9 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
         var idxBE = Int32(chunkIndex).bigEndian
         withUnsafeBytes(of: &idxBE) { data.append(contentsOf: $0) }
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-            let lock = NSLock()
-            var done = false
-            func finish() {
-                lock.lock()
-                defer { lock.unlock() }
-                guard !done else { return }
-                done = true
+            let once = TransferContinuationOnceFlag()
+            let finish: @Sendable () -> Void = {
+                guard once.tryClaim() else { return }
                 cont.resume()
             }
             conn.send(content: data, completion: .contentProcessed { _ in finish() })
@@ -684,13 +665,9 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
         while buffer.count < length {
             let needed = length - buffer.count
             let chunk: Data? = await withCheckedContinuation { cont in
-                let lock = NSLock()
-                var done = false
-                func finish(_ data: Data?) {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    guard !done else { return }
-                    done = true
+                let once = TransferContinuationOnceFlag()
+                let finish: @Sendable (Data?) -> Void = { data in
+                    guard once.tryClaim() else { return }
                     if data == nil { conn.cancel() }
                     cont.resume(returning: data)
                 }
@@ -855,3 +832,49 @@ public struct ParallelTransferHistoryView: View {
         .background(RoundedRectangle(cornerRadius: 14).fill(Color(nsColor: .controlBackgroundColor)))
     }
 }
+
+@MainActor
+private final class OutboundTransferProgress {
+    var bytesVerified: Int64
+    var verifiedCount: Int
+    var record: ChunkedTransferRecord
+
+    init(bytesVerified: Int64, verifiedCount: Int, record: ChunkedTransferRecord) {
+        self.bytesVerified = bytesVerified
+        self.verifiedCount = verifiedCount
+        self.record = record
+    }
+}
+
+private final class LockedFirstFailureReason: @unchecked Sendable {
+    private let lock = NSLock()
+    private var message: String?
+
+    func setIfNil(_ reason: String) {
+        lock.withLock {
+            if message == nil {
+                message = reason
+            }
+        }
+    }
+
+    func get() -> String? {
+        lock.withLock {
+            message
+        }
+    }
+}
+
+private final class TransferContinuationOnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var claimed = false
+
+    func tryClaim() -> Bool {
+        lock.withLock {
+            guard !claimed else { return false }
+            claimed = true
+            return true
+        }
+    }
+}
+

@@ -3,23 +3,45 @@ import Foundation
 import Security
 
 /// Represents a paired & trusted Android device persisted locally by DroidLink.
-struct TrustedAndroidDevice: Codable, Equatable, Identifiable {
-    var deviceId: String
-    var name: String
-    var model: String
-    var certFingerprint: String // 64-char uppercase SHA-256 of DER X.509 certificate
-    var lastKnownIP: String?
-    var controlPort: Int
-    var transferPort: Int
-    var pairedAt: Date
-    var lastSeenAt: Date
+public struct TrustedAndroidDevice: Codable, Equatable, Identifiable, Sendable {
+    public var deviceId: String
+    public var name: String
+    public var model: String
+    public var certFingerprint: String // 64-char uppercase SHA-256 of DER X.509 certificate
+    public var lastKnownIP: String?
+    public var controlPort: Int
+    public var transferPort: Int
+    public var pairedAt: Date
+    public var lastSeenAt: Date
 
-    var id: String { deviceId }
-    var deviceName: String { name }
-    var wsPort: Int { controlPort }
-    var filePort: Int { transferPort }
-    var pinnedCertSha256: String { certFingerprint }
-    var lastConnectedAt: Date { lastSeenAt }
+    public init(
+        deviceId: String,
+        name: String,
+        model: String,
+        certFingerprint: String,
+        lastKnownIP: String?,
+        controlPort: Int,
+        transferPort: Int,
+        pairedAt: Date,
+        lastSeenAt: Date
+    ) {
+        self.deviceId = deviceId
+        self.name = name
+        self.model = model
+        self.certFingerprint = certFingerprint
+        self.lastKnownIP = lastKnownIP
+        self.controlPort = controlPort
+        self.transferPort = transferPort
+        self.pairedAt = pairedAt
+        self.lastSeenAt = lastSeenAt
+    }
+
+    public var id: String { deviceId }
+    public var deviceName: String { name }
+    public var wsPort: Int { controlPort }
+    public var filePort: Int { transferPort }
+    public var pinnedCertSha256: String { certFingerprint }
+    public var lastConnectedAt: Date { lastSeenAt }
 }
 
 private struct StoredLocalIdentityRecord: Codable {
@@ -35,8 +57,8 @@ private protocol AppKeychainProvider {
 
 /// Manages DroidLink's local TLS ECDSA P-256 identity, self-signed X.509 certificate,
 /// and trusted Android device certificates with ad-hoc code-signing compatibility.
-final class DroidLinkKeychain: @unchecked Sendable {
-    static let shared = DroidLinkKeychain()
+public final class DroidLinkKeychain: @unchecked Sendable {
+    public static let shared = DroidLinkKeychain()
 
     private let identityLabel = "com.droidlink.macos.tls-identity.v2"
     private let defaultsTrustedKey = "com.droidlink.macos.trustedDevices.v121"
@@ -45,9 +67,9 @@ final class DroidLinkKeychain: @unchecked Sendable {
     private let usesDefaultStorage: Bool
 
     private var cachedIdentity: (secIdentity: SecIdentity, certDER: Data, fingerprint: String)?
-    private(set) var lastIdentityError: String?
+    public private(set) var lastIdentityError: String?
 
-    init(customStorageDirectory: URL? = nil) {
+    public init(customStorageDirectory: URL? = nil) {
         if let customStorageDirectory {
             self.storageDir = customStorageDirectory
             self.usesDefaultStorage = false
@@ -74,14 +96,14 @@ final class DroidLinkKeychain: @unchecked Sendable {
 
     // MARK: Persistent Device ID
 
-    var localDeviceId: String {
+    public var localDeviceId: String {
         lock.lock(); defer { lock.unlock() }
         return loadOrCreateIdentityRecordLocked().deviceId
     }
 
     // MARK: Trusted Android Devices (0600 Protected Store)
 
-    func loadTrustedDevices() -> [TrustedAndroidDevice] {
+    public func loadTrustedDevices() -> [TrustedAndroidDevice] {
         lock.lock(); defer { lock.unlock() }
         return loadTrustedDevicesLocked()
     }
@@ -104,7 +126,7 @@ final class DroidLinkKeychain: @unchecked Sendable {
     }
 
     /// Cleanly saves or overwrites a paired device record (updating old pinned certificates on re-pair or app reinstall).
-    func saveTrustedDevice(_ device: TrustedAndroidDevice) {
+    public func saveTrustedDevice(_ device: TrustedAndroidDevice) {
         lock.lock(); defer { lock.unlock() }
         var current = loadTrustedDevicesLocked()
         current.removeAll { existing in
@@ -119,7 +141,7 @@ final class DroidLinkKeychain: @unchecked Sendable {
         persistTrustedDevicesLocked(current)
     }
 
-    func updateLastSeen(deviceId: String, ip: String?, controlPort: Int?, transferPort: Int?) {
+    public func updateLastSeen(deviceId: String, ip: String?, controlPort: Int?, transferPort: Int?) {
         lock.lock(); defer { lock.unlock() }
         var current = loadTrustedDevicesLocked()
         guard let idx = current.firstIndex(where: { $0.deviceId == deviceId }) else { return }
@@ -130,7 +152,7 @@ final class DroidLinkKeychain: @unchecked Sendable {
         persistTrustedDevicesLocked(current)
     }
 
-    func revokeTrustedDevice(deviceId: String) {
+    public func revokeTrustedDevice(deviceId: String) {
         lock.lock(); defer { lock.unlock() }
         var current = loadTrustedDevicesLocked()
         current.removeAll { $0.deviceId == deviceId }
@@ -138,7 +160,7 @@ final class DroidLinkKeychain: @unchecked Sendable {
     }
 
     /// Wipes all trusted device records cleanly for "Reset & Re-Pair".
-    func resetAllTrustedDevices() {
+    public func resetAllTrustedDevices() {
         lock.lock(); defer { lock.unlock() }
         try? FileManager.default.removeItem(at: trustedDevicesFileURL)
         if usesDefaultStorage {
@@ -146,12 +168,12 @@ final class DroidLinkKeychain: @unchecked Sendable {
         }
     }
 
-    func isTrusted(fingerprint: String) -> TrustedAndroidDevice? {
+    public func isTrusted(fingerprint: String) -> TrustedAndroidDevice? {
         let target = fingerprint.uppercased()
         return loadTrustedDevices().first { $0.certFingerprint.uppercased() == target }
     }
 
-    func trustedDevice(byId deviceId: String) -> TrustedAndroidDevice? {
+    public func trustedDevice(byId deviceId: String) -> TrustedAndroidDevice? {
         loadTrustedDevices().first { $0.deviceId == deviceId }
     }
 
@@ -172,7 +194,7 @@ final class DroidLinkKeychain: @unchecked Sendable {
 
     // MARK: TLS ECDSA P-256 Identity + X.509 Certificate
 
-    func ensureIdentity() throws -> (secIdentity: SecIdentity, certDER: Data, fingerprint: String) {
+    public func ensureIdentity() throws -> (secIdentity: SecIdentity, certDER: Data, fingerprint: String) {
         lock.lock(); defer { lock.unlock() }
         if let cachedIdentity { return cachedIdentity }
 
@@ -186,7 +208,7 @@ final class DroidLinkKeychain: @unchecked Sendable {
         return try materializeSecIdentityLocked(from: (record, p256Key, certDER))
     }
 
-    static func sha256Fingerprint(ofDER der: Data) -> String {
+    public static func sha256Fingerprint(ofDER der: Data) -> String {
         SHA256.hash(data: der).map { String(format: "%02X", $0) }.joined()
     }
 

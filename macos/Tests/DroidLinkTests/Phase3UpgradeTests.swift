@@ -18,9 +18,22 @@ private final class RecordingV2Router: DroidLinkTransportRouter, @unchecked Send
         payload: P,
         toDeviceId targetDeviceId: String?
     ) async throws {
-        lock.lock()
-        _sentTypes.append(type)
-        lock.unlock()
+        lock.withLock {
+            _sentTypes.append(type)
+        }
+    }
+}
+
+private final class LockedBoolRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [Bool] = []
+
+    func append(_ value: Bool) {
+        lock.withLock { values.append(value) }
+    }
+
+    var isEmpty: Bool {
+        lock.withLock { values.isEmpty }
     }
 }
 
@@ -141,7 +154,7 @@ private final class FakeAudioController: SystemAudioVolumeControlling, @unchecke
 
 @Test @MainActor func systemSyncModuleEnforcesDndDirectionDeduplicatesLowBatteryAndStoresStorageTelemetry() async throws {
     let router = RecordingV2Router()
-    var shortcutInvocations: [Bool] = []
+    let shortcutInvocations = LockedBoolRecorder()
     let module = SystemSyncModule(router: router) { enabled in
         shortcutInvocations.append(enabled)
     }

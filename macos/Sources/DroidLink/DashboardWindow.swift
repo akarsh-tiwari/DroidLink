@@ -477,7 +477,7 @@ public struct DashboardWindowView: View {
     private var sidebarFooter: some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text("DroidLink 2.5")
+                Text("DroidLink 3.0")
                     .font(.caption.weight(.semibold))
                 Text("\(trustStore.pairedDevices.count) paired device(s)")
                     .font(.caption2)

@@ -1,5 +1,6 @@
 // Built with DroidLink by Vaibhav Tripathi.
 
+import Combine
 import DroidLinkCore
 import Foundation
 import UIKit
@@ -112,6 +113,15 @@ public final class IOSClipboardService: ObservableObject, DroidLinkFeatureModule
               let text = UIPasteboard.general.string,
               !text.isEmpty,
               logic.shouldPushLocalText(text) else {
+            return
+        }
+        pushTextToMac(text)
+    }
+
+    public func pushCurrentClipboard() {
+        guard UIPasteboard.general.hasStrings,
+              let text = UIPasteboard.general.string,
+              !text.isEmpty else {
             return
         }
         pushTextToMac(text)
