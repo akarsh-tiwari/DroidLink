@@ -14,6 +14,17 @@ if [ -z "${DEVELOPER_DIR:-}" ] && [ -d "/Applications/Xcode.app/Contents/Develop
         export DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer"
         echo "ℹ️  Using Xcode toolchain ($DEVELOPER_DIR) for SwiftUI macros."
     fi
+elif [ -z "${SDKROOT:-}" ]; then
+    ACTIVE_DEV_DIR="${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)}"
+    DEFAULT_SDK="$(xcrun --sdk macosx --show-sdk-path 2>/dev/null || true)"
+    RESOLVED_SDK="$(cd -P "$DEFAULT_SDK" 2>/dev/null && pwd || echo "$DEFAULT_SDK")"
+    if [[ "$ACTIVE_DEV_DIR" == "/Library/Developer/CommandLineTools"* ]] \
+        && [[ "$(basename "$RESOLVED_SDK")" == MacOSX27* ]] \
+        && [ ! -e "$ACTIVE_DEV_DIR/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib" ] \
+        && [ -d "/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk" ]; then
+        export SDKROOT="/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk"
+        echo "ℹ️  Using MacOSX26.sdk ($SDKROOT) because CommandLineTools lacks SwiftUIMacros."
+    fi
 fi
 
 APP_NAME="DroidLink"
@@ -50,7 +61,7 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/"
 
 echo "    Compiling native Finder Share Extension ($EXT_NAME.appex)…"
-SDK_PATH="$(xcrun --sdk macosx --show-sdk-path)"
+SDK_PATH="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
 ARCH="$(uname -m)"
 swiftc -O \
     -sdk "$SDK_PATH" \
