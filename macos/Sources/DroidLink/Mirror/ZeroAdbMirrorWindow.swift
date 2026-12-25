@@ -570,7 +570,7 @@ private final class InteractiveMirrorNSView: NSView {
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 51 { // Delete / Backspace
-            onKeyText?("\b")
+            onKeyText?("\u{08}")
             return
         }
         if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
