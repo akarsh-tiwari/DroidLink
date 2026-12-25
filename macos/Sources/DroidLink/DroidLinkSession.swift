@@ -276,7 +276,9 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             let key = "bonjour:\(peer.deviceId)"
             guard !dialingHosts.contains(key) else { return }
             dialingHosts.insert(key)
-            DispatchQueue.main.async { self.callbacks.onPhaseChanged(.handshaking) }
+            if shouldPair || userInitiated {
+                DispatchQueue.main.async { self.callbacks.onPhaseChanged(.handshaking) }
+            }
 
             let certBox = PeerCertBox()
             let params = Self.makeRawTLSStreamParameters(secIdentity: secIdentity, peerCertBox: certBox, isServer: false)
@@ -307,7 +309,9 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         }
         guard let secIdentity = sec_identity_create(identityInfo.secIdentity) else { return }
         dialingHosts.insert(key)
-        DispatchQueue.main.async { self.callbacks.onPhaseChanged(.handshaking) }
+        if initiatePairing || userInitiated {
+            DispatchQueue.main.async { self.callbacks.onPhaseChanged(.handshaking) }
+        }
 
         let certBox = PeerCertBox()
         let params = Self.makeRawTLSStreamParameters(secIdentity: secIdentity, peerCertBox: certBox, isServer: false)
@@ -333,7 +337,10 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                 wrapper.close()
                 self.pendingConnections.removeValue(forKey: wrapper.id)
                 if self.activeConnection == nil {
-                    DispatchQueue.main.async { self.callbacks.onPhaseChanged(.disconnected) }
+                    let fallbackPhase: ContinuityConnectionPhase = (wrapper.userInitiated || wrapper.initiatePairing || self.keychain.loadTrustedDevices().isEmpty)
+                        ? .disconnected
+                        : .probing
+                    DispatchQueue.main.async { self.callbacks.onPhaseChanged(fallbackPhase) }
                 }
             }
         }
@@ -608,7 +615,8 @@ final class DroidLinkSessionManager: @unchecked Sendable {
 
     private func handleMessage(_ data: Data, on conn: PeerConnection) {
         guard let header = try? JSONDecoder().decode(DroidLinkEnvelopeHeader.self, from: data),
-              (1...2).contains(header.v),
+              (1...3).contains(header.v),
+              !header.type.isEmpty,
               Validation.isSafeIdentifier(header.deviceId) else {
             conn.close()
             return
@@ -622,7 +630,8 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         }
         conn.peerCertFingerprint = actualPeerFp
 
-        switch header.type {
+        let knownType = DroidLinkProtocol.MessageType(rawValue: header.type)
+        switch knownType {
         case .hello:
             guard let env = try? JSONDecoder().decode(DroidLinkEnvelope<HelloPayload>.self, from: data),
                   env.payload.certFingerprint.uppercased() == actualPeerFp else {
@@ -740,7 +749,11 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                 conn.close()
                 return
             }
-            handleAuthenticatedMessage(header.type, raw: data, on: conn)
+            if let knownType {
+                handleAuthenticatedMessage(knownType, raw: data, on: conn)
+            } else {
+                DispatchQueue.main.async { self.callbacks.onV2Envelope(data) }
+            }
         }
     }
 
@@ -897,6 +910,16 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             if existing.transport == .usb && conn.transport == .wifi {
                 conn.close()
                 return
+            }
+            // Deterministic tie-breaker when Mac and Android dial each other simultaneously on the same transport:
+            // keep the socket whose initiator has the lexicographically smaller deviceId so both sides pick the same socket.
+            if existing.transport == conn.transport, !conn.initiatePairing, !conn.userInitiated {
+                let existingInitiator = existing.isOutbound ? keychain.localDeviceId : (existing.trustedDevice?.deviceId ?? device.deviceId)
+                let incomingInitiator = conn.isOutbound ? keychain.localDeviceId : device.deviceId
+                if existingInitiator <= incomingInitiator {
+                    conn.close()
+                    return
+                }
             }
             existing.close()
         }

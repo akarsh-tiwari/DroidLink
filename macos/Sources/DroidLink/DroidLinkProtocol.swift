@@ -160,7 +160,7 @@ struct DroidLinkEnvelope<Payload: Codable>: Codable {
 struct DroidLinkEnvelopeHeader: Codable {
     let v: Int
     let id: String
-    let type: DroidLinkProtocol.MessageType
+    let type: String
     let ts: Int64
     let deviceId: String
 }

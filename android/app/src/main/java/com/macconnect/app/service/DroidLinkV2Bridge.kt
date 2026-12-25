@@ -318,7 +318,8 @@ class DroidLinkV2Bridge(
         started = true
         syncTrustedFromIdentityStore()
         multiNetwork.refreshLocalInterfaces(publishToPeer = true)
-        reconnectEngine.start()
+        // PeerSessionManager + DiscoveryMonitor own the single control WebSocket and UDP/NSD discovery;
+        // do not start the separate v2 AutoReconnectEngine here or it competes on port 47921/47923.
         smsAndCall.startMonitoring()
         mediaAndRemote.startMediaObserver()
         clipboardHistory.startMonitoring()

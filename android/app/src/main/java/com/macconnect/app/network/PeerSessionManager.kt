@@ -964,6 +964,14 @@ class PeerSessionManager(
                     transport.close()
                     return
                 }
+                if (existingForSameMac.isUsb == transport.isUsb && !transport.userInitiated) {
+                    val existingInitiator = if (existingForSameMac is ActiveTransport.Outbound) identityStore.localDeviceId else mac.deviceId
+                    val incomingInitiator = if (transport is ActiveTransport.Outbound) identityStore.localDeviceId else mac.deviceId
+                    if (existingInitiator <= incomingInitiator) {
+                        transport.close()
+                        return
+                    }
+                }
                 existingForSameMac.close()
             }
             sessionsByDeviceId[mac.deviceId] = transport
