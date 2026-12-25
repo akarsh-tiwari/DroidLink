@@ -31,9 +31,16 @@ ENGINE="${ENGINE:-bundled}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 INSTALL="${INSTALL:-1}"
 
+EXTRA_SWIFT_FLAGS=()
+ACTIVE_DEV_DIR="${DEVELOPER_DIR:-$(xcode-select -p 2>/dev/null || true)}"
+if [[ "$ACTIVE_DEV_DIR" == "/Library/Developer/CommandLineTools"* ]]; then
+    echo "ℹ️  CommandLineTools detected (no Xcode) — building Quick Notes with JSON persistence fallback."
+    EXTRA_SWIFT_FLAGS+=(-Xswiftc -DDROIDLINK_NO_SWIFTDATA)
+fi
+
 echo "==> 1/6 Compiling DroidLink v3.0.0 host application (swift build -c release)…"
-swift build -c release
-BIN_PATH="$(swift build -c release --show-bin-path)/$EXECUTABLE"
+swift build -c release "${EXTRA_SWIFT_FLAGS[@]}"
+BIN_PATH="$(swift build -c release "${EXTRA_SWIFT_FLAGS[@]}" --show-bin-path)/$EXECUTABLE"
 
 echo "==> 2/6 Assembling $APP_NAME.app bundle, Share Extension, Camera System Extension & Virtual Mic HAL Driver…"
 rm -rf "$APP"

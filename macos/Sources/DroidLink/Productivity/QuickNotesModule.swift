@@ -1,9 +1,12 @@
 import DroidLinkCore
 import Foundation
+#if canImport(SwiftData) && !DROIDLINK_NO_SWIFTDATA
 import SwiftData
+#endif
 import SwiftUI
 
-/// Synced Shared Quick Notes / Scratchpad module with SwiftData offline persistence,
+/// Synced Shared Quick Notes / Scratchpad module with SwiftData offline persistence
+/// (falling back to atomic JSON persistence when built without SwiftData macro plugins),
 /// conflict-safe LWW timestamp sync, Markdown preview, and instant search.
 @MainActor
 public final class QuickNotesModule: ObservableObject, DroidLinkFeatureModule {
@@ -27,16 +30,24 @@ public final class QuickNotesModule: ObservableObject, DroidLinkFeatureModule {
     ]
 
     private weak var router: DroidLinkTransportRouter?
+    #if canImport(SwiftData) && !DROIDLINK_NO_SWIFTDATA
     private var modelContainer: ModelContainer?
+    #else
+    private let jsonPersistence: JSONQuickNotePersistence
+    #endif
     private var recordsById: [String: QuickNoteItem] = [:]
 
     public init(router: DroidLinkTransportRouter? = nil, inMemoryOnly: Bool = false) {
         self.router = router
+        #if canImport(SwiftData) && !DROIDLINK_NO_SWIFTDATA
         let config = ModelConfiguration(
             "DroidLinkQuickNotes",
             isStoredInMemoryOnly: inMemoryOnly
         )
         self.modelContainer = try? ModelContainer(for: QuickNoteRecord.self, configurations: config)
+        #else
+        self.jsonPersistence = JSONQuickNotePersistence(inMemoryOnly: inMemoryOnly)
+        #endif
         loadAllNotes()
     }
 
@@ -168,6 +179,7 @@ public final class QuickNotesModule: ObservableObject, DroidLinkFeatureModule {
     }
 
     private func loadAllNotes() {
+        #if canImport(SwiftData) && !DROIDLINK_NO_SWIFTDATA
         guard let context = modelContainer?.mainContext else { return }
         let descriptor = FetchDescriptor<QuickNoteRecord>()
         if let fetched = try? context.fetch(descriptor) {
@@ -176,9 +188,16 @@ public final class QuickNotesModule: ObservableObject, DroidLinkFeatureModule {
             }
             refreshPublishedNotes()
         }
+        #else
+        for item in jsonPersistence.loadAll() {
+            recordsById[item.noteId] = item
+        }
+        refreshPublishedNotes()
+        #endif
     }
 
     private func persistToSwiftData(_ item: QuickNoteItem) {
+        #if canImport(SwiftData) && !DROIDLINK_NO_SWIFTDATA
         guard let context = modelContainer?.mainContext else { return }
         let targetId = item.noteId
         let descriptor = FetchDescriptor<QuickNoteRecord>(
@@ -201,6 +220,9 @@ public final class QuickNotesModule: ObservableObject, DroidLinkFeatureModule {
             )
         }
         try? context.save()
+        #else
+        jsonPersistence.save(item)
+        #endif
     }
 
     private func refreshPublishedNotes() {

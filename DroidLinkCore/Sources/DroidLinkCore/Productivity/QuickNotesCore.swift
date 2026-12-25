@@ -4,11 +4,11 @@ import Foundation
 #if canImport(Combine)
 import Combine
 #endif
-#if canImport(SwiftData)
+#if canImport(SwiftData) && !DROIDLINK_NO_SWIFTDATA
 import SwiftData
 #endif
 
-#if canImport(SwiftData)
+#if canImport(SwiftData) && !DROIDLINK_NO_SWIFTDATA
 /// SwiftData persistent model for Shared Quick Notes (#18) on iOS 17+ and macOS 14+.
 @available(iOS 17.0, macOS 14.0, *)
 @Model
@@ -96,7 +96,7 @@ public protocol QuickNotePersistence: AnyObject {
     func save(_ item: QuickNoteItem)
 }
 
-#if canImport(SwiftData)
+#if canImport(SwiftData) && !DROIDLINK_NO_SWIFTDATA
 @available(iOS 17.0, macOS 14.0, *)
 @MainActor
 public final class SwiftDataQuickNotePersistence: QuickNotePersistence {
@@ -223,7 +223,7 @@ public final class SharedQuickNotesController: ObservableObject, DroidLinkFeatur
         if let persistence {
             self.persistence = persistence
         } else {
-            #if canImport(SwiftData)
+            #if canImport(SwiftData) && !DROIDLINK_NO_SWIFTDATA
             if #available(iOS 17.0, macOS 14.0, *) {
                 self.persistence = SwiftDataQuickNotePersistence(inMemoryOnly: inMemoryOnly)
             } else {
