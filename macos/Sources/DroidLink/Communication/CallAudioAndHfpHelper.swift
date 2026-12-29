@@ -350,7 +350,7 @@ public final class CallAudioAndHfpHelper: ObservableObject, DroidLinkFeatureModu
         let payload = CallAudioRoutePayload(
             callId: callId,
             route: route.rawValue,
-            hostAudioPort: route == .macMtlsFallback ? Int(DroidLinkPorts.avMediaPort) : nil,
+            hostAudioPort: route == .macMtlsFallback ? Int(DroidLinkPorts.reverseAudioPort) : nil,
             sampleRateHz: sampleRateHz,
             isActive: route != .phoneEarpiece
         )

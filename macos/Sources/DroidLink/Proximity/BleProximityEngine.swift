@@ -80,6 +80,8 @@ public final class BleProximityEngine: NSObject, ObservableObject, DroidLinkFeat
     public var onConfirmWifiHandoff: ((_ peerDeviceId: String, _ payloadTitle: String) -> Void)?
     /// Optional hook forwarding verified peer RSSI samples to Phase 2 `ProximityAutoLockManager`.
     public var onVerifiedPeerRssi: ((_ peerDeviceId: String, _ rssiDbm: Int, _ nowMs: Int64) -> Void)?
+    /// Optional hook notified when a paired peer's BLE advertisement is verified.
+    public var onVerifiedPeerDiscovered: ((_ peerDeviceId: String, _ peerName: String, _ certFingerprint: String) -> Void)?
 
     public var isPruneTimerActive: Bool { pruneTimer != nil }
     public var activeTrackedPeerCount: Int { trackedPeerLastSeen.count }
