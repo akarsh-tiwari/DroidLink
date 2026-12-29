@@ -114,10 +114,27 @@ extension AppState {
         contextAutomation.onSetReverseAudioPausedForCall = { [weak self] paused in
             self?.reverseAudioStreamer.setMuted(paused)
         }
+        // [FEAT-20] Wire Pro Webcam Live Controls, Smart Bandwidth QoS, and Live Dictation.
+        parallelChunkedTransfer.bandwidthQos = bandwidthQos
+        virtualAvBridge.webcamLiveControl = webcamLiveControl
+        webcamLiveControl.targetDeviceIdProvider = { [weak self] in
+            self?.activeContinuityDevice?.deviceId
+        }
+        virtualAvBridge.onStreamingStateChanged = { [weak self] streaming in
+            self?.bandwidthQos.setWebcamStreamActive(streaming)
+        }
+        zeroAdbMirror.onStreamingStateChanged = { [weak self] streaming in
+            self?.bandwidthQos.setScreenMirrorActive(streaming)
+        }
+        contextAutomation.onConferenceStateChanged = { [weak self] state in
+            self?.bandwidthQos.setConferenceCallActive(state.isInConference, appName: state.appName)
+        }
         smsAndCallV2.onCallStateChanged = { [weak self] devId, call in
             guard let self else { return }
             _ = self.contextAutomation.handlePhoneCallState(callId: call.callId, state: call.state)
-            if call.state == "idle" || call.state == "disconnected" {
+            let isCallEnded = call.state == "idle" || call.state == "disconnected"
+            self.bandwidthQos.setPhoneCallActive(!isCallEnded)
+            if isCallEnded {
                 self.callAudioHelper.resetForCallEnded()
                 ActiveCallHudPanelController.shared.dismiss()
             } else {
@@ -555,6 +572,8 @@ extension AppState {
                 s.reverseAudioStreamer.stopStreaming(notifyPeer: false)
                 s.universalControl.releaseCapture(reason: "disconnect", notifyPeer: false)
                 s.sidecarDisplay.stopSession(notifyPeer: false)
+                s.liveDictation.onDisconnected()
+                s.bandwidthQos.clearAllAutomaticSignals()
                 // [OPT-4] Exit connected standby and trigger a bounded 15s burst discovery.
                 s.discovery.setConnectedStandby(false)
                 s.discovery.triggerBurstDiscovery(reason: "disconnect")
@@ -796,6 +815,12 @@ extension AppState {
                 }
                 if s.contextAutomation.handledTypes.contains(envelope.type) {
                     await s.contextAutomation.handle(envelope: envelope)
+                }
+                if s.webcamLiveControl.handledTypes.contains(envelope.type) {
+                    await s.webcamLiveControl.handle(envelope: envelope)
+                }
+                if s.liveDictation.handledTypes.contains(envelope.type) {
+                    await s.liveDictation.handle(envelope: envelope)
                 }
                 if envelope.type == .fsListResponse,
                    let vfsResp = try? envelope.decodePayload(FsListResponsePayload.self),

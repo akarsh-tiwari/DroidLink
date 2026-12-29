@@ -37,7 +37,14 @@ public enum WebcamResolutionPreset: String, CaseIterable, Identifiable, Sendable
 /// - Routes 48kHz 16-bit PCM audio into `AVAudioEngine`.
 @MainActor
 public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
-    @Published public private(set) var isStreaming: Bool = false
+    @Published public private(set) var isStreaming: Bool = false {
+        didSet {
+            if oldValue != isStreaming {
+                onStreamingStateChanged?(isStreaming)
+                webcamLiveControl?.setWebcamActive(isStreaming, sessionId: activeSessionId)
+            }
+        }
+    }
     @Published public private(set) var activeSessionId: String?
     @Published public private(set) var previewImage: NSImage?
     @Published public private(set) var receivedFps: Int = 0
@@ -70,6 +77,9 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
 
     /// Hook for external CoreMediaIO / preview consumers.
     public nonisolated(unsafe) var onDecodedVideoFrame: ((CVPixelBuffer, CMTime) -> Void)?
+    /// `[FEAT-20]` Notifies Smart Bandwidth QoS and live webcam controls when streaming starts or stops.
+    public var onStreamingStateChanged: ((Bool) -> Void)?
+    public weak var webcamLiveControl: WebcamLiveControlClient?
 
     nonisolated public static let mediaStreamPort: UInt16 = 47924
     nonisolated public static let v2MagicByte: UInt8 = 0xD2

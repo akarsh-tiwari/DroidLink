@@ -246,7 +246,13 @@ public final class ContextAutomationManager: ObservableObject, DroidLinkFeatureM
     @Published public var autoSilencePhoneInConferenceEnabled: Bool = true
     @Published public var smartBatteryAlertsEnabled: Bool = true
 
-    @Published public private(set) var conferenceState: ConferenceCallState = ConferenceCallState(isInConference: false, appName: nil)
+    @Published public private(set) var conferenceState: ConferenceCallState = ConferenceCallState(isInConference: false, appName: nil) {
+        didSet {
+            if oldValue != conferenceState {
+                onConferenceStateChanged?(conferenceState)
+            }
+        }
+    }
     @Published public private(set) var lastAutomationBanner: String?
 
     public let handledTypes: Set<MessageType> = [
@@ -259,6 +265,7 @@ public final class ContextAutomationManager: ObservableObject, DroidLinkFeatureM
     public var isReverseAudioStreamingProvider: () -> Bool = { false }
     public var onSetReverseAudioPausedForCall: ((_ paused: Bool) -> Void)?
     public var onSmartBatteryAlertPosted: ((_ kind: MacBatteryNotificationKind, _ title: String, _ body: String) -> Void)?
+    public var onConferenceStateChanged: ((ConferenceCallState) -> Void)?
     public var targetDeviceIdProvider: () -> String? = { nil }
 
     public private(set) var callMediaStateMachine = CallMediaPauseResumeStateMachine()

@@ -249,14 +249,26 @@ class CameraXWebcamStreamer(
     private val currentOrientationDeg = AtomicInteger(0)
 
     @Volatile private var currentFacing: String = "back"
+    @Volatile private var currentLensWire: String = "wide"
     @Volatile private var currentPreset: WebcamResolutionPreset = WebcamResolutionPreset.HD_720P
     @Volatile private var currentFps: Int = 30
     @Volatile private var currentBitrateKbps: Int = WebcamResolutionPreset.HD_720P.defaultBitrateKbps
     @Volatile private var currentPixelFormat: String = "h264"
     @Volatile private var torchEnabled: Boolean = false
     @Volatile private var zoomRatio: Float = 1.0f
+    @Volatile private var backgroundBlurEnabled: Boolean = false
     @Volatile private var exposureIndex: Int = 0
     @Volatile private var orientationLocked: Boolean = false
+
+    data class LiveControlSnapshot(
+        val activeLensWire: String,
+        val supportedLensWires: List<String>,
+        val zoomRatio: Float,
+        val minZoomRatio: Float,
+        val maxZoomRatio: Float,
+        val torchEnabled: Boolean,
+        val backgroundBlurEnabled: Boolean
+    )
 
     private var cameraProvider: ProcessCameraProvider? = null
     private var boundCamera: Camera? = null
@@ -355,6 +367,94 @@ class CameraXWebcamStreamer(
         if (needsRebind && running.get()) {
             bindCameraPipeline()
         }
+    }
+
+    /**
+     * `[FEAT-20]` Returns live lens capabilities, zoom bounds, torch, and blur state.
+     */
+    fun getLiveControlSnapshot(): LiveControlSnapshot {
+        val zoomState = runCatching { boundCamera?.cameraInfo?.zoomState?.value }.getOrNull()
+        val hwMin = zoomState?.minZoomRatio ?: 1.0f
+        val hwMax = (zoomState?.maxZoomRatio ?: 4.0f).coerceIn(1.0f, 4.0f)
+        val lenses = buildList {
+            add("wide")
+            if (hwMin < 0.85f || currentLensWire == "ultrawide") {
+                add("ultrawide")
+            }
+            add("front")
+        }
+        return LiveControlSnapshot(
+            activeLensWire = currentLensWire,
+            supportedLensWires = lenses,
+            zoomRatio = zoomRatio.coerceIn(1.0f, hwMax),
+            minZoomRatio = 1.0f,
+            maxZoomRatio = hwMax,
+            torchEnabled = torchEnabled && currentFacing != "front",
+            backgroundBlurEnabled = backgroundBlurEnabled
+        )
+    }
+
+    /**
+     * `[FEAT-20]` Applies Mac-side live webcam controls (Wide/Ultrawide/Front, clamped 1.0x–4.0x zoom,
+     * rear-only torch, and lightweight software background blur) without dropping the active mTLS stream.
+     */
+    fun applyLiveWebcamControl(
+        lensWire: String? = null,
+        zoomRatio: Float? = null,
+        torchEnabled: Boolean? = null,
+        backgroundBlurEnabled: Boolean? = null
+    ): LiveControlSnapshot {
+        var needsRebind = false
+        val zoomState = runCatching { boundCamera?.cameraInfo?.zoomState?.value }.getOrNull()
+        val hwMin = zoomState?.minZoomRatio ?: 1.0f
+        val hwMax = (zoomState?.maxZoomRatio ?: 4.0f).coerceIn(1.0f, 4.0f)
+
+        if (lensWire != null) {
+            val normalizedLens = when (lensWire.lowercase()) {
+                "ultrawide", "ultra_wide", "ultra-wide" -> "ultrawide"
+                "front" -> "front"
+                else -> "wide"
+            }
+            val nextFacing = if (normalizedLens == "front") "front" else "back"
+            if (nextFacing != currentFacing) {
+                currentFacing = nextFacing
+                needsRebind = true
+            }
+            currentLensWire = normalizedLens
+            if (normalizedLens == "front") {
+                this.torchEnabled = false
+                boundCamera?.cameraControl?.enableTorch(false)
+            } else if (normalizedLens == "ultrawide" && !needsRebind && hwMin < 0.85f) {
+                // Seamless logical ultrawide switch via CameraX fused lens zoom without dropping stream.
+                runCatching { boundCamera?.cameraControl?.setZoomRatio(hwMin) }
+            } else if (normalizedLens == "wide" && !needsRebind && zoomRatio == null) {
+                this.zoomRatio = 1.0f
+                runCatching { boundCamera?.cameraControl?.setZoomRatio(1.0f) }
+            }
+        }
+
+        if (zoomRatio != null) {
+            val clamped = zoomRatio.coerceIn(1.0f, hwMax)
+            this.zoomRatio = clamped
+            if (currentLensWire != "ultrawide" || clamped > 1.0f) {
+                runCatching { boundCamera?.cameraControl?.setZoomRatio(clamped) }
+            }
+        }
+
+        if (torchEnabled != null) {
+            val effectiveTorch = torchEnabled && currentFacing != "front"
+            this.torchEnabled = effectiveTorch
+            runCatching { boundCamera?.cameraControl?.enableTorch(effectiveTorch) }
+        }
+
+        if (backgroundBlurEnabled != null) {
+            this.backgroundBlurEnabled = backgroundBlurEnabled
+        }
+
+        if (needsRebind && running.get()) {
+            bindCameraPipeline()
+        }
+        return getLiveControlSnapshot()
     }
 
     private fun applyExposureLocked() {
@@ -553,6 +653,9 @@ class CameraXWebcamStreamer(
             try {
                 if (!running.get()) return@setAnalyzer
                 val nv12 = extractNv12Bytes(imageProxy)
+                if (backgroundBlurEnabled) {
+                    applyLightweightBackgroundBlurYPlane(nv12, imageProxy.width, imageProxy.height)
+                }
                 val flags = if (currentFacing == "front") WebcamFrameCodec.FLAG_FRONT_MIRROR else 0
                 onEncodedPacket(
                     WebcamFramePacket(
@@ -598,6 +701,43 @@ class CameraXWebcamStreamer(
             uvRowStride = uPlane.rowStride,
             uvPixelStride = uPlane.pixelStride
         )
+    }
+
+    /**
+     * Lightweight zero-allocation in-place peripheral luma box blur for software background blur
+     * while preserving a sharp central portrait oval (no cloud SDKs, zero stream drop).
+     */
+    private fun applyLightweightBackgroundBlurYPlane(nv12: ByteArray, width: Int, height: Int) {
+        if (width < 8 || height < 8 || nv12.size < width * height) return
+        val cx = width * 0.5f
+        val cy = height * 0.48f
+        val rx = width * 0.28f
+        val ry = height * 0.36f
+        val invRx2 = 1f / (rx * rx)
+        val invRy2 = 1f / (ry * ry)
+
+        for (y in 2 until (height - 2) step 2) {
+            val dy = y - cy
+            val dyNorm = dy * dy * invRy2
+            val rowOffset = y * width
+            for (x in 2 until (width - 2) step 2) {
+                val dx = x - cx
+                if (dx * dx * invRx2 + dyNorm <= 1.0f) continue
+                val idx = rowOffset + x
+                val avg = (
+                    (nv12[idx].toInt() and 0xFF) +
+                        (nv12[idx - 2].toInt() and 0xFF) +
+                        (nv12[idx + 2].toInt() and 0xFF) +
+                        (nv12[idx - width * 2].toInt() and 0xFF) +
+                        (nv12[idx + width * 2].toInt() and 0xFF)
+                    ) / 5
+                val b = avg.toByte()
+                nv12[idx] = b
+                nv12[idx + 1] = b
+                nv12[idx + width] = b
+                nv12[idx + width + 1] = b
+            }
+        }
     }
 
     private fun stopInternal() {

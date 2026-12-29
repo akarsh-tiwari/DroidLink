@@ -139,6 +139,8 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     val securityAuditEntries by remember {
         repository.v2Bridge.privacyShield.observeAuditLog(80) ?: flowOf(emptyList())
     }.collectAsState(initial = emptyList())
+    val qosStatus by repository.v2Bridge.bandwidthQos.status.collectAsState()
+    val dictationState by repository.v2Bridge.voiceDictation.state.collectAsState()
 
     val uiScope = rememberCoroutineScope()
 
@@ -240,6 +242,16 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     ) { granted ->
         if (granted) {
             repository.startOrStopVirtualMicOnly()
+        }
+    }
+
+    val dictationPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            repository.v2Bridge.voiceDictation.startDictation(
+                targetDeviceId = connectionState.activeMac?.deviceId
+            )
         }
     }
 
@@ -551,7 +563,8 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                                 else repository.ringPairedMac()
                             },
                             onToggleWebcam = { triggerWebcamStartOrStop() },
-                            onRefreshStorage = { repository.refreshStorageStatus() }
+                            onRefreshStorage = { repository.refreshStorageStatus() },
+                            qosStatus = qosStatus
                         )
                         EcoPowerControlBentoCard(
                             policy = ecoPowerPolicy,
@@ -736,7 +749,25 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     item {
                         InputControlExtensionsCard(
                             isMacConnected = connectionState.isConnected,
-                            onTriggerMacAction = { repository.triggerMacQuickAction(it) }
+                            onTriggerMacAction = { repository.triggerMacQuickAction(it) },
+                            dictationState = dictationState,
+                            onToggleDictation = {
+                                if (dictationState.isListening) {
+                                    repository.v2Bridge.voiceDictation.stopDictation("user_stopped")
+                                } else {
+                                    val granted = ContextCompat.checkSelfPermission(
+                                        context,
+                                        Manifest.permission.RECORD_AUDIO
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (granted) {
+                                        repository.v2Bridge.voiceDictation.startDictation(
+                                            targetDeviceId = connectionState.activeMac?.deviceId
+                                        )
+                                    } else {
+                                        dictationPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                    }
+                                }
+                            }
                         )
                     }
                     item {

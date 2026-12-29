@@ -17,9 +17,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>3.0.0</string>
+	<string>3.1.0</string>
 	<key>CFBundleVersion</key>
-	<string>300</string>
+	<string>310</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>
@@ -61,7 +61,9 @@
 	<key>NSCameraUsageDescription</key>
 	<string>DroidLink uses the camera to scan Mac pairing QR codes and stream live H.264 video to your DroidLink Mac Virtual Webcam.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>DroidLink uses the microphone to stream optional 48 kHz voice audio alongside your iPhone webcam feed to your Mac.</string>
+	<string>DroidLink uses the microphone to stream optional 48 kHz voice audio alongside your iPhone webcam feed and perform on-device voice dictation to your Mac.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>DroidLink uses on-device speech recognition to transcribe voice dictation locally and stream text directly to your paired Mac with zero cloud upload.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>DroidLink accesses your Photo Library to send selected photos and run scheduled Wi-Fi and charging incremental photo backups to your Mac.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>

@@ -152,6 +152,19 @@ class VirtualAvBridge(
         }
     )
 
+    fun getCameraStreamer(): CameraXWebcamStreamer = cameraStreamer
+
+    fun syncLiveControlUiState(lensWire: String, zoomRatio: Float, torchEnabled: Boolean) {
+        this.torchEnabled = torchEnabled
+        _uiState.update {
+            it.copy(
+                cameraFacing = lensWire,
+                zoomRatio = zoomRatio,
+                torchEnabled = torchEnabled
+            )
+        }
+    }
+
     override suspend fun handle(envelope: RawWireEnvelope) {
         when (envelope.type) {
             MessageTypes.AV_STREAM_START -> {

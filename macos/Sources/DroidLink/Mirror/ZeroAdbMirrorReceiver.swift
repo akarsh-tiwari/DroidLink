@@ -21,7 +21,13 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
     nonisolated public static let frameMagicDLA3: UInt32 = 0x444C4133 // "DLA3" 48kHz stereo PCM16 internal audio
 
     @Published public private(set) var isListening: Bool = false
-    @Published public private(set) var isStreaming: Bool = false
+    @Published public private(set) var isStreaming: Bool = false {
+        didSet {
+            if oldValue != isStreaming {
+                onStreamingStateChanged?(isStreaming)
+            }
+        }
+    }
     @Published public private(set) var hasReceivedVideoFrame: Bool = false
     @Published public private(set) var latestFrame: CGImage?
     @Published public private(set) var frameWidth: Int = 0
@@ -45,6 +51,8 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
     @Published public var privacyBlackoutActive: Bool = false
     @Published public var privacyBlurActive: Bool = false
     public var onPrivacyBlackoutToggle: ((Bool) -> Void)?
+    /// `[FEAT-20]` Notifies Smart Bandwidth QoS when live mirror streaming starts or stops.
+    public var onStreamingStateChanged: ((Bool) -> Void)?
 
     public let handledTypes: Set<MessageType> = [.mirrorStatus, .mirrorStop]
 

@@ -51,8 +51,10 @@ import com.droidlink.app.protocol.ScreenshotConfigPayload
 import com.droidlink.app.protocol.StorageStatusPayload
 import com.droidlink.app.proximity.ProximityOverlayState
 import com.droidlink.app.security.PrivacyShieldState
+import com.droidlink.app.input.VoiceDictationSenderState
 import com.droidlink.app.system.DndSyncDirection
 import com.droidlink.app.system.WebcamStreamUiState
+import com.droidlink.app.transfer.QosThrottleStatus
 import com.droidlink.app.transfer.TransferTelemetry
 import com.macconnect.app.security.TrustedMacDevice
 import com.macconnect.app.service.ConnectionUiState
@@ -308,7 +310,8 @@ fun Phase5BentoDashboardSection(
     onOpenQuickNotes: () -> Unit,
     onRingOrStopMac: () -> Unit,
     onToggleWebcam: () -> Unit,
-    onRefreshStorage: () -> Unit
+    onRefreshStorage: () -> Unit,
+    qosStatus: QosThrottleStatus = QosThrottleStatus.UNLIMITED
 ) {
     Column(
         modifier = Modifier
@@ -357,11 +360,12 @@ fun Phase5BentoDashboardSection(
             )
         }
 
-        // 4. Parallel Multi-Stream Transfer Bento Card (with per-stream progress + SHA-256 badge)
+        // 4. Parallel Multi-Stream Transfer Bento Card (with per-stream progress + SHA-256 & QoS badges)
         ParallelMultiStreamTransferBentoCard(
             chunkedTelemetry = chunkedTelemetry,
             isMacConnected = connection.isConnected,
-            onSendFile = onSendFile
+            onSendFile = onSendFile,
+            qosStatus = qosStatus
         )
     }
 }
@@ -823,10 +827,13 @@ fun MirrorAvExtensionsBentoCard(
 fun InputControlExtensionsCard(
     isMacConnected: Boolean,
     onTriggerMacAction: (MacRemoteActionKind) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    dictationState: VoiceDictationSenderState? = null,
+    onToggleDictation: (() -> Unit)? = null
 ) {
     var selectedEdge by remember { mutableStateOf("Right") }
-    var liveDictationActive by remember { mutableStateOf(false) }
+    var localDictationActive by remember { mutableStateOf(false) }
+    val liveDictationActive = dictationState?.isListening ?: localDictationActive
     var lastActionNote by remember { mutableStateOf<String?>(null) }
 
     val macroActions = remember {
@@ -913,8 +920,12 @@ fun InputControlExtensionsCard(
                 OutlinedButton(
                     enabled = isMacConnected,
                     onClick = {
-                        liveDictationActive = !liveDictationActive
-                        lastActionNote = if (liveDictationActive) "Voice-to-Mac Live Dictation armed" else "Dictation paused"
+                        if (onToggleDictation != null) {
+                            onToggleDictation()
+                        } else {
+                            localDictationActive = !localDictationActive
+                            lastActionNote = if (localDictationActive) "Voice-to-Mac Live Dictation armed" else "Dictation paused"
+                        }
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -942,7 +953,11 @@ fun InputControlExtensionsCard(
                 }
             }
 
-            lastActionNote?.let {
+            val dictationCaption = dictationState?.let { ds ->
+                ds.interimTranscript.takeIf { it.isNotBlank() }?.let { "Live: $it" }
+                    ?: ds.statusMessage
+            } ?: lastActionNote
+            dictationCaption?.let {
                 Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
             }
         }
@@ -1849,7 +1864,8 @@ private fun DeviceHealthStorageBentoCard(
 private fun ParallelMultiStreamTransferBentoCard(
     chunkedTelemetry: Map<String, TransferTelemetry>,
     isMacConnected: Boolean,
-    onSendFile: () -> Unit
+    onSendFile: () -> Unit,
+    qosStatus: QosThrottleStatus = QosThrottleStatus.UNLIMITED
 ) {
     val active = chunkedTelemetry.values.firstOrNull()
     val streamCount = (active?.activeStreams ?: 6).coerceIn(4, 6)
@@ -1876,37 +1892,69 @@ private fun ParallelMultiStreamTransferBentoCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
                     Icon(
                         Icons.Default.Bolt,
                         contentDescription = "Parallel Multi-Stream Transfer",
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
-                    Text("Parallel Multi-Stream Engine", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "Parallel Multi-Stream Engine",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f),
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    val qosTint = if (qosStatus.isThrottled) ContinuityTokens.AmberWarn else MaterialTheme.colorScheme.primary
+                    Surface(
+                        shape = CircleShape,
+                        color = qosTint.copy(alpha = 0.16f),
+                        border = BorderStroke(0.5.dp, qosTint.copy(alpha = 0.45f)),
+                        modifier = Modifier.testTag("transfer_qos_badge")
                     ) {
-                        Icon(
-                            Icons.Default.VerifiedUser,
-                            contentDescription = "SHA-256 Verified",
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(12.dp)
-                        )
                         Text(
-                            text = "SHA-256",
+                            text = qosStatus.badgeText,
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.secondary
+                            color = qosTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
+                    }
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f),
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.VerifiedUser,
+                                contentDescription = "SHA-256 Verified",
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = "SHA-256",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.secondary
+                            )
+                        }
                     }
                 }
             }

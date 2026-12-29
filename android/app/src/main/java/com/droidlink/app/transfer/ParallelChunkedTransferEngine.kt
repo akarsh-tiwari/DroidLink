@@ -209,6 +209,9 @@ class ParallelChunkedTransferEngine(
     @Volatile
     var onInboundFileCompleted: ((transferId: String, file: File, sha256Hex: String) -> Unit)? = null
 
+    @Volatile
+    var bandwidthQosController: BandwidthQosController? = null
+
     fun observeHistory(query: String = ""): Flow<List<TransferRecordEntity>> =
         repository.observeHistory(query)
 
@@ -559,6 +562,7 @@ class ParallelChunkedTransferEngine(
                                     var attempts = 0
                                     while (!acked && attempts < 2 && !pauseFlag.get()) {
                                         attempts++
+                                        bandwidthQosController?.acquireBytes(spec.lengthBytes)
                                         writeChunkFrame(out, transferId, spec, sha, chunkBytes)
                                         out.flush()
                                         val status = input.readByte()

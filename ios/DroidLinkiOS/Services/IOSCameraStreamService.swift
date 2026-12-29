@@ -58,8 +58,11 @@ public final class IOSCameraStreamService: NSObject, ObservableObject, DroidLink
     @Published public private(set) var isStreaming: Bool = false
     @Published public private(set) var cameraPermissionGranted: Bool = false
     @Published public private(set) var cameraPosition: AVCaptureDevice.Position = .back
+    @Published public private(set) var activeLens: IOSWebcamLens = .wide
+    @Published public private(set) var zoomRatio: Double = 1.0
     @Published public var resolution: CameraStreamResolution = .hd720p
     @Published public var torchEnabled: Bool = false
+    @Published public var portraitBlurEnabled: Bool = false
     @Published public var micMuted: Bool = false
     @Published public private(set) var liveFps: Double = 0
     @Published public private(set) var statusText: String = "Ready"
@@ -74,6 +77,7 @@ public final class IOSCameraStreamService: NSObject, ObservableObject, DroidLink
     private let captureQueue = DispatchQueue(label: "com.droidlink.ios.camera.capture", qos: .userInteractive)
     private let networkQueue = DispatchQueue(label: "com.droidlink.ios.camera.net", qos: .userInteractive)
     private nonisolated(unsafe) var videoOutput: AVCaptureVideoDataOutput?
+    private nonisolated(unsafe) var activeCaptureDevice: AVCaptureDevice?
     private var compressionSession: VTCompressionSession?
     private var tcpConnection: NWConnection?
     private var audioEngine: AVAudioEngine?
@@ -193,19 +197,120 @@ public final class IOSCameraStreamService: NSObject, ObservableObject, DroidLink
     }
 
     public func flipCamera() {
-        cameraPosition = (cameraPosition == .back) ? .front : .back
-        if cameraPosition == .front { torchEnabled = false }
-        configureCaptureSession()
+        let nextLens: IOSWebcamLens = (activeLens == .front) ? .wide : .front
+        _ = applyLiveWebcamControl(
+            sessionId: activeSessionId ?? "",
+            lens: nextLens,
+            zoomRatio: 1.0,
+            torchEnabled: nextLens.isRear ? torchEnabled : false,
+            portraitBlurEnabled: portraitBlurEnabled
+        )
     }
 
     public func setTorch(_ enabled: Bool) {
-        torchEnabled = enabled
-        guard cameraPosition == .back,
-              let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
-              device.hasTorch else { return }
-        try? device.lockForConfiguration()
-        device.torchMode = enabled ? .on : .off
-        device.unlockForConfiguration()
+        let currentLens = activeLens
+        let resolved = IOSWebcamControlClamper.resolveTorch(
+            requested: enabled,
+            lens: currentLens,
+            hasTorchHardware: activeCaptureDevice?.hasTorch ?? currentLens.isRear
+        )
+        torchEnabled = resolved
+        captureQueue.async { [weak self] in
+            guard let self,
+                  let device = self.activeCaptureDevice ?? self.resolveDevice(for: currentLens),
+                  device.hasTorch else { return }
+            try? device.lockForConfiguration()
+            device.torchMode = resolved ? .on : .off
+            device.unlockForConfiguration()
+        }
+    }
+
+    public func supportedLenses() -> [IOSWebcamLens] {
+        var lenses: [IOSWebcamLens] = []
+        if AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back) != nil {
+            lenses.append(.wide)
+        }
+        if AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back) != nil {
+            lenses.append(.ultrawide)
+        }
+        if AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) != nil {
+            lenses.append(.front)
+        }
+        return lenses.isEmpty ? [.wide, .front] : lenses
+    }
+
+    public func currentLiveControlSnapshot() -> IOSWebcamControlSnapshot {
+        let lenses = supportedLenses()
+        let deviceMax = activeCaptureDevice.map { Double($0.activeFormat.videoMaxZoomFactor) } ?? IOSWebcamControlClamper.maxSupportedZoom
+        return IOSWebcamControlSnapshot(
+            sessionId: activeSessionId ?? "",
+            lens: activeLens,
+            zoomRatio: zoomRatio,
+            minZoomRatio: lenses.contains(.ultrawide) ? 0.5 : 1.0,
+            maxZoomRatio: min(IOSWebcamControlClamper.maxSupportedZoom, max(1.0, deviceMax)),
+            torchEnabled: torchEnabled,
+            portraitBlurEnabled: portraitBlurEnabled,
+            supportedLenses: lenses
+        )
+    }
+
+    /// `[FEAT-20]` Applies lens, zoom, rear-only torch, and portrait blur updates in-place without
+    /// tearing down the active H.264 TCP stream or `VTCompressionSession`.
+    @discardableResult
+    public func applyLiveWebcamControl(
+        sessionId: String,
+        lens: IOSWebcamLens,
+        zoomRatio requestedZoom: Double,
+        torchEnabled requestedTorch: Bool,
+        portraitBlurEnabled requestedBlur: Bool
+    ) -> IOSWebcamControlSnapshot {
+        let lenses = supportedLenses()
+        let resolvedLens = IOSWebcamControlClamper.resolveLens(lens, supported: lenses)
+        let lensChanged = resolvedLens != activeLens
+        let device = resolveDevice(for: resolvedLens)
+        let deviceMin = device.map { Double($0.minAvailableVideoZoomFactor) } ?? 1.0
+        let deviceMax = device.map { Double($0.activeFormat.videoMaxZoomFactor) } ?? IOSWebcamControlClamper.maxSupportedZoom
+        let clampedZoom = IOSWebcamControlClamper.clampZoom(
+            requestedZoom,
+            deviceMin: deviceMin,
+            deviceMax: deviceMax
+        )
+        let resolvedTorch = IOSWebcamControlClamper.resolveTorch(
+            requested: requestedTorch,
+            lens: resolvedLens,
+            hasTorchHardware: device?.hasTorch ?? false
+        )
+
+        activeLens = resolvedLens
+        cameraPosition = resolvedLens.position
+        zoomRatio = clampedZoom
+        torchEnabled = resolvedTorch
+        portraitBlurEnabled = requestedBlur
+
+        if lensChanged {
+            configureCaptureSession(lens: resolvedLens, zoomRatio: clampedZoom, torchEnabled: resolvedTorch)
+        } else {
+            captureQueue.async { [weak self] in
+                guard let self,
+                      let targetDevice = self.activeCaptureDevice ?? self.resolveDevice(for: resolvedLens) else { return }
+                self.applyHardwareParameters(
+                    to: targetDevice,
+                    zoomRatio: clampedZoom,
+                    torchEnabled: resolvedTorch
+                )
+            }
+        }
+
+        return IOSWebcamControlSnapshot(
+            sessionId: sessionId.isEmpty ? (activeSessionId ?? "") : sessionId,
+            lens: resolvedLens,
+            zoomRatio: clampedZoom,
+            minZoomRatio: lenses.contains(.ultrawide) ? 0.5 : 1.0,
+            maxZoomRatio: min(IOSWebcamControlClamper.maxSupportedZoom, max(1.0, deviceMax)),
+            torchEnabled: resolvedTorch,
+            portraitBlurEnabled: requestedBlur,
+            supportedLenses: lenses
+        )
     }
 
     public func toggleMicMute() {
@@ -250,8 +355,14 @@ public final class IOSCameraStreamService: NSObject, ObservableObject, DroidLink
 
     // MARK: - AVFoundation Capture
 
-    private func configureCaptureSession() {
-        let position = cameraPosition
+    private func configureCaptureSession(
+        lens: IOSWebcamLens? = nil,
+        zoomRatio targetZoom: Double? = nil,
+        torchEnabled targetTorch: Bool? = nil
+    ) {
+        let resolvedLens = lens ?? activeLens
+        let zoomToApply = targetZoom ?? zoomRatio
+        let torchToApply = targetTorch ?? torchEnabled
         let preset = resolution.preset
         captureQueue.async { [weak self] in
             guard let self else { return }
@@ -260,10 +371,16 @@ public final class IOSCameraStreamService: NSObject, ObservableObject, DroidLink
             for input in self.captureSession.inputs {
                 self.captureSession.removeInput(input)
             }
-            if let device = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position),
+            if let device = self.resolveDevice(for: resolvedLens),
                let input = try? AVCaptureDeviceInput(device: device),
                self.captureSession.canAddInput(input) {
                 self.captureSession.addInput(input)
+                self.activeCaptureDevice = device
+                self.applyHardwareParameters(
+                    to: device,
+                    zoomRatio: zoomToApply,
+                    torchEnabled: resolvedLens.isRear && torchToApply
+                )
             }
             if self.videoOutput == nil {
                 let output = AVCaptureVideoDataOutput()
@@ -282,6 +399,32 @@ public final class IOSCameraStreamService: NSObject, ObservableObject, DroidLink
                 self.captureSession.startRunning()
             }
         }
+    }
+
+    private nonisolated func resolveDevice(for lens: IOSWebcamLens) -> AVCaptureDevice? {
+        if let exact = AVCaptureDevice.default(lens.deviceType, for: .video, position: lens.position) {
+            return exact
+        }
+        return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: lens.position)
+            ?? AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+    }
+
+    private nonisolated func applyHardwareParameters(
+        to device: AVCaptureDevice,
+        zoomRatio: Double,
+        torchEnabled: Bool
+    ) {
+        try? device.lockForConfiguration()
+        let clamped = IOSWebcamControlClamper.clampZoom(
+            zoomRatio,
+            deviceMin: Double(device.minAvailableVideoZoomFactor),
+            deviceMax: Double(device.activeFormat.videoMaxZoomFactor)
+        )
+        device.videoZoomFactor = CGFloat(clamped)
+        if device.hasTorch {
+            device.torchMode = torchEnabled ? .on : .off
+        }
+        device.unlockForConfiguration()
     }
 
     // MARK: - VideoToolbox Hardware H.264 Encoder

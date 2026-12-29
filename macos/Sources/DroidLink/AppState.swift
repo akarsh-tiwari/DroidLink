@@ -229,6 +229,9 @@ final class AppState: ObservableObject {
     lazy var continuityScanner = ContinuityScannerManager(router: v2TransportRouter)
     lazy var callAudioHelper = CallAudioAndHfpHelper(router: v2TransportRouter)
     lazy var contextAutomation = ContextAutomationManager(router: v2TransportRouter)
+    lazy var webcamLiveControl = WebcamLiveControlClient(router: v2TransportRouter)
+    let bandwidthQos = BandwidthQosController()
+    let liveDictation = LiveDictationReceiver()
     lazy var discovery = DroidLinkDiscovery(localDeviceId: keychain.localDeviceId)
 
     var mirroredSerial: String?

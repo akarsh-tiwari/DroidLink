@@ -437,6 +437,8 @@ public struct DashboardWindowView: View {
     @ObservedObject private var wirelessVfs: WirelessVfsClient
     @ObservedObject private var quickShareSender: QuickShareSender
     @ObservedObject private var onDeviceOcr: OnDeviceOcrEngine
+    @ObservedObject private var bandwidthQos: BandwidthQosController
+    @ObservedObject private var liveDictation: LiveDictationReceiver
     @ObservedObject private var themeSettings = ContinuityThemeSettings.shared
 
     @State private var selectedView: FlagshipDashboardView = .overview
@@ -467,6 +469,8 @@ public struct DashboardWindowView: View {
         self.wirelessVfs = appState.wirelessVfs
         self.quickShareSender = appState.quickShareSender
         self.onDeviceOcr = appState.onDeviceOcr
+        self.bandwidthQos = appState.bandwidthQos
+        self.liveDictation = appState.liveDictation
         self._selectedView = State(initialValue: initialSection.flagshipView)
     }
 
@@ -485,6 +489,8 @@ public struct DashboardWindowView: View {
         self.wirelessVfs = appState.wirelessVfs
         self.quickShareSender = appState.quickShareSender
         self.onDeviceOcr = appState.onDeviceOcr
+        self.bandwidthQos = appState.bandwidthQos
+        self.liveDictation = appState.liveDictation
         self._selectedView = State(initialValue: initialView)
     }
 
@@ -1267,9 +1273,11 @@ public struct DashboardWindowView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(ContinuityTheme.skyBlue)
                                 Spacer()
+                                let qosStatus = bandwidthQos.status
                                 ContinuityStatusPill(
-                                    title: appState.qosBandwidthCapMbps >= 1000 ? "QoS Unlimited" : "QoS \(appState.qosBandwidthCapMbps) Mbps",
-                                    tint: ContinuityTheme.emerald
+                                    title: qosStatus.badgeText,
+                                    symbol: qosStatus.isThrottled ? "speedometer" : "bolt.fill",
+                                    tint: qosStatus.isThrottled ? ContinuityTheme.amber : ContinuityTheme.emerald
                                 )
                             }
 
@@ -1712,41 +1720,10 @@ public struct DashboardWindowView: View {
                                 .controlSize(.small)
                             }
 
-                            HStack(spacing: 12) {
-                                Picker("Lens", selection: $avBridge.cameraFacing) {
-                                    Text("Back Wide").tag("back")
-                                    Text("Front").tag("front")
-                                    Text("Ultra-Wide").tag("ultrawide")
-                                }
-                                .pickerStyle(.segmented)
-                                .onChange(of: avBridge.cameraFacing) { _, _ in
-                                    if !deviceId.isEmpty { avBridge.updateStreamConfig(deviceId: deviceId) }
-                                }
-
-                                Toggle("Torch", isOn: $avBridge.torchEnabled)
-                                    .toggleStyle(.button)
-                                    .controlSize(.small)
-                                    .onChange(of: avBridge.torchEnabled) { _, _ in
-                                        if !deviceId.isEmpty { avBridge.updateStreamConfig(deviceId: deviceId) }
-                                    }
-
-                                Toggle("Blur", isOn: $appState.webcamBackgroundBlurEnabled)
-                                    .toggleStyle(.button)
-                                    .controlSize(.small)
-                            }
-
-                            HStack(spacing: 10) {
-                                Text("Zoom")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                Slider(value: $avBridge.zoomRatio, in: 1.0...3.0, step: 0.1)
-                                    .onChange(of: avBridge.zoomRatio) { _, _ in
-                                        if !deviceId.isEmpty { avBridge.updateStreamConfig(deviceId: deviceId) }
-                                    }
-                                Text(String(format: "%.1fx", avBridge.zoomRatio))
-                                    .font(.caption.monospacedDigit())
-                                    .frame(width: 34)
-                            }
+                            WebcamLiveControlPanelView(
+                                client: appState.webcamLiveControl,
+                                deviceId: deviceId
+                            )
                         }
                     }
 
@@ -1973,24 +1950,40 @@ public struct DashboardWindowView: View {
 
                 // Row 3: Voice-to-Mac Live Dictation + Continuity Document Scanner / PDF Markup
                 HStack(alignment: .top, spacing: 14) {
-                    ContinuityBentoCard(highlightBorder: appState.liveDictationActive ? ContinuityTheme.emerald.opacity(0.55) : nil) {
+                    ContinuityBentoCard(highlightBorder: liveDictation.isReceivingDictation ? ContinuityTheme.emerald.opacity(0.55) : nil) {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
                                 Label("Voice-to-Mac Live Dictation", systemImage: "mic.badge.plus")
                                     .font(.headline)
                                 Spacer()
                                 ContinuityStatusPill(
-                                    title: appState.liveDictationActive ? "Listening…" : "Standby",
-                                    tint: appState.liveDictationActive ? ContinuityTheme.emerald : .secondary,
-                                    pulsed: appState.liveDictationActive
+                                    title: liveDictation.isReceivingDictation
+                                        ? "Dictating…"
+                                        : (appState.liveDictationActive ? "Ready" : "Paused"),
+                                    tint: liveDictation.isReceivingDictation ? ContinuityTheme.emerald : .secondary,
+                                    pulsed: liveDictation.isReceivingDictation
                                 )
                             }
-                            Text("Dictate on Android and inject text directly at your active macOS cursor with zero cloud upload.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Toggle("Enable Live Dictation Input", isOn: $appState.liveDictationActive)
-                                .toggleStyle(.switch)
-                                .controlSize(.small)
+                            Text(
+                                liveDictation.liveTranscriptPreview.isEmpty
+                                    ? "Dictate on Android or iPhone and inject Unicode text directly at your active macOS cursor with zero cloud upload."
+                                    : "“\(liveDictation.liveTranscriptPreview)”"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            HStack {
+                                Toggle("Enable Live Dictation Input", isOn: $appState.liveDictationActive)
+                                    .toggleStyle(.switch)
+                                    .controlSize(.small)
+                                Spacer()
+                                if let statusMsg = liveDictation.lastStatusMessage {
+                                    Text(statusMsg)
+                                        .font(.caption2)
+                                        .foregroundStyle(liveDictation.accessibilityGranted ? .secondary : ContinuityTheme.amber)
+                                        .lineLimit(1)
+                                }
+                            }
                         }
                     }
 

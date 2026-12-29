@@ -49,4 +49,8 @@
     <string name="pdf_markup_undo">Undo Last Stroke</string>
     <string name="pdf_markup_close">Close Markup</string>
     <string name="pdf_markup_sync_back">Sign &amp; Sync</string>
+    <string name="qos_status_unlimited">QoS Unlimited</string>
+    <string name="voice_dictation_start">Dictate to Mac</string>
+    <string name="voice_dictation_stop">Stop Dictation</string>
+    <string name="voice_dictation_offline_only">On-device speech recognition (zero cloud upload)</string>
 </resources>

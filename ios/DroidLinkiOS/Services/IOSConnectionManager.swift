@@ -66,6 +66,8 @@ public final class IOSConnectionManager: ObservableObject {
     public let clipboard: IOSClipboardService
     public let trackpad: IOSTrackpadService
     public let cameraStream: IOSCameraStreamService
+    public let webcamControlHandler: IOSWebcamControlHandler
+    public let voiceDictation: IOSVoiceDictationService
     public let telemetry: IOSDeviceTelemetryService
     public let photoBackup: IOSPhotoBackupService
     public let reverseAudio: ReverseAudioReceiver
@@ -131,7 +133,10 @@ public final class IOSConnectionManager: ObservableObject {
         self.bleProximity = IOSBleProximityService()
         self.clipboard = IOSClipboardService()
         self.trackpad = IOSTrackpadService()
-        self.cameraStream = IOSCameraStreamService()
+        let camera = IOSCameraStreamService()
+        self.cameraStream = camera
+        self.webcamControlHandler = IOSWebcamControlHandler(cameraService: camera)
+        self.voiceDictation = IOSVoiceDictationService()
         self.telemetry = IOSDeviceTelemetryService()
         self.photoBackup = IOSPhotoBackupService()
         self.reverseAudio = ReverseAudioReceiver()
@@ -354,6 +359,7 @@ public final class IOSConnectionManager: ObservableObject {
         wsClient?.disconnect()
         trackpad.stopSession()
         cameraStream.stopStreaming(reason: "disconnected")
+        voiceDictation.onDisconnected()
         bleProximity.stop()
         reverseAudio.stop()
         continuityV3.stop()
@@ -541,6 +547,8 @@ public final class IOSConnectionManager: ObservableObject {
         clipboard.attach(router: router)
         trackpad.attach(router: router)
         cameraStream.attach(router: router)
+        webcamControlHandler.attach(router: router)
+        voiceDictation.attach(router: router)
         telemetry.attach(router: router)
         photoBackup.attach(router: router)
         reverseAudio.attach(router: router)
@@ -577,6 +585,7 @@ public final class IOSConnectionManager: ObservableObject {
             }
 
         case .failed(let message):
+            voiceDictation.onDisconnected()
             if pendingPairingContext != nil {
                 pairingStatus = .failed(message)
                 pendingPairingContext = nil
@@ -585,7 +594,7 @@ public final class IOSConnectionManager: ObservableObject {
             }
 
         case .disconnected:
-            break
+            voiceDictation.onDisconnected()
 
         case .connecting:
             break
@@ -670,6 +679,7 @@ public final class IOSConnectionManager: ObservableObject {
             clipboard,
             trackpad,
             cameraStream,
+            webcamControlHandler,
             telemetry,
             photoBackup,
             reverseAudio,

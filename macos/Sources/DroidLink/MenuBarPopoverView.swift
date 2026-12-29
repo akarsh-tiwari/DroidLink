@@ -49,12 +49,16 @@ public final class DroidLinkAppState: ObservableObject {
     @Published public var selectedTransportMode: TransportPreferenceMode = .wifi5GHz
     @Published public var rttHistoryMs: [Double] = [4.2, 3.8, 4.5, 3.6, 4.0, 3.7, 3.9]
     @Published public var instantHotspotRequested: Bool = false
-    @Published public var qosBandwidthCapMbps: Int = 250
+    @Published public var qosBandwidthCapMbps: Int = 1000 {
+        didSet { bandwidthQos.setManualCapMbps(Double(qosBandwidthCapMbps)) }
+    }
     @Published public var finderDriveMounted: Bool = false
     @Published public var extendedDisplayEnabled: Bool = false
     @Published public var webcamBackgroundBlurEnabled: Bool = false
     @Published public var universalControlEdge: UniversalControlEdge = .right
-    @Published public var liveDictationActive: Bool = false
+    @Published public var liveDictationActive: Bool = true {
+        didSet { liveDictation.isEnabled = liveDictationActive }
+    }
     @Published public var biometricConfirmationEnabled: Bool = true
     @Published public var sudoUnlockEnabled: Bool = false
     @Published public var lastActionBanner: String?
@@ -101,6 +105,9 @@ public final class DroidLinkAppState: ObservableObject {
     public let continuityScanner: ContinuityScannerManager
     public let callAudioHelper: CallAudioAndHfpHelper
     public let contextAutomation: ContextAutomationManager
+    public let webcamLiveControl: WebcamLiveControlClient
+    public let bandwidthQos: BandwidthQosController
+    public let liveDictation: LiveDictationReceiver
 
     public init(
         localDeviceId: String = UserDefaults.standard.string(forKey: "droidlink.localDeviceId") ?? UUID().uuidString,
@@ -166,6 +173,9 @@ public final class DroidLinkAppState: ObservableObject {
         self.continuityScanner = ContinuityScannerManager(router: engine)
         self.callAudioHelper = CallAudioAndHfpHelper(router: engine)
         self.contextAutomation = ContextAutomationManager(router: engine)
+        self.webcamLiveControl = WebcamLiveControlClient(router: engine)
+        self.bandwidthQos = BandwidthQosController()
+        self.liveDictation = LiveDictationReceiver()
 
         self.webCompanion = LocalWebCompanionServer(
             clipboardModule: clipboard,
@@ -256,7 +266,9 @@ public final class DroidLinkAppState: ObservableObject {
             instantHotspot,
             continuityScanner,
             callAudioHelper,
-            contextAutomation
+            contextAutomation,
+            webcamLiveControl,
+            liveDictation
         ].forEach { engine.register(module: $0) }
 
         self.universalControl.targetDeviceIdProvider = { [weak self] in
@@ -284,10 +296,29 @@ public final class DroidLinkAppState: ObservableObject {
         self.contextAutomation.onSetReverseAudioPausedForCall = { [weak self] paused in
             self?.reverseAudioStreamer.setMuted(paused)
         }
+        self.parallelChunkedTransfer.bandwidthQos = bandwidthQos
+        self.avBridge.webcamLiveControl = webcamLiveControl
+        self.webcamLiveControl.targetDeviceIdProvider = { [weak self] in
+            self?.effectiveDeviceId
+        }
+        self.webcamLiveControl.onSnapshotChanged = { [weak self] snap in
+            self?.webcamBackgroundBlurEnabled = snap.backgroundBlurEnabled
+        }
+        self.avBridge.onStreamingStateChanged = { [weak self] streaming in
+            self?.bandwidthQos.setWebcamStreamActive(streaming)
+        }
+        self.zeroAdbMirror.onStreamingStateChanged = { [weak self] streaming in
+            self?.bandwidthQos.setScreenMirrorActive(streaming)
+        }
+        self.contextAutomation.onConferenceStateChanged = { [weak self] state in
+            self?.bandwidthQos.setConferenceCallActive(state.isInConference, appName: state.appName)
+        }
         self.smsAndCall.onCallStateChanged = { [weak self] devId, call in
             guard let self else { return }
             _ = self.contextAutomation.handlePhoneCallState(callId: call.callId, state: call.state)
-            if call.state == "idle" || call.state == "disconnected" {
+            let isCallEnded = call.state == "idle" || call.state == "disconnected"
+            self.bandwidthQos.setPhoneCallActive(!isCallEnded)
+            if isCallEnded {
                 self.callAudioHelper.resetForCallEnded()
                 ActiveCallHudPanelController.shared.dismiss()
             } else {

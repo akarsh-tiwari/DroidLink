@@ -16,6 +16,7 @@ import com.droidlink.app.diagnostics.DiagnosticsHealthModule
 import com.droidlink.app.diagnostics.DiagnosticsTelemetrySnapshot
 import com.droidlink.app.display.SidecarDisplayModule
 import com.droidlink.app.input.UniversalControlReceiver
+import com.droidlink.app.input.VoiceDictationSender
 import com.droidlink.app.input.WirelessTrackpadClient
 import com.droidlink.app.installer.WirelessApkInstallerModule
 import com.droidlink.app.mirror.DroidLinkAccessibilityService
@@ -46,6 +47,7 @@ import com.droidlink.app.security.PrivacyShieldEngine
 import com.droidlink.app.sync.OfflineQueueEngine
 import com.droidlink.app.system.SystemSyncModule
 import com.droidlink.app.system.VirtualAvBridge
+import com.droidlink.app.transfer.BandwidthQosController
 import com.droidlink.app.transfer.ClipboardHistoryModule
 import com.droidlink.app.transfer.FileAndFolderSyncModule
 import com.droidlink.app.transfer.ParallelChunkedTransferEngine
@@ -53,6 +55,8 @@ import com.droidlink.app.transfer.ScreenshotAutoPushModule
 import com.droidlink.app.transfer.db.TransferDatabase
 import com.droidlink.app.transfer.db.TransferHistoryRepository
 import com.droidlink.app.vfs.AndroidVfsModule
+import com.droidlink.app.webcam.CameraXWebcamHardwareAdapter
+import com.droidlink.app.webcam.WebcamLiveControlHandler
 import com.macconnect.app.network.PeerSessionManager
 import com.macconnect.app.security.IdentityStore
 import com.macconnect.app.security.TrustedMacDevice
@@ -417,6 +421,27 @@ class DroidLinkV2Bridge(
         onApplyDnd = { enabled, mode -> systemSync.applyExternalDnd(enabled, mode) }
     )
 
+    val bandwidthQos = BandwidthQosController()
+
+    val webcamLiveControl = WebcamLiveControlHandler(
+        router = router,
+        adapter = CameraXWebcamHardwareAdapter(
+            streamerProvider = { virtualAvBridge.getCameraStreamer() },
+            onStateSynced = { state ->
+                virtualAvBridge.syncLiveControlUiState(
+                    lensWire = state.activeLens.wireValue,
+                    zoomRatio = state.zoomRatio,
+                    torchEnabled = state.torchEnabled
+                )
+            }
+        )
+    )
+
+    val voiceDictation = VoiceDictationSender(
+        context = appContext,
+        router = router
+    )
+
     private val modules: List<DroidLinkFeatureModule> = listOf(
         notificationSync,
         smsAndCall,
@@ -449,7 +474,8 @@ class DroidLinkV2Bridge(
         sidecarDisplay,
         instantHotspot,
         documentScanner,
-        contextAutomation
+        contextAutomation,
+        webcamLiveControl
     )
 
     @Volatile
@@ -474,6 +500,24 @@ class DroidLinkV2Bridge(
         }
         smsAndCall.onCallStateObserved = { call ->
             contextAutomation.onCallStateObserved(call)
+            val callActive = call.state == "ringing" || call.state == "offhook"
+            bandwidthQos.setPhoneCallActive(callActive)
+        }
+        parallelChunkedTransfer.bandwidthQosController = bandwidthQos
+        scope.launch {
+            virtualAvBridge.isStreaming.collect { streaming ->
+                bandwidthQos.setWebcamStreamActive(streaming)
+            }
+        }
+        scope.launch {
+            zeroAdbMirror.streamState.collect { st ->
+                bandwidthQos.setScreenMirrorActive(st.isActive)
+            }
+        }
+        scope.launch {
+            contextAutomation.state.collect { autoState ->
+                bandwidthQos.setConferenceCallActive(autoState.conferenceDndCurrentlyActive)
+            }
         }
         systemSync.onBatteryObserved = { levelPercent, isCharging, isPowerSave ->
             contextAutomation.onBatteryObserved(levelPercent, isCharging, isPowerSave)
@@ -554,6 +598,8 @@ class DroidLinkV2Bridge(
         trackpadClient.stopSession(notifyMac = false)
         universalControlReceiver.onDisconnected()
         sidecarDisplay.stopSession(notifyMac = false)
+        voiceDictation.onDisconnected()
+        bandwidthQos.clearAllAutomaticSignals()
         reverseAudioPlayer.stopStreaming(notifyMac = false)
         findMyPhone.stopRinging(notifyMac = false)
         instantHotspot.stopAll()
@@ -583,6 +629,8 @@ class DroidLinkV2Bridge(
         } else {
             universalControlReceiver.onDisconnected()
             sidecarDisplay.stopSession(notifyMac = false)
+            voiceDictation.onDisconnected()
+            bandwidthQos.clearAllAutomaticSignals()
         }
     }
 

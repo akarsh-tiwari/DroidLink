@@ -65,6 +65,7 @@
 -keep class com.droidlink.app.proximity.** { *; }
 -keep class com.droidlink.app.scanner.** { *; }
 -keep class com.droidlink.app.automation.** { *; }
+-keep class com.droidlink.app.webcam.** { *; }
 
 # ------------------------------------------------------------------------------
 # 2. Gson Wire Models (Legacy/Core Compatibility)

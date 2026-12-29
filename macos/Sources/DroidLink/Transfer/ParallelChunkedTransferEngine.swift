@@ -42,6 +42,8 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
     private let downloadsDirectory: URL
     /// `[FEAT-18]` When true, reject non-LAN / non-loopback chunk transfer hosts (e.g. Tailscale/WireGuard CGNAT).
     public var lanOnlyStrictModeProvider: (@Sendable () -> Bool)?
+    /// `[FEAT-20]` Optional Smart Bandwidth QoS controller capping aggregate throughput during calls/streams.
+    public var bandwidthQos: BandwidthQosController?
 
     public init(
         store: TransferHistoryStore = TransferHistoryStore(),
@@ -312,6 +314,8 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
             return
         }
 
+        let qosLimiter = bandwidthQos?.rateLimiter
+
         await withTaskGroup(of: Bool.self) { group in
             for _ in 0..<streamCount {
                 group.addTask { [weak self] in
@@ -359,6 +363,9 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
                                 sha256Hex: sha,
                                 payload: chunkData
                             )
+                            if let qosLimiter {
+                                await qosLimiter.acquire(bytes: chunkData.count)
+                            }
                             let ok = await Self.sendFrameAndReadAck(conn: conn, frame: frame, expectedIndex: spec.index)
                             guard ok else {
                                 failureReasonBox.setIfNil("Chunk \(spec.index) write/ACK timed out (10s) — tap Retry")
