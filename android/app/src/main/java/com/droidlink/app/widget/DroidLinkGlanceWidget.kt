@@ -46,7 +46,10 @@ data class DroidLinkWidgetSnapshot(
     val macBatteryPercent: Int? = null,
     val macBatteryCharging: Boolean = false,
     val lastActionStatus: String? = null,
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    val rttMs: Int? = null,
+    val ecoProfileLabel: String = "Balanced Auto",
+    val pendingOfflineQueueCount: Int = 0
 )
 
 object DroidLinkWidgetStateStore {
@@ -58,6 +61,9 @@ object DroidLinkWidgetStateStore {
     private const val KEY_MAC_CHARGING = "mac_charging"
     private const val KEY_LAST_STATUS = "last_status"
     private const val KEY_UPDATED_MS = "updated_ms"
+    private const val KEY_RTT_MS = "rtt_ms"
+    private const val KEY_ECO_PROFILE = "eco_profile"
+    private const val KEY_OFFLINE_QUEUE = "offline_queue_count"
 
     const val EXTRA_WIDGET_ACTION = "com.droidlink.app.EXTRA_WIDGET_ACTION"
     const val ACTION_SEND_FILE = "send_file"
@@ -65,6 +71,7 @@ object DroidLinkWidgetStateStore {
     fun read(context: Context): DroidLinkWidgetSnapshot {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val rawBattery = prefs.getInt(KEY_MAC_BATTERY, -1)
+        val rawRtt = prefs.getInt(KEY_RTT_MS, -1)
         return DroidLinkWidgetSnapshot(
             macName = prefs.getString(KEY_MAC_NAME, "No Mac Paired") ?: "No Mac Paired",
             isConnected = prefs.getBoolean(KEY_CONNECTED, false),
@@ -72,7 +79,10 @@ object DroidLinkWidgetStateStore {
             macBatteryPercent = rawBattery.takeIf { it in 0..100 },
             macBatteryCharging = prefs.getBoolean(KEY_MAC_CHARGING, false),
             lastActionStatus = prefs.getString(KEY_LAST_STATUS, null),
-            updatedAtMs = prefs.getLong(KEY_UPDATED_MS, 0L)
+            updatedAtMs = prefs.getLong(KEY_UPDATED_MS, 0L),
+            rttMs = rawRtt.takeIf { it >= 0 },
+            ecoProfileLabel = prefs.getString(KEY_ECO_PROFILE, "Balanced Auto") ?: "Balanced Auto",
+            pendingOfflineQueueCount = prefs.getInt(KEY_OFFLINE_QUEUE, 0).coerceAtLeast(0)
         )
     }
 
@@ -86,6 +96,9 @@ object DroidLinkWidgetStateStore {
             .putBoolean(KEY_MAC_CHARGING, snapshot.macBatteryCharging)
             .putString(KEY_LAST_STATUS, snapshot.lastActionStatus)
             .putLong(KEY_UPDATED_MS, snapshot.updatedAtMs)
+            .putInt(KEY_RTT_MS, snapshot.rttMs ?: -1)
+            .putString(KEY_ECO_PROFILE, snapshot.ecoProfileLabel)
+            .putInt(KEY_OFFLINE_QUEUE, snapshot.pendingOfflineQueueCount.coerceAtLeast(0))
             .apply()
     }
 
@@ -108,7 +121,7 @@ class PushClipboardWidgetAction : ActionCallback {
         val prev = DroidLinkWidgetStateStore.read(context)
         DroidLinkWidgetStateStore.updateAndRefreshWidgets(
             context,
-            prev.copy(lastActionStatus = "Clipboard pushed to Mac", updatedAtMs = System.currentTimeMillis())
+            prev.copy(lastActionStatus = "Clipboard pushed via mTLS", updatedAtMs = System.currentTimeMillis())
         )
     }
 }
@@ -128,11 +141,12 @@ class RingMacWidgetAction : ActionCallback {
 }
 
 /**
- * Phase 3 (#7): Modern Material You Home-Screen Widget built with Jetpack Glance.
- * Displays live paired-Mac connection + battery indicator and 1-tap actions:
+ * DroidLink v3.1.0 Flagship Home-Screen Widget built with Jetpack Glance.
+ * Displays live paired-Mac connection, transport + RTT telemetry, Eco Power profile,
+ * Offline Queue count, Mac battery pill, and 1-tap Continuity actions:
  * - Send File (opens DroidLink file picker directly)
  * - Push Clipboard
- * - Ring / Find My Mac
+ * - Find My Mac
  */
 class DroidLinkGlanceWidget : GlanceAppWidget() {
 
@@ -168,7 +182,7 @@ private fun DroidLinkWidgetContent(
             .padding(14.dp)
             .clickable(actionStartActivity(openAppIntent))
     ) {
-        // Header: Mac name, live connection indicator, and battery readout
+        // Header: Mac name, live transport + RTT + Eco badge, and battery pill
         Row(
             modifier = GlanceModifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
@@ -183,10 +197,11 @@ private fun DroidLinkWidgetContent(
                     ),
                     maxLines = 1
                 )
+                val rttSegment = snapshot.rttMs?.let { " · ${it}ms" } ?: ""
                 val statusLine = if (snapshot.isConnected) {
-                    "Connected • ${snapshot.transportLabel}"
+                    "● ${snapshot.transportLabel}$rttSegment · mTLS 1.3"
                 } else {
-                    "Standby • Tap to connect"
+                    "Standby · ${snapshot.ecoProfileLabel}"
                 }
                 Text(
                     text = snapshot.lastActionStatus ?: statusLine,
@@ -202,7 +217,7 @@ private fun DroidLinkWidgetContent(
 
             val batteryText = snapshot.macBatteryPercent?.let { pct ->
                 if (snapshot.macBatteryCharging) "⚡$pct%" else "$pct%"
-            } ?: if (snapshot.isConnected) "Online" else "Idle"
+            } ?: if (snapshot.isConnected) "Live" else "Eco"
 
             Box(
                 modifier = GlanceModifier
@@ -226,9 +241,64 @@ private fun DroidLinkWidgetContent(
             }
         }
 
-        Spacer(modifier = GlanceModifier.height(12.dp))
+        Spacer(modifier = GlanceModifier.height(8.dp))
 
-        // 1-Tap Action Buttons Row
+        // Compact Telemetry Pill Strip: Eco Profile + Offline Queue Badge
+        Row(
+            modifier = GlanceModifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = GlanceModifier
+                    .cornerRadius(10.dp)
+                    .background(GlanceTheme.colors.surfaceVariant)
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = "Eco: ${snapshot.ecoProfileLabel}",
+                    style = TextStyle(
+                        color = GlanceTheme.colors.onSurfaceVariant,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Medium
+                    ),
+                    maxLines = 1
+                )
+            }
+
+            Spacer(modifier = GlanceModifier.width(6.dp))
+
+            if (snapshot.pendingOfflineQueueCount > 0) {
+                Box(
+                    modifier = GlanceModifier
+                        .cornerRadius(10.dp)
+                        .background(GlanceTheme.colors.tertiaryContainer)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = "${snapshot.pendingOfflineQueueCount} queued",
+                        style = TextStyle(
+                            color = GlanceTheme.colors.onTertiaryContainer,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        maxLines = 1
+                    )
+                }
+            } else {
+                Text(
+                    text = "DroidLink v3.1.0",
+                    style = TextStyle(
+                        color = GlanceTheme.colors.onSurfaceVariant,
+                        fontSize = 10.sp
+                    ),
+                    maxLines = 1
+                )
+            }
+        }
+
+        Spacer(modifier = GlanceModifier.height(10.dp))
+
+        // 1-Tap Action Buttons Row (48.dp touch targets)
         Row(
             modifier = GlanceModifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically

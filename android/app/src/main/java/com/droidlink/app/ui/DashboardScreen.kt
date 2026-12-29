@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -29,11 +31,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cast
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.FolderShared
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -55,11 +68,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.droidlink.app.connection.AndroidConnectionState
@@ -71,13 +86,16 @@ import com.droidlink.app.system.SystemSyncModule
 import com.droidlink.app.transfer.ClipboardHistoryModule
 import com.droidlink.app.transfer.FileAndFolderSyncModule
 import com.macconnect.app.ui.LicenseAndCreditsCard
+import com.macconnect.app.ui.OfflineLicenseActivationBentoCard
 import com.macconnect.app.ui.WhatsNewSheet
+import java.util.Locale
 
-private enum class AndroidDashboardTab(val label: String) {
-    HOME("Home"),
-    CLIPBOARD("Clipboard"),
-    REMOTE("Remote"),
-    PERMISSIONS("Permissions")
+private enum class AndroidDashboardTab(val label: String, val icon: ImageVector) {
+    OVERVIEW("Overview", Icons.Default.Dashboard),
+    FILES("Files", Icons.Default.FolderShared),
+    MIRROR("Mirror", Icons.Default.Cast),
+    CONTROL("Control", Icons.Default.TouchApp),
+    SECURITY("Security", Icons.Default.VerifiedUser)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -98,11 +116,12 @@ fun DashboardScreen(
     val transfers by fileSyncModule.transfers.collectAsState()
 
     var selectedTab by remember { mutableIntStateOf(0) }
+    var appearanceMode by remember { mutableStateOf(DroidLinkAppearanceMode.OBSIDIAN_DARK) }
     var quickLinkText by remember { mutableStateOf("") }
     var autoBackupEnabled by remember { mutableStateOf(fileSyncModule.autoPhotoBackupEnabled) }
     val whatsNewPrefs = remember(context) { context.getSharedPreferences("macconnect_prefs", Context.MODE_PRIVATE) }
     var showWhatsNew by remember {
-        mutableStateOf(whatsNewPrefs.getString("last_seen_version", null) != "2.5.0")
+        mutableStateOf(whatsNewPrefs.getString("last_seen_version", null) != "3.1.0")
     }
 
     val multiFilePicker = rememberLauncherForActivityResult(
@@ -115,14 +134,14 @@ fun DashboardScreen(
         }
     }
 
-    DroidLinkTheme {
+    DroidLinkTheme(mode = appearanceMode) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
                 TopAppBar(
                     title = {
                         Column {
-                            Text("DroidLink", style = MaterialTheme.typography.titleLarge)
+                            Text("DroidLink v3.1.0", style = MaterialTheme.typography.titleLarge)
                             Text(
                                 text = connectionHeadline(connectionState),
                                 style = MaterialTheme.typography.bodySmall,
@@ -131,9 +150,25 @@ fun DashboardScreen(
                         }
                     },
                     actions = {
+                        val isLight = appearanceMode == DroidLinkAppearanceMode.ALABASTER_LIGHT
+                        IconButton(
+                            onClick = {
+                                appearanceMode = if (isLight) DroidLinkAppearanceMode.OBSIDIAN_DARK else DroidLinkAppearanceMode.ALABASTER_LIGHT
+                            },
+                            modifier = Modifier.testTag("droidlink_theme_toggle")
+                        ) {
+                            Icon(
+                                imageVector = if (isLight) Icons.Default.DarkMode else Icons.Default.LightMode,
+                                contentDescription = if (isLight) "Switch to Obsidian Dark" else "Switch to Alabaster Light",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         FilledTonalButton(
                             onClick = onOpenQrScanner,
-                            modifier = Modifier.padding(end = 12.dp)
+                            modifier = Modifier
+                                .padding(end = 12.dp)
+                                .heightIn(min = 48.dp)
+                                .testTag("droidlink_pair_mac_button")
                         ) {
                             Text(if (pairedMacs.isEmpty()) "Pair Mac" else "Re-Pair")
                         }
@@ -144,24 +179,24 @@ fun DashboardScreen(
                 )
             },
             bottomBar = {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                    AndroidDashboardTab.entries.forEachIndexed { index, tab ->
-                        NavigationBarItem(
-                            selected = selectedTab == index,
-                            onClick = { selectedTab = index },
-                            icon = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(
-                                            if (selectedTab == index) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.3f)
-                                        )
-                                )
-                            },
-                            label = { Text(tab.label) }
-                        )
+                Column {
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                        AndroidDashboardTab.entries.forEachIndexed { index, tab ->
+                            NavigationBarItem(
+                                selected = selectedTab == index,
+                                onClick = { selectedTab = index },
+                                modifier = Modifier.testTag("droidlink_tab_${tab.name.lowercase()}"),
+                                icon = { Icon(tab.icon, contentDescription = tab.label) },
+                                label = {
+                                    Text(
+                                        tab.label,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -172,7 +207,7 @@ fun DashboardScreen(
                     .padding(innerPadding)
             ) {
                 when (AndroidDashboardTab.entries[selectedTab]) {
-                    AndroidDashboardTab.HOME -> {
+                    AndroidDashboardTab.OVERVIEW -> {
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -191,21 +226,11 @@ fun DashboardScreen(
                                 )
                             }
 
-                            // AirDrop Radar + Send Files
-                            item {
-                                AirDropRadarCard(
-                                    isConnected = connectionState is AndroidConnectionState.Connected,
-                                    targetName = pairedMacs.firstOrNull()?.deviceName ?: "No Mac Paired",
-                                    onSendFiles = { multiFilePicker.launch(arrayOf("*/*")) }
-                                )
-                            }
-
-                            // Quick Open Link on Mac
                             item {
                                 Card(
                                     shape = RoundedCornerShape(16.dp),
                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                                 ) {
                                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Text("Open Link or Text on Mac", style = MaterialTheme.typography.titleMedium)
@@ -219,6 +244,7 @@ fun DashboardScreen(
                                             )
                                             Button(
                                                 enabled = quickLinkText.isNotBlank(),
+                                                modifier = Modifier.heightIn(min = 48.dp),
                                                 onClick = {
                                                     fileSyncModule.openLinkOnMac(quickLinkText.trim())
                                                     quickLinkText = ""
@@ -229,12 +255,32 @@ fun DashboardScreen(
                                 }
                             }
 
-                            // Auto Photo Backup Toggle Card
+                            item { AndroidClipboardHistoryCard(clipboardModule) }
+                            item { Spacer(modifier = Modifier.height(12.dp)) }
+                        }
+                    }
+
+                    AndroidDashboardTab.FILES -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            item {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                AirDropRadarCard(
+                                    isConnected = connectionState is AndroidConnectionState.Connected,
+                                    targetName = pairedMacs.firstOrNull()?.deviceName ?: "No Mac Paired",
+                                    onSendFiles = { multiFilePicker.launch(arrayOf("*/*")) }
+                                )
+                            }
+
                             item {
                                 Card(
                                     shape = RoundedCornerShape(16.dp),
                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -264,14 +310,13 @@ fun DashboardScreen(
                                 }
                             }
 
-                            // Active Transfers
                             if (transfers.isNotEmpty()) {
                                 item { Text("Recent Transfers", style = MaterialTheme.typography.titleMedium) }
-                                items(transfers.take(6), key = { it.transferId }) { tx ->
+                                items(transfers.take(8), key = { it.transferId }) { tx ->
                                     Card(
                                         shape = RoundedCornerShape(14.dp),
                                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                                     ) {
                                         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -283,7 +328,7 @@ fun DashboardScreen(
                                                 modifier = Modifier.fillMaxWidth()
                                             )
                                             Text(
-                                                text = String.format("%.1f MB/s", tx.speedMBps),
+                                                text = String.format(Locale.US, "%.1f MB/s · SHA-256", tx.speedMBps),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -291,20 +336,42 @@ fun DashboardScreen(
                                     }
                                 }
                             }
-
                             item { Spacer(modifier = Modifier.height(12.dp)) }
                         }
                     }
 
-                    AndroidDashboardTab.CLIPBOARD -> {
-                        AndroidClipboardHistoryTab(clipboardModule)
+                    AndroidDashboardTab.MIRROR -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            item {
+                                Card(
+                                    shape = RoundedCornerShape(18.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                ) {
+                                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Text("Mirror & AV Bridge", style = MaterialTheme.typography.titleLarge)
+                                        Text(
+                                            text = "Zero-ADB Screen Mirroring, Banking/Password Privacy Blackout Shield, CMIO Virtual Webcam, Native Virtual Mic, and Reverse Mac Audio operate over local mTLS 1.3.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                            item { AndroidClipboardHistoryCard(clipboardModule) }
+                        }
                     }
 
-                    AndroidDashboardTab.REMOTE -> {
+                    AndroidDashboardTab.CONTROL -> {
                         PresentationRemoteScreen(module = mediaAndRemoteModule)
                     }
 
-                    AndroidDashboardTab.PERMISSIONS -> {
+                    AndroidDashboardTab.SECURITY -> {
                         PermissionManagerTab(onOpenWhatsNew = { showWhatsNew = true })
                     }
                 }
@@ -313,7 +380,7 @@ fun DashboardScreen(
 
         if (showWhatsNew) {
             WhatsNewSheet(onDismiss = {
-                whatsNewPrefs.edit().putString("last_seen_version", "2.5.0").apply()
+                whatsNewPrefs.edit().putString("last_seen_version", "3.1.0").apply()
                 showWhatsNew = false
             })
         }
@@ -333,7 +400,7 @@ private fun MacHeroConnectionCard(
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(
@@ -341,7 +408,7 @@ private fun MacHeroConnectionCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = pairedMacName ?: "No Mac Paired",
                         style = MaterialTheme.typography.headlineSmall
@@ -350,7 +417,7 @@ private fun MacHeroConnectionCard(
                         text = when (state) {
                             is AndroidConnectionState.Connected -> "${state.transport.uppercase()} • ${state.endpoint}"
                             is AndroidConnectionState.Probing -> "Reconnecting… (attempt ${state.attempt}, retry ${state.nextRetrySeconds}s)"
-                            is AndroidConnectionState.PassiveStandby -> "Passive Eco Standby · waiting for Mac"
+                            is AndroidConnectionState.PassiveStandby -> "Passive Eco Standby · 0 wakeups/min"
                             is AndroidConnectionState.Pairing -> "Pairing with ${state.targetName}…"
                             is AndroidConnectionState.RepairRequired -> state.reason
                             AndroidConnectionState.Disconnected -> "Searching for Mac over Wi-Fi & USB…"
@@ -383,11 +450,11 @@ private fun MacHeroConnectionCard(
 
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (state !is AndroidConnectionState.Connected && pairedMacName != null) {
-                    Button(modifier = Modifier.weight(1f), onClick = onReconnect) {
+                    Button(modifier = Modifier.weight(1f).heightIn(min = 48.dp), onClick = onReconnect) {
                         Text("Reconnect Now")
                     }
                 }
-                OutlinedButton(modifier = Modifier.weight(1f), onClick = onPair) {
+                OutlinedButton(modifier = Modifier.weight(1f).heightIn(min = 48.dp), onClick = onPair) {
                     Text(if (pairedMacName == null) "Scan Mac QR" else "Switch / Re-Pair")
                 }
             }
@@ -401,13 +468,13 @@ private fun AirDropRadarCard(
     targetName: String,
     onSendFiles: () -> Unit
 ) {
-    val ringColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+    val ringColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
     val nodeColor = if (isConnected) DroidLinkColors.EmeraldDark else DroidLinkColors.CobaltDark
 
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Column(
             modifier = Modifier
@@ -432,11 +499,11 @@ private fun AirDropRadarCard(
                 }
             }
             Text(
-                text = if (isConnected) "AirDrop Ready -> $targetName" else "Waiting for Mac on LAN/USB",
+                text = if (isConnected) "AirDrop Ready → $targetName" else "Waiting for Mac on LAN/USB",
                 style = MaterialTheme.typography.titleSmall
             )
             Button(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
                 enabled = isConnected,
                 onClick = onSendFiles
             ) {
@@ -447,47 +514,57 @@ private fun AirDropRadarCard(
 }
 
 @Composable
-private fun AndroidClipboardHistoryTab(module: ClipboardHistoryModule) {
+private fun AndroidClipboardHistoryCard(module: ClipboardHistoryModule) {
     val history by module.history.collectAsState()
     var query by remember { mutableStateOf("") }
     val filtered = remember(history, query) { module.searchHistory(query) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text("Clipboard History (20)", style = MaterialTheme.typography.titleLarge)
-            FilledTonalButton(onClick = { module.pushCurrentClipboardToMac() }) {
-                Text("Push Now")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text("Universal Clipboard", style = MaterialTheme.typography.titleMedium)
+                    Text("60s OTP auto-expire · mTLS 1.3", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                FilledTonalButton(
+                    onClick = { module.pushCurrentClipboardToMac() },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text("Push Now")
+                }
             }
-        }
 
-        OutlinedTextField(
-            value = query,
-            onValueChange = { query = it },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            placeholder = { Text("Search clipboard…") }
-        )
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("Search clipboard history…") }
+            )
 
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(filtered, key = { it.entryId }) { item ->
-                Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+            filtered.take(6).forEach { item ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
+                            .padding(10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -504,7 +581,10 @@ private fun AndroidClipboardHistoryTab(module: ClipboardHistoryModule) {
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
-                        OutlinedButton(onClick = { module.copyFromHistory(item, alsoPushToMac = true) }) {
+                        OutlinedButton(
+                            onClick = { module.copyFromHistory(item, alsoPushToMac = true) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
                             Text("Copy")
                         }
                     }
@@ -554,6 +634,11 @@ private fun PermissionManagerTab(onOpenWhatsNew: () -> Unit = {}) {
         nm.isNotificationPolicyAccessGranted
     }
 
+    val batteryOptIgnored = remember(refreshTick) {
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+    }
+
     val grantedRuntimeCount = remember(refreshTick) {
         runtimePermissions.count {
             ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED
@@ -567,11 +652,26 @@ private fun PermissionManagerTab(onOpenWhatsNew: () -> Unit = {}) {
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("Permission Manager", style = MaterialTheme.typography.titleLarge)
+            Text("Security & Health Check", style = MaterialTheme.typography.titleLarge)
             Text(
-                text = "Grant access so DroidLink can mirror notifications, SMS, calls, photos, and DND.",
+                text = "Guided permissions, OEM battery optimization, and offline license verification.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        item {
+            PermissionRowCard(
+                title = "OEM Battery Optimization",
+                subtitle = if (batteryOptIgnored) "Unrestricted background standby active" else "Tap to exclude DroidLink from OEM Doze kills",
+                granted = batteryOptIgnored,
+                onAction = {
+                    val intent = Intent(
+                        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                        Uri.parse("package:${context.packageName}")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(intent) }
+                }
             )
         }
 
@@ -607,10 +707,14 @@ private fun PermissionManagerTab(onOpenWhatsNew: () -> Unit = {}) {
         }
 
         item {
+            OfflineLicenseActivationBentoCard(context = context)
+        }
+
+        item {
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(14.dp),
@@ -618,15 +722,18 @@ private fun PermissionManagerTab(onOpenWhatsNew: () -> Unit = {}) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("What's New in v2.5.0", style = MaterialTheme.typography.titleMedium)
+                        Text("What's New in v3.1.0", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Explore v2.5.0 upgrades: Wireless Trackpad, Reverse Mac Audio, Native Virtual Mic, BLE Proximity Auto-Lock.",
+                            "Unified 5-View Bento UI, Smart Eco Power, Privacy Blackout Shield, Offline Queue & Diagnostic Bundles.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     Spacer(modifier = Modifier.width(10.dp))
-                    FilledTonalButton(onClick = onOpenWhatsNew) { Text("What's New") }
+                    FilledTonalButton(
+                        onClick = onOpenWhatsNew,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) { Text("What's New") }
                 }
             }
         }
@@ -647,7 +754,7 @@ private fun PermissionRowCard(
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Row(
             modifier = Modifier
@@ -674,7 +781,7 @@ private fun PermissionRowCard(
                     )
                 }
             } else {
-                Button(onClick = onAction) { Text("Grant") }
+                Button(onClick = onAction, modifier = Modifier.heightIn(min = 48.dp)) { Text("Grant") }
             }
         }
     }

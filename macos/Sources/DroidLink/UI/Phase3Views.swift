@@ -1,5 +1,7 @@
-import Foundation
+// Built with DroidLink by Vaibhav Tripathi.
+
 import AppKit
+import Foundation
 import SwiftUI
 
 // MARK: - #5 Mac Dialer & Paginated Call History View
@@ -11,8 +13,8 @@ public struct MacDialerAndCallHistoryView: View {
     @State private var dialDigits: String = ""
     @State private var showConfirmSheet: Bool = false
 
-    private let cobalt = Color(red: 0.15, green: 0.39, blue: 0.92)
-    private let emerald = Color(red: 0.06, green: 0.73, blue: 0.51)
+    private let accentSky = ContinuityTheme.skyBlue
+    private let accentEmerald = ContinuityTheme.emerald
 
     private let keypadRows: [[(digit: String, letters: String)]] = [
         [("1", ""), ("2", "ABC"), ("3", "DEF")],
@@ -45,13 +47,14 @@ public struct MacDialerAndCallHistoryView: View {
             if let res = module.lastDialResult, let msg = res.message {
                 HStack(spacing: 8) {
                     Image(systemName: res.accepted ? "phone.arrow.up.right" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(res.accepted ? emerald : .orange)
+                        .foregroundStyle(res.accepted ? accentEmerald : ContinuityTheme.amber)
                     Text("\(res.phoneNumber): \(msg)")
                         .font(.caption)
                     Spacer()
                 }
                 .padding(10)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+                .background(RoundedRectangle(cornerRadius: 10).fill(ContinuityTheme.elevatedSurface))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(ContinuityTheme.hairlineBorder, lineWidth: 1))
             }
 
             HSplitView {
@@ -61,6 +64,7 @@ public struct MacDialerAndCallHistoryView: View {
                         TextField("Enter phone number…", text: $dialDigits)
                             .textFieldStyle(.roundedBorder)
                             .font(.title3.monospacedDigit())
+                            .accessibilityLabel("Phone number to dial")
                         if !dialDigits.isEmpty {
                             Button {
                                 dialDigits.removeLast()
@@ -68,6 +72,7 @@ public struct MacDialerAndCallHistoryView: View {
                                 Image(systemName: "delete.left")
                             }
                             .buttonStyle(.bordered)
+                            .accessibilityLabel("Delete last digit")
                         }
                     }
 
@@ -88,9 +93,11 @@ public struct MacDialerAndCallHistoryView: View {
                                             }
                                         }
                                         .frame(maxWidth: .infinity, minHeight: 46)
-                                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+                                        .background(RoundedRectangle(cornerRadius: 10).fill(ContinuityTheme.elevatedSurface))
+                                        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(ContinuityTheme.hairlineBorder, lineWidth: 1))
                                     }
                                     .buttonStyle(.plain)
+                                    .accessibilityLabel("Dial \(key.digit)")
                                 }
                             }
                         }
@@ -108,7 +115,7 @@ public struct MacDialerAndCallHistoryView: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(emerald)
+                        .tint(accentEmerald)
                         .disabled(dialDigits.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                         if !dialDigits.isEmpty {
@@ -141,10 +148,10 @@ public struct MacDialerAndCallHistoryView: View {
                             systemImage: "lock.shield"
                         )
                         .font(.subheadline)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(ContinuityTheme.amber)
                         .padding(12)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.orange.opacity(0.1)))
+                        .background(RoundedRectangle(cornerRadius: 10).fill(ContinuityTheme.amber.opacity(0.12)))
                     } else if entries.isEmpty {
                         Text("No call history synced yet. Click Refresh to fetch recent calls from Android.")
                             .font(.subheadline)
@@ -185,10 +192,11 @@ public struct MacDialerAndCallHistoryView: View {
                                     } label: {
                                         Image(systemName: "phone.circle.fill")
                                             .font(.title3)
-                                            .foregroundStyle(cobalt)
+                                            .foregroundStyle(accentSky)
                                     }
                                     .buttonStyle(.plain)
                                     .help("Call \(entry.phoneNumber)")
+                                    .accessibilityLabel("Call \(entry.phoneNumber)")
                                 }
                                 .padding(.vertical, 3)
                             }
@@ -211,6 +219,7 @@ public struct MacDialerAndCallHistoryView: View {
             }
         }
         .padding(12)
+        .background(ContinuityTheme.canvas)
         .onAppear {
             if entries.isEmpty {
                 module.requestCallHistory(deviceId: deviceId, limit: 40, offset: 0)
@@ -253,9 +262,9 @@ public struct MacDialerAndCallHistoryView: View {
 
     private func colorForCallType(_ type: String) -> Color {
         switch type.lowercased() {
-        case "incoming": return emerald
-        case "outgoing": return cobalt
-        case "missed", "rejected": return .red
+        case "incoming": return accentEmerald
+        case "outgoing": return accentSky
+        case "missed", "rejected": return ContinuityTheme.crimson
         default: return .secondary
         }
     }
@@ -278,9 +287,6 @@ public struct StorageAndBatteryDashboardView: View {
     @ObservedObject private var module: SystemSyncModule
     private let deviceId: String
 
-    private let cobalt = Color(red: 0.15, green: 0.39, blue: 0.92)
-    private let emerald = Color(red: 0.06, green: 0.73, blue: 0.51)
-
     public init(module: SystemSyncModule, deviceId: String) {
         self.module = module
         self.deviceId = deviceId
@@ -300,68 +306,65 @@ public struct StorageAndBatteryDashboardView: View {
                         module.requestStorageStatus(deviceId: deviceId, includeMediaEstimate: true)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(cobalt)
+                    .tint(ContinuityTheme.skyBlue)
                     .controlSize(.small)
                 }
 
-                // Battery Health & Temperature Card
-                HStack(spacing: 16) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Battery Level")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("\(storage?.batteryLevelPercent ?? battery?.levelPercent ?? 0)%")
-                            .font(.system(size: 28, weight: .bold, design: .rounded))
-                            .foregroundStyle((storage?.isCharging ?? battery?.isCharging) == true ? emerald : .primary)
-                        Text((storage?.isCharging ?? battery?.isCharging) == true ? "Charging" : "On Battery")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-
-                    Divider()
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Battery Health")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text((storage?.batteryHealth ?? "good").replacingOccurrences(of: "_", with: " ").capitalized)
-                            .font(.title3.weight(.semibold))
-                        if let temp = storage?.temperatureC ?? battery?.temperatureC {
-                            Text(String(format: "Temperature: %.1f°C", temp))
+                ContinuityBentoCard {
+                    HStack(spacing: 16) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Battery Level")
                                 .font(.caption)
-                                .foregroundStyle(temp >= 42 ? .red : .secondary)
+                                .foregroundStyle(.secondary)
+                            Text("\(storage?.batteryLevelPercent ?? battery?.levelPercent ?? 0)%")
+                                .font(.system(size: 28, weight: .bold, design: .rounded))
+                                .foregroundStyle((storage?.isCharging ?? battery?.isCharging) == true ? ContinuityTheme.emerald : .primary)
+                            Text((storage?.isCharging ?? battery?.isCharging) == true ? "Charging" : "On Battery")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
 
-                    Divider()
+                        Divider()
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Low-Battery Alert")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Text("Below \(module.lowBatteryThresholdPercent)%")
-                            .font(.title3.weight(.semibold))
-                        Text("Throttled once per discharge cycle")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Battery Health")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text((storage?.batteryHealth ?? "good").replacingOccurrences(of: "_", with: " ").capitalized)
+                                .font(.title3.weight(.semibold))
+                            if let temp = storage?.temperatureC ?? battery?.temperatureC {
+                                Text(String(format: "Temperature: %.1f°C", temp))
+                                    .font(.caption)
+                                    .foregroundStyle(temp >= 42 ? ContinuityTheme.crimson : .secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        Divider()
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Low-Battery Alert")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text("Below \(module.lowBatteryThresholdPercent)%")
+                                .font(.title3.weight(.semibold))
+                            Text("Throttled once per discharge cycle")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .padding(16)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
 
                 if let storage {
-                    // Internal Storage Card
                     storageBarCard(
                         title: "Internal Storage",
                         used: storage.internalUsedBytes,
                         free: storage.internalFreeBytes,
                         total: storage.internalTotalBytes,
                         photosEstimate: storage.photosMediaBytes,
-                        tint: cobalt
+                        tint: ContinuityTheme.skyBlue
                     )
 
                     if storage.externalTotalBytes > 0 {
@@ -371,47 +374,48 @@ public struct StorageAndBatteryDashboardView: View {
                             free: storage.externalFreeBytes,
                             total: storage.externalTotalBytes,
                             photosEstimate: nil,
-                            tint: emerald
+                            tint: ContinuityTheme.emerald
                         )
                     }
                 } else {
-                    Text("Tap Refresh Telemetry to load live Android StatFs storage breakdown and Photos/Media estimate.")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .padding(18)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
+                    ContinuityBentoCard {
+                        Text("Tap Refresh Telemetry to load live Android StatFs storage breakdown and Photos/Media estimate.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .center)
+                    }
                 }
 
                 if !module.lowBatteryAlerts.isEmpty {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Label("Recent Low-Battery Alerts", systemImage: "battery.0")
-                                .font(.headline)
-                                .foregroundStyle(.red)
-                            Spacer()
-                            Button("Clear") { module.clearLowBatteryAlerts() }
-                                .controlSize(.small)
-                        }
-                        ForEach(module.lowBatteryAlerts, id: \.cycleId) { alert in
+                    ContinuityBentoCard(highlightBorder: ContinuityTheme.crimson.opacity(0.4)) {
+                        VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                Text("Battery dropped to \(alert.levelPercent)% (threshold \(alert.thresholdPercent)%)")
-                                    .font(.subheadline)
+                                Label("Recent Low-Battery Alerts", systemImage: "battery.0")
+                                    .font(.headline)
+                                    .foregroundStyle(ContinuityTheme.crimson)
                                 Spacer()
-                                Text(alert.isCharging ? "Charging" : "Discharging")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                Button("Clear") { module.clearLowBatteryAlerts() }
+                                    .controlSize(.small)
                             }
-                            .padding(8)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.red.opacity(0.08)))
+                            ForEach(module.lowBatteryAlerts, id: \.cycleId) { alert in
+                                HStack {
+                                    Text("Battery dropped to \(alert.levelPercent)% (threshold \(alert.thresholdPercent)%)")
+                                        .font(.subheadline)
+                                    Spacer()
+                                    Text(alert.isCharging ? "Charging" : "Discharging")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(8)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(ContinuityTheme.crimson.opacity(0.10)))
+                            }
                         }
                     }
-                    .padding(14)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
                 }
             }
             .padding(20)
         }
+        .background(ContinuityTheme.canvas)
         .onAppear {
             if module.storageStatusByDevice[deviceId] == nil {
                 module.requestStorageStatus(deviceId: deviceId, includeMediaEstimate: true)
@@ -429,35 +433,35 @@ public struct StorageAndBatteryDashboardView: View {
         tint: Color
     ) -> some View {
         let fraction = total > 0 ? min(1.0, max(0.0, Double(used) / Double(total))) : 0.0
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text(title).font(.headline)
-                Spacer()
-                Text("\(formatBytes(used)) used of \(formatBytes(total))")
-                    .font(.subheadline.monospacedDigit())
-                    .foregroundStyle(.secondary)
-            }
-
-            ProgressView(value: fraction)
-                .tint(fraction > 0.88 ? .red : tint)
-
-            HStack(spacing: 18) {
-                Label("Free: \(formatBytes(free))", systemImage: "checkmark.circle")
-                    .font(.caption)
-                    .foregroundStyle(emerald)
-                if let photosEstimate, photosEstimate > 0 {
-                    Label("Photos & Media: ~\(formatBytes(photosEstimate))", systemImage: "photo.on.rectangle")
-                        .font(.caption)
+        ContinuityBentoCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(title).font(.headline)
+                    Spacer()
+                    Text("\(formatBytes(used)) used of \(formatBytes(total))")
+                        .font(.subheadline.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
-                Spacer()
-                Text("\(Int((fraction * 100).rounded()))% full")
-                    .font(.caption.bold())
-                    .foregroundStyle(fraction > 0.88 ? .red : .secondary)
+
+                ProgressView(value: fraction)
+                    .tint(fraction > 0.88 ? ContinuityTheme.crimson : tint)
+
+                HStack(spacing: 18) {
+                    Label("Free: \(formatBytes(free))", systemImage: "checkmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(ContinuityTheme.emerald)
+                    if let photosEstimate, photosEstimate > 0 {
+                        Label("Photos & Media: ~\(formatBytes(photosEstimate))", systemImage: "photo.on.rectangle")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Text("\(Int((fraction * 100).rounded()))% full")
+                        .font(.caption.bold())
+                        .foregroundStyle(fraction > 0.88 ? ContinuityTheme.crimson : .secondary)
+                }
             }
         }
-        .padding(16)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color(nsColor: .controlBackgroundColor)))
     }
 
     private func formatBytes(_ bytes: Int64) -> String {
@@ -477,8 +481,6 @@ public struct SharedQuickNotesView: View {
     @State private var draftPinned: Bool = false
     @State private var showMarkdownPreview: Bool = false
 
-    private let cobalt = Color(red: 0.15, green: 0.39, blue: 0.92)
-
     public init(module: QuickNotesModule, deviceId: String) {
         self.module = module
         self.deviceId = deviceId
@@ -486,7 +488,6 @@ public struct SharedQuickNotesView: View {
 
     public var body: some View {
         HSplitView {
-            // Notes List Sidebar
             VStack(spacing: 8) {
                 HStack(spacing: 6) {
                     TextField("Search notes…", text: $module.searchQuery)
@@ -498,7 +499,7 @@ public struct SharedQuickNotesView: View {
                         Image(systemName: "square.and.pencil")
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(cobalt)
+                    .tint(ContinuityTheme.skyBlue)
                     .help("New Quick Note")
                 }
                 .padding(.horizontal, 10)
@@ -510,7 +511,7 @@ public struct SharedQuickNotesView: View {
                             if note.isPinned {
                                 Image(systemName: "pin.fill")
                                     .font(.caption2)
-                                    .foregroundStyle(.orange)
+                                    .foregroundStyle(ContinuityTheme.amber)
                             }
                             Text(note.title)
                                 .font(.subheadline.weight(.semibold))
@@ -545,7 +546,6 @@ public struct SharedQuickNotesView: View {
             }
             .frame(minWidth: 230, maxWidth: 300)
 
-            // Editor / Markdown Preview Pane
             VStack(alignment: .leading, spacing: 10) {
                 if let currentId = selectedNoteId {
                     HStack(spacing: 8) {
@@ -573,7 +573,7 @@ public struct SharedQuickNotesView: View {
                             )
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(cobalt)
+                        .tint(ContinuityTheme.emerald)
                         .controlSize(.small)
 
                         Button(role: .destructive) {
@@ -592,12 +592,12 @@ public struct SharedQuickNotesView: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(12)
                         }
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .textBackgroundColor)))
+                        .background(RoundedRectangle(cornerRadius: 10).fill(ContinuityTheme.elevatedSurface))
                     } else {
                         TextEditor(text: $draftBody)
                             .font(.system(.body, design: .monospaced))
                             .padding(6)
-                            .background(RoundedRectangle(cornerRadius: 10).fill(Color(nsColor: .textBackgroundColor)))
+                            .background(RoundedRectangle(cornerRadius: 10).fill(ContinuityTheme.elevatedSurface))
                     }
                 } else {
                     VStack(spacing: 10) {
@@ -614,13 +614,14 @@ public struct SharedQuickNotesView: View {
                             selectNote(created)
                         }
                         .buttonStyle(.borderedProminent)
-                        .tint(cobalt)
+                        .tint(ContinuityTheme.skyBlue)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
             .padding(14)
         }
+        .background(ContinuityTheme.canvas)
         .onAppear {
             if selectedNoteId == nil, let first = module.filteredNotes.first {
                 selectNote(first)
@@ -666,8 +667,6 @@ public struct PinnedSnippetsAndFileClipboardView: View {
     @State private var newSnippetTitle: String = ""
     @State private var newSnippetText: String = ""
 
-    private let cobalt = Color(red: 0.15, green: 0.39, blue: 0.92)
-
     public init(module: ClipboardHistoryModule, deviceId: String) {
         self.module = module
         self.deviceId = deviceId
@@ -675,121 +674,119 @@ public struct PinnedSnippetsAndFileClipboardView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // Cross-Device File Copy-Paste Card
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Label("Cross-Device File Copy-Paste", systemImage: "doc.on.doc.fill")
-                        .font(.headline)
-                    Spacer()
-                    Button("Copy File to Clipboard Handle…") {
-                        let panel = NSOpenPanel()
-                        panel.allowsMultipleSelection = false
-                        panel.canChooseFiles = true
-                        panel.canChooseDirectories = false
-                        if panel.runModal() == .OK, let url = panel.url {
-                            _ = module.stageLocalFileURL(url)
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                }
-
-                if let remote = module.remoteFileHandle {
-                    HStack(spacing: 10) {
-                        Image(systemName: "arrow.down.doc.fill")
-                            .foregroundStyle(cobalt)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Android Copied File: \(remote.fileName)")
-                                .font(.subheadline.bold())
-                            Text("\(ByteCountFormatter.string(fromByteCount: remote.sizeBytes, countStyle: .file)) • \(remote.mimeType)")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
+            ContinuityBentoCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Cross-Device File Copy-Paste", systemImage: "doc.on.doc.fill")
+                            .font(.headline)
                         Spacer()
-                        Button("Paste File to Mac") {
-                            module.requestPullRemoteFile(deviceId: deviceId.isEmpty ? nil : deviceId)
+                        Button("Copy File to Clipboard Handle…") {
+                            let panel = NSOpenPanel()
+                            panel.allowsMultipleSelection = false
+                            panel.canChooseFiles = true
+                            panel.canChooseDirectories = false
+                            if panel.runModal() == .OK, let url = panel.url {
+                                _ = module.stageLocalFileURL(url)
+                            }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(cobalt)
+                        .buttonStyle(.bordered)
                         .controlSize(.small)
                     }
-                    .padding(10)
-                    .background(RoundedRectangle(cornerRadius: 10).fill(cobalt.opacity(0.08)))
-                }
 
-                if let local = module.localFileHandle {
-                    Text("Mac staged handle: \(local.fileName) (\(ByteCountFormatter.string(fromByteCount: local.sizeBytes, countStyle: .file))) — tap Paste File on Android.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
-
-            // Pinned Snippets Card
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Label("Pinned Snippets (\(module.pinnedSnippets.count))", systemImage: "pin.fill")
-                        .font(.headline)
-                    Spacer()
-                    TextField("Search pinned…", text: $module.pinnedSearchQuery)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 180)
-                }
-
-                HStack(spacing: 8) {
-                    TextField("Label", text: $newSnippetTitle)
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 130)
-                    TextField("Snippet text to pin & sync…", text: $newSnippetText)
-                        .textFieldStyle(.roundedBorder)
-                    Button("Pin") {
-                        guard !newSnippetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                        _ = module.pinSnippet(title: newSnippetTitle, text: newSnippetText)
-                        newSnippetTitle = ""
-                        newSnippetText = ""
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .tint(cobalt)
-                    .disabled(newSnippetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-
-                if module.filteredPinnedSnippets.isEmpty {
-                    Text("No pinned snippets yet. Pin frequently used replies, links, or commands to sync across Mac and Android.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .padding(.vertical, 6)
-                } else {
-                    ForEach(module.filteredPinnedSnippets) { snippet in
-                        HStack(spacing: 8) {
+                    if let remote = module.remoteFileHandle {
+                        HStack(spacing: 10) {
+                            Image(systemName: "arrow.down.doc.fill")
+                                .foregroundStyle(ContinuityTheme.skyBlue)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(snippet.title)
+                                Text("Android Copied File: \(remote.fileName)")
                                     .font(.subheadline.bold())
-                                Text(snippet.text)
+                                Text("\(ByteCountFormatter.string(fromByteCount: remote.sizeBytes, countStyle: .file)) • \(remote.mimeType)")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
-                                    .lineLimit(2)
                             }
                             Spacer()
-                            Button("Copy") {
-                                module.copyPinnedSnippet(snippet, alsoPushToPhone: true)
+                            Button("Paste File to Mac") {
+                                module.requestPullRemoteFile(deviceId: deviceId.isEmpty ? nil : deviceId)
                             }
-                            .buttonStyle(.bordered)
+                            .buttonStyle(.borderedProminent)
+                            .tint(ContinuityTheme.skyBlue)
                             .controlSize(.small)
-                            Button(role: .destructive) {
-                                module.unpinSnippet(snippetId: snippet.snippetId)
-                            } label: {
-                                Image(systemName: "trash")
-                            }
-                            .buttonStyle(.plain)
                         }
-                        .padding(8)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .windowBackgroundColor)))
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(ContinuityTheme.skyBlue.opacity(0.10)))
+                    }
+
+                    if let local = module.localFileHandle {
+                        Text("Mac staged handle: \(local.fileName) (\(ByteCountFormatter.string(fromByteCount: local.sizeBytes, countStyle: .file))) — tap Paste File on Android.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
+
+            ContinuityBentoCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Pinned Snippets (\(module.pinnedSnippets.count))", systemImage: "pin.fill")
+                            .font(.headline)
+                        Spacer()
+                        TextField("Search pinned…", text: $module.pinnedSearchQuery)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 180)
+                    }
+
+                    HStack(spacing: 8) {
+                        TextField("Label", text: $newSnippetTitle)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 130)
+                        TextField("Snippet text to pin & sync…", text: $newSnippetText)
+                            .textFieldStyle(.roundedBorder)
+                        Button("Pin") {
+                            guard !newSnippetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                            _ = module.pinSnippet(title: newSnippetTitle, text: newSnippetText)
+                            newSnippetTitle = ""
+                            newSnippetText = ""
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(ContinuityTheme.skyBlue)
+                        .disabled(newSnippetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+
+                    if module.filteredPinnedSnippets.isEmpty {
+                        Text("No pinned snippets yet. Pin frequently used replies, links, or commands to sync across Mac and Android.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 6)
+                    } else {
+                        ForEach(module.filteredPinnedSnippets) { snippet in
+                            HStack(spacing: 8) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(snippet.title)
+                                        .font(.subheadline.bold())
+                                    Text(snippet.text)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(2)
+                                }
+                                Spacer()
+                                Button("Copy") {
+                                    module.copyPinnedSnippet(snippet, alsoPushToPhone: true)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                Button(role: .destructive) {
+                                    module.unpinSnippet(snippetId: snippet.snippetId)
+                                } label: {
+                                    Image(systemName: "trash")
+                                }
+                                .buttonStyle(.plain)
+                            }
+                            .padding(8)
+                            .background(RoundedRectangle(cornerRadius: 8).fill(ContinuityTheme.elevatedSurface))
+                        }
+                    }
+                }
+            }
         }
         .padding(.horizontal, 12)
         .padding(.top, 8)
@@ -818,75 +815,75 @@ public struct AppNotificationFilterSettingsView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Label("Per-App Notification Filter", systemImage: "line.3.horizontal.decrease.circle.fill")
-                    .font(.headline)
-                Spacer()
-                Button("Sync Android Apps") {
-                    module.requestInstalledApps(fromDeviceId: deviceId.isEmpty ? nil : deviceId, includeIcons: true)
+        ContinuityBentoCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("Per-App Notification Filter", systemImage: "line.3.horizontal.decrease.circle.fill")
+                        .font(.headline)
+                    Spacer()
+                    Button("Sync Android Apps") {
+                        module.requestInstalledApps(fromDeviceId: deviceId.isEmpty ? nil : deviceId, includeIcons: true)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
 
-            TextField("Filter installed Android apps…", text: $searchText)
-                .textFieldStyle(.roundedBorder)
+                TextField("Filter installed Android apps…", text: $searchText)
+                    .textFieldStyle(.roundedBorder)
 
-            if filteredApps.isEmpty {
-                Text("Click Sync Android Apps to fetch installed apps from your phone and toggle per-app notification mirroring.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .padding(.vertical, 8)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing: 6) {
-                        ForEach(filteredApps) { app in
-                            HStack(spacing: 10) {
-                                if let b64 = app.iconBase64,
-                                   let data = Data(base64Encoded: b64),
-                                   let nsImg = NSImage(data: data) {
-                                    Image(nsImage: nsImg)
-                                        .resizable()
-                                        .frame(width: 24, height: 24)
-                                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                                } else {
-                                    Image(systemName: "app.fill")
-                                        .frame(width: 24, height: 24)
-                                        .foregroundStyle(.secondary)
-                                }
-
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(app.appName).font(.subheadline.weight(.medium))
-                                    Text(app.packageName).font(.caption2).foregroundStyle(.secondary)
-                                }
-
-                                Spacer()
-
-                                Toggle("", isOn: Binding(
-                                    get: { module.isPackageAllowed(app.packageName) },
-                                    set: { allowed in
-                                        module.setAppAllowed(
-                                            deviceId: deviceId.isEmpty ? nil : deviceId,
-                                            packageName: app.packageName,
-                                            allowed: allowed
-                                        )
+                if filteredApps.isEmpty {
+                    Text("Click Sync Android Apps to fetch installed apps from your phone and toggle per-app notification mirroring.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.vertical, 8)
+                } else {
+                    ScrollView {
+                        LazyVStack(spacing: 6) {
+                            ForEach(filteredApps) { app in
+                                HStack(spacing: 10) {
+                                    if let b64 = app.iconBase64,
+                                       let data = Data(base64Encoded: b64),
+                                       let nsImg = NSImage(data: data) {
+                                        Image(nsImage: nsImg)
+                                            .resizable()
+                                            .frame(width: 24, height: 24)
+                                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                                    } else {
+                                        Image(systemName: "app.fill")
+                                            .frame(width: 24, height: 24)
+                                            .foregroundStyle(.secondary)
                                     }
-                                ))
-                                .toggleStyle(.switch)
-                                .labelsHidden()
+
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(app.appName).font(.subheadline.weight(.medium))
+                                        Text(app.packageName).font(.caption2).foregroundStyle(.secondary)
+                                    }
+
+                                    Spacer()
+
+                                    Toggle("", isOn: Binding(
+                                        get: { module.isPackageAllowed(app.packageName) },
+                                        set: { allowed in
+                                            module.setAppAllowed(
+                                                deviceId: deviceId.isEmpty ? nil : deviceId,
+                                                packageName: app.packageName,
+                                                allowed: allowed
+                                            )
+                                        }
+                                    ))
+                                    .toggleStyle(.switch)
+                                    .labelsHidden()
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(ContinuityTheme.elevatedSurface))
                             }
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.03)))
                         }
                     }
+                    .frame(maxHeight: 260)
                 }
-                .frame(maxHeight: 260)
             }
         }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
     }
 }
 
@@ -912,115 +909,112 @@ public struct Phase3AutomationSettingsView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            // #8 DND / Focus Mode Sync
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Bidirectional Focus / DND Sync", systemImage: "moon.fill")
-                    .font(.headline)
-                Picker("Sync Direction", selection: Binding(
-                    get: { systemSync.dndSyncDirection },
-                    set: { dir in systemSync.setDndSyncDirection(dir, syncToDeviceId: deviceId.isEmpty ? nil : deviceId) }
-                )) {
-                    ForEach(DndSyncDirection.allCases) { dir in
-                        Text(dir.displayName).tag(dir)
-                    }
-                }
-                .pickerStyle(.menu)
-                Text("For macOS Focus control, add Apple Shortcuts named \"DroidLink Focus On\" and \"DroidLink Focus Off\".")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
-
-            // #16 Screenshot Auto-Push
-            VStack(alignment: .leading, spacing: 8) {
-                Label("Screenshot Auto-Push", systemImage: "camera.viewfinder")
-                    .font(.headline)
-                Toggle("Auto-receive Android screenshots", isOn: Binding(
-                    get: { screenshots.enabled },
-                    set: { val in
-                        screenshots.updateConfig(
-                            enabled: val,
-                            autoCopyToClipboard: screenshots.autoCopyToClipboard,
-                            syncToDeviceId: deviceId.isEmpty ? nil : deviceId
-                        )
-                    }
-                ))
-                Toggle("Automatically copy incoming screenshots to Mac clipboard", isOn: Binding(
-                    get: { screenshots.autoCopyToClipboard },
-                    set: { val in
-                        screenshots.updateConfig(
-                            enabled: screenshots.enabled,
-                            autoCopyToClipboard: val,
-                            syncToDeviceId: deviceId.isEmpty ? nil : deviceId
-                        )
-                    }
-                ))
-
-                if let latest = screenshots.recentScreenshots.first {
-                    HStack {
-                        Text("Latest: \(latest.payload.fileName)")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Open") { screenshots.openScreenshot(latest) }.controlSize(.small)
-                        Button("Copy") { screenshots.copyScreenshotToClipboard(latest) }.controlSize(.small)
-                        Button("Save") { _ = screenshots.saveScreenshot(latest) }.controlSize(.small)
-                    }
-                }
-            }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
-
-            // #19 Scheduled Auto-Backup
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Label("Scheduled Nighttime Auto-Backup", systemImage: "clock.badge.checkmark")
+            ContinuityBentoCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Bidirectional Focus / DND Sync", systemImage: "moon.fill")
                         .font(.headline)
-                    Spacer()
-                    Button("Open Backup Folder") {
-                        scheduledBackup.openBackupFolderInFinder()
+                    Picker("Sync Direction", selection: Binding(
+                        get: { systemSync.dndSyncDirection },
+                        set: { dir in systemSync.setDndSyncDirection(dir, syncToDeviceId: deviceId.isEmpty ? nil : deviceId) }
+                    )) {
+                        ForEach(DndSyncDirection.allCases) { dir in
+                            Text(dir.displayName).tag(dir)
+                        }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .pickerStyle(.menu)
+                    Text("For macOS Focus control, add Apple Shortcuts named \"DroidLink Focus On\" and \"DroidLink Focus Off\".")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
                 }
-
-                Toggle("Enable Scheduled Auto-Backup (Wi-Fi + Charging Only)", isOn: Binding(
-                    get: { scheduledBackup.config.enabled },
-                    set: { enabled in
-                        let c = scheduledBackup.config
-                        scheduledBackup.pushConfig(
-                            ScheduledBackupConfigPayload(
-                                enabled: enabled,
-                                windowStartHour: c.windowStartHour,
-                                windowStartMinute: c.windowStartMinute,
-                                windowEndHour: c.windowEndHour,
-                                windowEndMinute: c.windowEndMinute,
-                                wifiOnly: true,
-                                requiresCharging: true,
-                                includePhotos: c.includePhotos,
-                                includeFolders: c.includeFolders
-                            ),
-                            toDeviceId: deviceId.isEmpty ? nil : deviceId
-                        )
-                    }
-                ))
-
-                Text(
-                    String(
-                        format: "Nighttime window: %02d:%02d – %02d:%02d • %d hashed files backed up into YYYY/MM folders",
-                        scheduledBackup.config.windowStartHour,
-                        scheduledBackup.config.windowStartMinute,
-                        scheduledBackup.config.windowEndHour,
-                        scheduledBackup.config.windowEndMinute,
-                        scheduledBackup.totalBackedUpCount
-                    )
-                )
-                .font(.caption)
-                .foregroundStyle(.secondary)
             }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
+
+            ContinuityBentoCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Screenshot Auto-Push", systemImage: "camera.viewfinder")
+                        .font(.headline)
+                    Toggle("Auto-receive Android screenshots", isOn: Binding(
+                        get: { screenshots.enabled },
+                        set: { val in
+                            screenshots.updateConfig(
+                                enabled: val,
+                                autoCopyToClipboard: screenshots.autoCopyToClipboard,
+                                syncToDeviceId: deviceId.isEmpty ? nil : deviceId
+                            )
+                        }
+                    ))
+                    Toggle("Automatically copy incoming screenshots to Mac clipboard", isOn: Binding(
+                        get: { screenshots.autoCopyToClipboard },
+                        set: { val in
+                            screenshots.updateConfig(
+                                enabled: screenshots.enabled,
+                                autoCopyToClipboard: val,
+                                syncToDeviceId: deviceId.isEmpty ? nil : deviceId
+                            )
+                        }
+                    ))
+
+                    if let latest = screenshots.recentScreenshots.first {
+                        HStack {
+                            Text("Latest: \(latest.payload.fileName)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Open") { screenshots.openScreenshot(latest) }.controlSize(.small)
+                            Button("Copy") { screenshots.copyScreenshotToClipboard(latest) }.controlSize(.small)
+                            Button("Save") { _ = screenshots.saveScreenshot(latest) }.controlSize(.small)
+                        }
+                    }
+                }
+            }
+
+            ContinuityBentoCard {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Label("Scheduled Nighttime Auto-Backup", systemImage: "clock.badge.checkmark")
+                            .font(.headline)
+                        Spacer()
+                        Button("Open Backup Folder") {
+                            scheduledBackup.openBackupFolderInFinder()
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
+
+                    Toggle("Enable Scheduled Auto-Backup (Wi-Fi + Charging Only)", isOn: Binding(
+                        get: { scheduledBackup.config.enabled },
+                        set: { enabled in
+                            let c = scheduledBackup.config
+                            scheduledBackup.pushConfig(
+                                ScheduledBackupConfigPayload(
+                                    enabled: enabled,
+                                    windowStartHour: c.windowStartHour,
+                                    windowStartMinute: c.windowStartMinute,
+                                    windowEndHour: c.windowEndHour,
+                                    windowEndMinute: c.windowEndMinute,
+                                    wifiOnly: true,
+                                    requiresCharging: true,
+                                    includePhotos: c.includePhotos,
+                                    includeFolders: c.includeFolders
+                                ),
+                                toDeviceId: deviceId.isEmpty ? nil : deviceId
+                            )
+                        }
+                    ))
+
+                    Text(
+                        String(
+                            format: "Nighttime window: %02d:%02d – %02d:%02d • %d hashed files backed up into YYYY/MM folders",
+                            scheduledBackup.config.windowStartHour,
+                            scheduledBackup.config.windowStartMinute,
+                            scheduledBackup.config.windowEndHour,
+                            scheduledBackup.config.windowEndMinute,
+                            scheduledBackup.totalBackedUpCount
+                        )
+                    )
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+            }
         }
     }
 }

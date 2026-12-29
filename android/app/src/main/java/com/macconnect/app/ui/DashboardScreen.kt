@@ -74,14 +74,18 @@ import com.macconnect.app.service.AppSettings
 import com.macconnect.app.service.ConnectionUiState
 import com.macconnect.app.service.MacConnectRepository
 import com.macconnect.app.service.ThemePreference
+import androidx.compose.ui.platform.testTag
 import com.macconnect.app.transfer.TransferCoordinator
 import com.macconnect.app.transfer.TransferJob
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 
-private enum class NavSection(val title: String, val icon: ImageVector) {
-    CONTINUITY("Continuity", Icons.Default.Devices),
-    AIRDROP("AirDrop", Icons.Default.WifiTethering),
-    SETTINGS("Settings", Icons.Default.Tune),
-    SECURITY("Devices", Icons.Default.Security)
+private enum class NavSection(val title: String, val icon: ImageVector, val testTag: String) {
+    OVERVIEW("Overview", Icons.Default.Dashboard, "nav_tab_overview"),
+    FILES_SYNC("Files", Icons.Default.FolderShared, "nav_tab_files"),
+    MIRROR_AV("Mirror", Icons.Default.Cast, "nav_tab_mirror"),
+    INPUT_CONTROL("Control", Icons.Default.TouchApp, "nav_tab_control"),
+    SECURITY_HEALTH("Security", Icons.Default.VerifiedUser, "nav_tab_security")
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -122,8 +126,23 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     val requireDialConfirmation by repository.requireDialConfirmation.collectAsState()
     val pendingDialRequest by repository.pendingDialRequest.collectAsState()
     val pendingWidgetAction by repository.pendingWidgetAction.collectAsState()
+    val ecoPowerPolicy by repository.ecoPowerState.collectAsState()
+    val ecoPowerProfile by repository.ecoPowerProfile.collectAsState()
+    val privacyShieldState by repository.privacyShieldState.collectAsState()
+    val diagnosticsTelemetry by repository.diagnosticsTelemetry.collectAsState()
+    val permissionHealth by repository.permissionHealth.collectAsState()
+    val latestSmartOtp by repository.latestSmartOtp.collectAsState()
+    val pendingOfflineQueueCount by repository.pendingOfflineQueueCount.collectAsState(initial = 0)
+    val offlineQueueItems by remember {
+        repository.v2Bridge.offlineQueue.observeActiveQueue()
+    }.collectAsState(initial = emptyList())
+    val securityAuditEntries by remember {
+        repository.v2Bridge.privacyShield.observeAuditLog(80) ?: flowOf(emptyList())
+    }.collectAsState(initial = emptyList())
 
-    var currentTab by remember { mutableStateOf(NavSection.CONTINUITY) }
+    val uiScope = rememberCoroutineScope()
+
+    var currentTab by remember { mutableStateOf(NavSection.OVERVIEW) }
     var showTrackpadScreen by remember { mutableStateOf(false) }
     var showQuickNotesScreen by remember { mutableStateOf(false) }
     var showQrScanner by remember { mutableStateOf(false) }
@@ -146,6 +165,7 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                 repository.callAndSmsMonitor.refreshPermissions()
                 repository.broadcastPresenceNow()
                 repository.refreshMultiNetwork()
+                repository.v2Bridge.diagnostics.refreshSnapshot()
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
@@ -155,21 +175,21 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) {
             repository.enqueueOrSendUris(uris)
-            currentTab = NavSection.AIRDROP
+            currentTab = NavSection.FILES_SYNC
         }
     }
 
     val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
         if (uris.isNotEmpty()) {
             repository.enqueueOrSendUris(uris)
-            currentTab = NavSection.AIRDROP
+            currentTab = NavSection.FILES_SYNC
         }
     }
 
     val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
         if (treeUri != null) {
             repository.enqueueOrSendFolderTree(treeUri)
-            currentTab = NavSection.AIRDROP
+            currentTab = NavSection.FILES_SYNC
         }
     }
 
@@ -285,7 +305,8 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
             onUpsertNote = { id, title, body, pinned -> repository.upsertQuickNote(id, title, body, pinned) },
             onDeleteNote = { repository.deleteQuickNote(it) },
             onRequestSync = { repository.requestQuickNotesSync() },
-            onBack = { showQuickNotesScreen = false }
+            onBack = { showQuickNotesScreen = false },
+            pendingOfflineCount = pendingOfflineQueueCount
         )
         return
     }
@@ -322,17 +343,40 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     }
                 },
                 actions = {
-                    IconButton(onClick = { repository.broadcastPresenceNow() }) {
+                    val isLightTheme = settings.themePreference == ThemePreference.LIGHT
+                    IconButton(
+                        onClick = {
+                            val next = if (isLightTheme) ThemePreference.OBSIDIAN_DARK else ThemePreference.LIGHT
+                            repository.updateSettings { it.copy(themePreference = next) }
+                        },
+                        modifier = Modifier.testTag("theme_quick_toggle")
+                    ) {
+                        Icon(
+                            imageVector = if (isLightTheme) Icons.Default.DarkMode else Icons.Default.LightMode,
+                            contentDescription = if (isLightTheme) "Switch to Obsidian Dark Mode" else "Switch to Alabaster Light Mode",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    IconButton(
+                        onClick = { repository.broadcastPresenceNow() },
+                        modifier = Modifier.testTag("topbar_refresh_nearby")
+                    ) {
                         Icon(
                             Icons.Default.Refresh,
                             contentDescription = "Refresh Nearby",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    IconButton(onClick = { showManualCodeDialog = true }) {
+                    IconButton(
+                        onClick = { showManualCodeDialog = true },
+                        modifier = Modifier.testTag("topbar_manual_pin")
+                    ) {
                         Icon(Icons.Default.Pin, contentDescription = "Pair with 6-Digit Code")
                     }
-                    IconButton(onClick = { showQrScanner = true }) {
+                    IconButton(
+                        onClick = { showQrScanner = true },
+                        modifier = Modifier.testTag("topbar_qr_scanner")
+                    ) {
                         Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan Mac QR")
                     }
                 }
@@ -340,7 +384,7 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
         },
         bottomBar = {
             Column {
-                HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outline)
+                HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outline)
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
                     tonalElevation = 0.dp
@@ -349,8 +393,28 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                         NavigationBarItem(
                             selected = currentTab == tab,
                             onClick = { currentTab = tab },
-                            icon = { Icon(tab.icon, contentDescription = tab.title) },
-                            label = { Text(tab.title, style = MaterialTheme.typography.labelMedium) }
+                            modifier = Modifier.testTag(tab.testTag),
+                            icon = {
+                                if (tab == NavSection.FILES_SYNC && pendingOfflineQueueCount > 0) {
+                                    BadgedBox(
+                                        badge = {
+                                            Badge { Text(pendingOfflineQueueCount.toString()) }
+                                        }
+                                    ) {
+                                        Icon(tab.icon, contentDescription = tab.title)
+                                    }
+                                } else {
+                                    Icon(tab.icon, contentDescription = tab.title)
+                                }
+                            },
+                            label = {
+                                Text(
+                                    tab.title,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         )
                     }
                 }
@@ -359,7 +423,7 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     ) { innerPadding ->
         Box(modifier = Modifier.padding(innerPadding).fillMaxSize()) {
             when (currentTab) {
-                NavSection.CONTINUITY -> ContinuityHubContent(
+                NavSection.OVERVIEW -> ContinuityHubContent(
                     context = context,
                     refreshKey = permissionRefreshTick,
                     connection = connectionState,
@@ -402,6 +466,49 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     onReverseAudioRoute = { repository.selectReverseAudioRoute(it) },
                     onUpdateProximityLockPolicy = { repository.updateProximityLockPolicy(it) },
                     bentoHeaderContent = {
+                        latestSmartOtp?.let { otp ->
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("smart_otp_overview_banner"),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(Icons.Default.Password, contentDescription = "Smart OTP", tint = MaterialTheme.colorScheme.secondary)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "OTP ${otp.code} · ${otp.sender}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = if (otp.isBankingOrUpi) "60s auto-expire · Banking shield" else "60s auto-expire · Sent to Mac",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = { repository.sendClipboardNow() },
+                                        modifier = Modifier.heightIn(min = 48.dp)
+                                    ) {
+                                        Text("Push")
+                                    }
+                                }
+                            }
+                        }
+                        AndroidRttSparklineAndTransportCard(
+                            connection = connectionState,
+                            bleActive = isBleProximityActive,
+                            onRefreshNetwork = { repository.refreshMultiNetwork() },
+                            onProbeVpnP2p = { repository.probeStunP2p() }
+                        )
                         ContinuityFloatingPillStrip(
                             proximityOverlayState = proximityOverlayState,
                             isBleProximityActive = isBleProximityActive,
@@ -446,25 +553,21 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                             onToggleWebcam = { triggerWebcamStartOrStop() },
                             onRefreshStorage = { repository.refreshStorageStatus() }
                         )
+                        EcoPowerControlBentoCard(
+                            policy = ecoPowerPolicy,
+                            activeProfile = ecoPowerProfile,
+                            onSelectProfile = { repository.v2Bridge.ecoPower.setProfile(it) }
+                        )
+                        if (pendingOfflineQueueCount > 0) {
+                            OfflineQueueStatusBentoCard(
+                                pendingCount = pendingOfflineQueueCount,
+                                queuedItems = offlineQueueItems,
+                                isMacConnected = connectionState.isConnected,
+                                onFlushNow = { repository.flushOfflineQueueNow() }
+                            )
+                        }
                     },
                     phase3Content = {
-                        RestrictedSettingsHelperCard(
-                            context = context,
-                            accessibilityReady = mirrorAccessibilityReady,
-                            permissionRefreshTick = permissionRefreshTick
-                        )
-                        ZeroAdbMirrorControlCard(
-                            context = context,
-                            mirrorState = mirrorState,
-                            accessibilityReady = mirrorAccessibilityReady,
-                            pendingRequest = pendingMirrorRequest,
-                            isMacConnected = connectionState.isConnected,
-                            onRequestStartMirror = { requestZeroAdbMirrorConsent() },
-                            onStopMirror = { repository.stopZeroAdbMirror() },
-                            onDismissPendingRequest = { repository.dismissMirrorRequest() },
-                            onSelectFps = { fps -> repository.updateZeroAdbMirrorConfig(fps = fps) },
-                            onToggleInternalAudio = { enabled -> repository.updateZeroAdbMirrorConfig(includeAudio = enabled) }
-                        )
                         MultiNetworkTransportCard(
                             context = context,
                             state = multiNetworkState,
@@ -472,20 +575,6 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                             onStartLocalHotspot = { repository.startLocalOnlyHotspot() },
                             onStopLocalHotspot = { repository.stopLocalOnlyHotspot() },
                             onProbeStun = { repository.probeStunP2p() }
-                        )
-                        ContinuityV3Card(
-                            state = continuityV3State,
-                            isMacConnected = connectionState.isConnected,
-                            onBroadcastHandoff = { repository.broadcastHandoffFromClipboard() },
-                            onResumeIncomingHandoff = { repository.resumeIncomingHandoff() },
-                            onDismissIncomingHandoff = { repository.dismissIncomingHandoff() },
-                            onTriggerMacAction = { repository.triggerMacQuickAction(it) },
-                            onToggleOtpBridge = { repository.setOtpBridgeEnabled(it) },
-                            onStartFocus = { mins, phase, label ->
-                                repository.startFocusSession(minutes = mins, phase = phase, label = label)
-                            },
-                            onToggleFocusPause = { repository.toggleFocusTimerPause() },
-                            onResetFocus = { repository.resetFocusTimer() }
                         )
                         WifiDirectFallbackQrCard(
                             context = context,
@@ -501,47 +590,10 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                                 onCancel = { repository.cancelPendingDial() }
                             )
                         }
-                        FindMyMacAndNotesCard(
-                            findMacState = findMacState,
-                            notesCount = quickNotes.size,
-                            isMacConnected = connectionState.isConnected,
-                            onRingMac = { repository.ringPairedMac() },
-                            onStopRingMac = { repository.stopRingingPairedMac() },
-                            onOpenQuickNotes = { showQuickNotesScreen = true }
-                        )
-                        PinnedClipboardAndFilePasteCard(
-                            context = context,
-                            snippets = pinnedSnippets,
-                            remoteFileHandle = remoteClipboardFile,
-                            onAddSnippet = { t, body -> repository.pinClipboardSnippet(t, body) },
-                            onCopySnippet = { repository.copyPinnedSnippet(it) },
-                            onDeleteSnippet = { repository.unpinClipboardSnippet(it) },
-                            onPasteRemoteFile = { repository.pullRemoteClipboardFile(it) }
-                        )
-                        Phase3ProductivityControlsCard(
-                            context = context,
-                            dndDirection = dndDirection,
-                            onSelectDndDirection = { repository.setDndSyncDirection(it) },
-                            lowBatteryThreshold = lowBatteryThreshold,
-                            onSetLowBatteryThreshold = { repository.setLowBatteryThreshold(it) },
-                            storageStatus = storageStatus,
-                            onRefreshStorage = { repository.refreshStorageStatus() },
-                            screenshotEnabled = screenshotConfig.enabled,
-                            screenshotAutoCopy = screenshotConfig.autoCopyToClipboard,
-                            onUpdateScreenshotConfig = { en, copy -> repository.updateScreenshotConfig(en, copy) },
-                            backupStatus = scheduledBackupStatus,
-                            onUpdateBackupConfig = { repository.updateScheduledBackupConfig(it) },
-                            onRunBackupNow = { repository.runScheduledBackupNow() },
-                            onRequestMediaPermission = {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    multiPermLauncher.launch(arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO))
-                                }
-                            }
-                        )
                     }
                 )
 
-                NavSection.AIRDROP -> AirDropTabContent(
+                NavSection.FILES_SYNC -> AirDropTabContent(
                     context = context,
                     connection = connectionState,
                     settings = settings,
@@ -569,10 +621,170 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     onToggleAutoAccept = { enabled -> repository.updateSettings { it.copy(autoAcceptTrustedEnabled = enabled) } },
                     onCancelJob = { repository.cancelTransfer(it) },
                     onRetryJob = { repository.retryTransfer(it) },
-                    onOpenSaved = { path -> TransferCoordinator.openSavedFile(context, path) }
+                    onOpenSaved = { path -> TransferCoordinator.openSavedFile(context, path) },
+                    filesSyncExtras = {
+                        OfflineQueueStatusBentoCard(
+                            pendingCount = pendingOfflineQueueCount,
+                            queuedItems = offlineQueueItems,
+                            isMacConnected = connectionState.isConnected,
+                            onFlushNow = { repository.flushOfflineQueueNow() }
+                        )
+                        Phase3ProductivityControlsCard(
+                            context = context,
+                            dndDirection = dndDirection,
+                            onSelectDndDirection = { repository.setDndSyncDirection(it) },
+                            lowBatteryThreshold = lowBatteryThreshold,
+                            onSetLowBatteryThreshold = { repository.setLowBatteryThreshold(it) },
+                            storageStatus = storageStatus,
+                            onRefreshStorage = { repository.refreshStorageStatus() },
+                            screenshotEnabled = screenshotConfig.enabled,
+                            screenshotAutoCopy = screenshotConfig.autoCopyToClipboard,
+                            onUpdateScreenshotConfig = { en, copy -> repository.updateScreenshotConfig(en, copy) },
+                            backupStatus = scheduledBackupStatus,
+                            onUpdateBackupConfig = { repository.updateScheduledBackupConfig(it) },
+                            onRunBackupNow = { repository.runScheduledBackupNow() },
+                            onRequestMediaPermission = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    multiPermLauncher.launch(arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO))
+                                }
+                            }
+                        )
+                    }
                 )
 
-                NavSection.SETTINGS -> SettingsAndPermissionsTab(
+                NavSection.MIRROR_AV -> LazyColumn(
+                    modifier = Modifier.fillMaxSize().testTag("tab_mirror_av_list"),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    item {
+                        MirrorPrivacyBlackoutBanner(
+                            privacyState = privacyShieldState,
+                            onToggleShield = { repository.v2Bridge.privacyShield.setShieldEnabled(it) }
+                        )
+                    }
+                    item {
+                        RestrictedSettingsHelperCard(
+                            context = context,
+                            accessibilityReady = mirrorAccessibilityReady,
+                            permissionRefreshTick = permissionRefreshTick
+                        )
+                    }
+                    item {
+                        ZeroAdbMirrorControlCard(
+                            context = context,
+                            mirrorState = mirrorState,
+                            accessibilityReady = mirrorAccessibilityReady,
+                            pendingRequest = pendingMirrorRequest,
+                            isMacConnected = connectionState.isConnected,
+                            onRequestStartMirror = { requestZeroAdbMirrorConsent() },
+                            onStopMirror = { repository.stopZeroAdbMirror() },
+                            onDismissPendingRequest = { repository.dismissMirrorRequest() },
+                            onSelectFps = { fps -> repository.updateZeroAdbMirrorConfig(fps = fps) },
+                            onToggleInternalAudio = { enabled -> repository.updateZeroAdbMirrorConfig(includeAudio = enabled) }
+                        )
+                    }
+                    item {
+                        MirrorAvExtensionsBentoCard(
+                            isMacConnected = connectionState.isConnected,
+                            onTriggerQuickAction = { repository.triggerMacQuickAction(it) }
+                        )
+                    }
+                    item {
+                        VirtualWebcamControlCard(
+                            state = webcamState,
+                            isMacConnected = connectionState.isConnected,
+                            onStartStop = { triggerWebcamStartOrStop() },
+                            onToggleFacing = { repository.toggleWebcamFacing() },
+                            onSelectResolution = { repository.setWebcamResolution(it) },
+                            onToggleMic = { repository.toggleWebcamMicMute() },
+                            onToggleTorch = { repository.toggleWebcamTorch() }
+                        )
+                    }
+                    item {
+                        VirtualMicStandaloneCard(
+                            state = webcamState,
+                            isMacConnected = connectionState.isConnected,
+                            onStartStopMicOnly = { triggerVirtualMicOnly() },
+                            onToggleMute = { repository.toggleWebcamMicMute() }
+                        )
+                    }
+                    item {
+                        ReverseAudioControlCard(
+                            state = reverseAudioState,
+                            isMacConnected = connectionState.isConnected,
+                            onStartStop = { repository.startOrStopReverseAudio() },
+                            onVolumeChange = { repository.setReverseAudioVolume(it) },
+                            onToggleMute = { repository.toggleReverseAudioMute() },
+                            onSelectRoute = { repository.selectReverseAudioRoute(it) }
+                        )
+                    }
+                }
+
+                NavSection.INPUT_CONTROL -> LazyColumn(
+                    modifier = Modifier.fillMaxSize().testTag("tab_input_control_list"),
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    item {
+                        WirelessTrackpadLaunchCard(
+                            isMacConnected = connectionState.isConnected,
+                            macName = connectionState.activeMac?.displayLabel ?: "Mac",
+                            onOpenTrackpad = { showTrackpadScreen = true }
+                        )
+                    }
+                    item {
+                        InputControlExtensionsCard(
+                            isMacConnected = connectionState.isConnected,
+                            onTriggerMacAction = { repository.triggerMacQuickAction(it) }
+                        )
+                    }
+                    item {
+                        ContinuityV3Card(
+                            state = continuityV3State,
+                            isMacConnected = connectionState.isConnected,
+                            onBroadcastHandoff = { repository.broadcastHandoffFromClipboard() },
+                            onResumeIncomingHandoff = { repository.resumeIncomingHandoff() },
+                            onDismissIncomingHandoff = { repository.dismissIncomingHandoff() },
+                            onTriggerMacAction = { repository.triggerMacQuickAction(it) },
+                            onToggleOtpBridge = { repository.setOtpBridgeEnabled(it) },
+                            onStartFocus = { mins, phase, label ->
+                                repository.startFocusSession(minutes = mins, phase = phase, label = label)
+                            },
+                            onToggleFocusPause = { repository.toggleFocusTimerPause() },
+                            onResetFocus = { repository.resetFocusTimer() }
+                        )
+                    }
+                    item {
+                        FindMyMacAndNotesCard(
+                            findMacState = findMacState,
+                            notesCount = quickNotes.size,
+                            isMacConnected = connectionState.isConnected,
+                            onRingMac = { repository.ringPairedMac() },
+                            onStopRingMac = { repository.stopRingingPairedMac() },
+                            onOpenQuickNotes = { showQuickNotesScreen = true }
+                        )
+                    }
+                    item {
+                        PinnedClipboardAndFilePasteCard(
+                            context = context,
+                            snippets = pinnedSnippets,
+                            remoteFileHandle = remoteClipboardFile,
+                            onAddSnippet = { t, body -> repository.pinClipboardSnippet(t, body) },
+                            onCopySnippet = { repository.copyPinnedSnippet(it) },
+                            onDeleteSnippet = { repository.unpinClipboardSnippet(it) },
+                            onPasteRemoteFile = { repository.pullRemoteClipboardFile(it) }
+                        )
+                    }
+                    item {
+                        ProximityAutoLockCard(
+                            state = proximityAutoLockState,
+                            onUpdatePolicy = { repository.updateProximityLockPolicy(it) }
+                        )
+                    }
+                }
+
+                NavSection.SECURITY_HEALTH -> SettingsAndPermissionsTab(
                     context = context,
                     refreshKey = permissionRefreshTick,
                     settings = settings,
@@ -581,43 +793,110 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     onRequestResetTrust = { showResetConfirmDialog = true },
                     onOpenWhatsNew = { repository.openWhatsNew() },
                     phase3SettingsContent = {
-                        PerAppNotificationFilterAndDialerCard(
-                            context = context,
-                            apps = appFilters,
-                            requireDialConfirmation = requireDialConfirmation,
-                            onToggleAppAllowed = { pkg, allowed -> repository.setAppNotificationAllowed(pkg, allowed) },
-                            onRefreshApps = { repository.refreshInstalledApps() },
-                            onToggleRequireDialConfirmation = { repository.setRequireDialConfirmation(it) },
-                            onRequestCallPermissions = {
-                                multiPermLauncher.launch(
-                                    arrayOf(
-                                        Manifest.permission.READ_CALL_LOG,
-                                        Manifest.permission.CALL_PHONE,
-                                        Manifest.permission.READ_CONTACTS
+                        Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            PermissionAndOemBatteryHealthCard(
+                                permissionHealth = permissionHealth,
+                                diagnostics = diagnosticsTelemetry,
+                                onRefreshHealth = { repository.v2Bridge.diagnostics.refreshSnapshot() },
+                                onRemediateItem = { item ->
+                                    runCatching {
+                                        context.startActivity(repository.v2Bridge.diagnostics.buildRemediationIntent(item))
+                                    }
+                                },
+                                onExportDiagnosticBundle = {
+                                    runCatching {
+                                        repository.v2Bridge.diagnostics.exportSanitizedBundleToFile().name
+                                    }.getOrNull()
+                                }
+                            )
+                            PrivacyShieldAndAuditLogCard(
+                                privacyState = privacyShieldState,
+                                auditEntries = securityAuditEntries,
+                                activeMac = connectionState.activeMac,
+                                onToggleShield = { repository.v2Bridge.privacyShield.setShieldEnabled(it) },
+                                onToggleLanOnly = { repository.v2Bridge.privacyShield.setLanOnlyStrictMode(it) },
+                                onToggleBiometricFiles = { repository.v2Bridge.privacyShield.setRequireBiometricForRemoteFiles(it) },
+                                onAddExcludedPackage = { repository.v2Bridge.privacyShield.addExcludedPackage(it) },
+                                onRemoveExcludedPackage = { repository.v2Bridge.privacyShield.removeExcludedPackage(it) },
+                                onVerifyAuditChain = { cb ->
+                                    uiScope.launch {
+                                        val ok = repository.v2Bridge.privacyShield.verifyAuditLogIntegrity()
+                                        cb(ok)
+                                    }
+                                },
+                                onRevokeActiveSession = { deviceId ->
+                                    repository.v2Bridge.privacyShield.revokeRemoteSession(deviceId, "Revoked from Security & Health")
+                                }
+                            )
+                            OfflineLicenseActivationBentoCard(context = context)
+                            PerAppNotificationFilterAndDialerCard(
+                                context = context,
+                                apps = appFilters,
+                                requireDialConfirmation = requireDialConfirmation,
+                                onToggleAppAllowed = { pkg, allowed -> repository.setAppNotificationAllowed(pkg, allowed) },
+                                onRefreshApps = { repository.refreshInstalledApps() },
+                                onToggleRequireDialConfirmation = { repository.setRequireDialConfirmation(it) },
+                                onRequestCallPermissions = {
+                                    multiPermLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.READ_CALL_LOG,
+                                            Manifest.permission.CALL_PHONE,
+                                            Manifest.permission.READ_CONTACTS
+                                        )
                                     )
-                                )
+                                }
+                            )
+                            Surface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                            ) {
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Icon(
+                                            imageVector = if (repository.integrityReport.passed) Icons.Default.Shield else Icons.Default.Warning,
+                                            contentDescription = null,
+                                            tint = if (repository.integrityReport.passed) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.error
+                                        )
+                                        Text("Mutual TLS 1.3 & Paired Macs (${trustedMacs.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                    }
+                                    Text(
+                                        text = "Fingerprint: ${repository.identityStore.certificateFingerprint.chunked(4).take(6).joinToString(":")}",
+                                        fontFamily = FontFamily.Monospace,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    trustedMacs.forEach { mac ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(mac.displayLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                                Text(
+                                                    text = if (mac.deviceId in connectionState.connectedMacIds) "Connected · mTLS Pinned" else "Trusted · P${mac.connectionPriority}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                                TextButton(
+                                                    onClick = { editingProfileMac = mac },
+                                                    modifier = Modifier.heightIn(min = 48.dp)
+                                                ) { Text("Edit") }
+                                                TextButton(
+                                                    onClick = { repository.revokeTrustedMac(mac.deviceId) },
+                                                    modifier = Modifier.heightIn(min = 48.dp)
+                                                ) { Text("Revoke", color = MaterialTheme.colorScheme.error) }
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                        )
+                        }
                     }
-                )
-
-                NavSection.SECURITY -> SecurityAndDevicesTab(
-                    integrity = repository.integrityReport,
-                    localFingerprint = repository.identityStore.certificateFingerprint,
-                    e2eeActive = connectionState.e2eeActive,
-                    controlPort = connectionState.controlPort,
-                    transferPort = connectionState.transferPort,
-                    activeMacId = connectionState.activeMac?.deviceId,
-                    connectedMacIds = connectionState.connectedMacIds,
-                    trustedMacs = trustedMacs,
-                    discoveredMacs = discoveredMacs,
-                    onScanQr = { showQrScanner = true },
-                    onConnectDiscovered = { repository.sessionManager.connectOrPairDiscoveredMac(it, userInitiated = true) },
-                    onReconnect = { repository.switchOrConnectMac(it) },
-                    onEditProfile = { editingProfileMac = it },
-                    onDisconnect = { repository.disconnectCurrentMac() },
-                    onRevoke = { repository.revokeTrustedMac(it.deviceId) },
-                    onResetAll = { showResetConfirmDialog = true }
                 )
             }
 
@@ -1583,7 +1862,8 @@ private fun AirDropTabContent(
     onToggleAutoAccept: (Boolean) -> Unit,
     onCancelJob: (TransferJob) -> Unit,
     onRetryJob: (TransferJob) -> Unit,
-    onOpenSaved: (String) -> Unit
+    onOpenSaved: (String) -> Unit,
+    filesSyncExtras: @Composable ColumnScope.() -> Unit = {}
 ) {
     var sharedInput by remember { mutableStateOf("") }
 
@@ -1592,6 +1872,11 @@ private fun AirDropTabContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                filesSyncExtras()
+            }
+        }
         item {
             AirDropRadarCard(
                 connection = connection,
@@ -2007,21 +2292,28 @@ private fun SettingsAndPermissionsTab(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf(
-                        ThemePreference.SYSTEM_ADAPTIVE to "Continuity Auto",
-                        ThemePreference.PURE_AMOLED to "Obsidian AMOLED",
-                        ThemePreference.LIGHT to "Alabaster Light"
+                        ThemePreference.OBSIDIAN_DARK to "Obsidian Dark",
+                        ThemePreference.LIGHT to "Alabaster Light",
+                        ThemePreference.PURE_AMOLED to "Pure AMOLED",
+                        ThemePreference.SYSTEM_ADAPTIVE to "System Auto"
                     ).forEach { (pref, label) ->
                         FilterChip(
                             selected = settings.themePreference == pref,
                             onClick = { onUpdateSettings { it.copy(themePreference = pref) } },
-                            label = { Text(label) }
+                            label = { Text(label) },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("theme_pref_${pref.name.lowercase()}")
                         )
                     }
                 }
@@ -2188,9 +2480,9 @@ private fun SettingsAndPermissionsTab(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text("What's New in v3.0.0", style = MaterialTheme.typography.titleSmall)
+                        Text("What's New in v3.1.0", style = MaterialTheme.typography.titleSmall)
                         Text(
-                            "Zero-ADB Screen Mirroring, Encrypted mTLS Webcam, Wi-Fi Direct QR, and hardened LAN transfers.",
+                            "Unified 5-View Bento UI, Smart Eco Power, Privacy Blackout Shield, Offline Queue & Diagnostic Bundles.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

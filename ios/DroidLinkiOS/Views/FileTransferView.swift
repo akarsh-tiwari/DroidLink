@@ -41,6 +41,34 @@ public struct FileTransferView: View {
                 .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0))
             }
 
+            if !manager.offlineQueueEntries.isEmpty {
+                Section {
+                    ForEach(manager.offlineQueueEntries) { entry in
+                        HStack {
+                            Image(systemName: "clock.arrow.circlepath")
+                                .foregroundStyle(DroidLinkTheme.amber)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(entry.kind.rawValue.replacingOccurrences(of: "_", with: " ").capitalized)
+                                    .font(.subheadline.weight(.semibold))
+                                Text("SHA-256: \(String(entry.sha256Hex.prefix(12))) • \(ByteFormatting.format(entry.payloadSizeBytes))")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            StatusPillView(text: entry.status.rawValue.capitalized, color: DroidLinkTheme.amber)
+                        }
+                    }
+                    Button {
+                        manager.flushOfflineQueue()
+                    } label: {
+                        Label("Flush Queued Items Now", systemImage: "paperplane.fill")
+                    }
+                    .disabled(!manager.isConnected)
+                } header: {
+                    Text("Offline Queue (\(manager.pendingOfflineQueueCount))")
+                }
+            }
+
             Section("Transfer History & Active Streams") {
                 if manager.transferClient.history.isEmpty {
                     VStack(alignment: .center, spacing: 8) {
@@ -70,8 +98,10 @@ public struct FileTransferView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(DroidLinkTheme.canvas.ignoresSafeArea())
         .searchable(text: $manager.transferClient.searchQuery, prompt: "Search files or Macs")
-        .navigationTitle("File Transfers")
+        .navigationTitle("Files & Sync")
         .fileImporter(
             isPresented: $showingFileImporter,
             allowedContentTypes: [.item],

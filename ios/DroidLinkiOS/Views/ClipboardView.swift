@@ -15,6 +15,23 @@ public struct ClipboardView: View {
 
     public var body: some View {
         List {
+            Section {
+                HStack(spacing: 10) {
+                    Image(systemName: "shield.lefthalf.filled")
+                        .foregroundStyle(DroidLinkTheme.emerald)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Privacy Shield & 60s OTP Auto-Expire")
+                            .font(.subheadline.weight(.semibold))
+                        Text("Sensitive tokens and OTPs expire automatically after 60s over pinned mTLS 1.3.")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    StatusPillView(text: "60s TTL", color: DroidLinkTheme.emerald)
+                }
+                .padding(.vertical, 2)
+            }
+
             Section("Quick Sync") {
                 HStack(spacing: 10) {
                     Button {
@@ -136,6 +153,8 @@ public struct ClipboardView: View {
                 }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(DroidLinkTheme.canvas.ignoresSafeArea())
         .searchable(text: $manager.clipboard.searchQuery, prompt: "Search clipboard history")
         .navigationTitle("Clipboard")
         .sheet(isPresented: $showingNewSnippet) {

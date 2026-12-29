@@ -1,12 +1,55 @@
-import Foundation
+// Built with DroidLink by Vaibhav Tripathi.
+
 import AppKit
+import DroidLinkCore
+import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// Central macOS coordinator wiring all Batch 1, 2, and 3 modules together for both Menu Bar & Dashboard Window.
+/// User-selected transport preference for the Overview Bento switcher.
+public enum TransportPreferenceMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case usbDirect = "USB Direct"
+    case wifi5GHz = "5 GHz Wi-Fi"
+    case vpnP2p = "VPN P2P"
+    case bleProximity = "BLE"
+
+    public var id: String { rawValue }
+
+    public var sfSymbol: String {
+        switch self {
+        case .usbDirect: return "cable.connector"
+        case .wifi5GHz: return "wifi"
+        case .vpnP2p: return "lock.shield.fill"
+        case .bleProximity: return "dot.radiowaves.left.and.right"
+        }
+    }
+}
+
+/// Edge placement for Universal Control cursor crossing (capability-gated for Batch 5–7 handoff).
+public enum UniversalControlEdge: String, CaseIterable, Identifiable, Codable, Sendable {
+    case left = "Left"
+    case right = "Right"
+    case bottom = "Bottom"
+
+    public var id: String { rawValue }
+}
+
+/// Central macOS coordinator wiring all v3.1.0 modules together for both Menu Bar & 5-View Dashboard Window.
 @MainActor
 public final class DroidLinkAppState: ObservableObject {
     @Published public var selectedDeviceId: String?
+    @Published public var selectedTransportMode: TransportPreferenceMode = .wifi5GHz
+    @Published public var rttHistoryMs: [Double] = [4.2, 3.8, 4.5, 3.6, 4.0, 3.7, 3.9]
+    @Published public var instantHotspotRequested: Bool = false
+    @Published public var qosBandwidthCapMbps: Int = 250
+    @Published public var finderDriveMounted: Bool = false
+    @Published public var extendedDisplayEnabled: Bool = false
+    @Published public var webcamBackgroundBlurEnabled: Bool = false
+    @Published public var universalControlEdge: UniversalControlEdge = .right
+    @Published public var liveDictationActive: Bool = false
+    @Published public var biometricConfirmationEnabled: Bool = true
+    @Published public var sudoUnlockEnabled: Bool = false
+    @Published public var lastActionBanner: String?
 
     public let localDeviceId: String
     public let trustStore: DeviceTrustStore
@@ -28,6 +71,19 @@ public final class DroidLinkAppState: ObservableObject {
     public let quickNotes: QuickNotesModule
     public let scheduledBackup: ScheduledBackupModule
     public let webCompanion: LocalWebCompanionServer
+
+    // Batch 1–3 v3.1.0 Coordinators
+    public let ecoPower: EcoPowerCoordinator
+    public let privacyShield: PrivacyShieldManager
+    public let offlineQueue: OfflineQueueCoordinator
+    public let extensionCircuitBreaker: ExtensionCircuitBreaker
+    public let diagnosticsHealth: DiagnosticsAndHealthManager
+    public let continuityV3: ContinuityV3Manager
+    public let multiNetwork: MultiNetworkTransportManager
+    public let zeroAdbMirror: ZeroAdbMirrorReceiver
+    public let reverseAudioStreamer: ReverseAudioStreamer
+    public let trackpadReceiver: WirelessTrackpadReceiver
+    public let proximityAutoLock: ProximityAutoLockManager
 
     public init(
         localDeviceId: String = UserDefaults.standard.string(forKey: "droidlink.localDeviceId") ?? UUID().uuidString,
@@ -72,6 +128,19 @@ public final class DroidLinkAppState: ObservableObject {
         self.quickNotes = QuickNotesModule(router: engine)
         self.scheduledBackup = ScheduledBackupModule(router: engine)
 
+        self.ecoPower = EcoPowerCoordinator(router: engine, observeSystemEvents: false)
+        self.privacyShield = PrivacyShieldManager(router: engine)
+        self.offlineQueue = OfflineQueueCoordinator()
+        let breaker = ExtensionCircuitBreaker()
+        self.extensionCircuitBreaker = breaker
+        self.diagnosticsHealth = DiagnosticsAndHealthManager(router: engine, circuitBreaker: breaker)
+        self.continuityV3 = ContinuityV3Manager(router: engine)
+        self.multiNetwork = MultiNetworkTransportManager(router: engine)
+        self.zeroAdbMirror = ZeroAdbMirrorReceiver(router: engine)
+        self.reverseAudioStreamer = ReverseAudioStreamer(router: engine)
+        self.trackpadReceiver = WirelessTrackpadReceiver(router: engine)
+        self.proximityAutoLock = ProximityAutoLockManager(router: engine)
+
         self.webCompanion = LocalWebCompanionServer(
             clipboardModule: clipboard,
             fileSyncModule: fileSync,
@@ -80,6 +149,28 @@ public final class DroidLinkAppState: ObservableObject {
                 trustStore.pairedDevices.map(\.deviceId)
             }
         )
+
+        self.continuityV3.offlineQueue = offlineQueue
+        self.continuityV3.isConnectedProvider = { [weak self] in
+            MainActor.assumeIsolated { self?.continuityConnected ?? false }
+        }
+        self.privacyShield.onMirrorBlackoutChanged = { [weak self] blackout, blur in
+            self?.zeroAdbMirror.applyPrivacyShield(blackout: blackout, blur: blur)
+        }
+        self.diagnosticsHealth.telemetryContextProvider = { [weak self] in
+            guard let self else {
+                return (0, EcoPowerState.activeSession.rawValue, EcoPowerProfile.balancedAuto.rawValue, false, 0, false, true)
+            }
+            return (
+                self.trustStore.pairedDevices.count,
+                self.ecoPower.currentState.rawValue,
+                self.ecoPower.selectedProfile.rawValue,
+                self.bleProximity.isBleRunning,
+                self.offlineQueue.pendingCount,
+                self.privacyShield.lanOnlyStrictMode,
+                self.privacyShield.auditChainValid
+            )
+        }
 
         self.clipboard.onServeLocalFileHandle = { [weak self] fileURL, targetDeviceId, transferId in
             guard let self else { return }
@@ -112,10 +203,20 @@ public final class DroidLinkAppState: ObservableObject {
             findMyMac,
             screenshotAutoPush,
             quickNotes,
-            scheduledBackup
+            scheduledBackup,
+            ecoPower,
+            privacyShield,
+            diagnosticsHealth,
+            continuityV3,
+            multiNetwork,
+            zeroAdbMirror,
+            reverseAudioStreamer,
+            trackpadReceiver,
+            proximityAutoLock
         ].forEach { engine.register(module: $0) }
 
         self.selectedDeviceId = trustStore.pairedDevices.first?.deviceId
+        _ = self.diagnosticsHealth.refreshPermissionHealth()
     }
 
     public func startServices() {
@@ -126,6 +227,8 @@ public final class DroidLinkAppState: ObservableObject {
         clipboard.startMonitoring()
         systemSync.startMonitoring()
         webCompanion.start()
+        multiNetwork.refreshLocalInterfaces(publishToPeer: true)
+        _ = diagnosticsHealth.refreshPermissionHealth()
     }
 
     public var effectiveDeviceId: String? {
@@ -145,13 +248,88 @@ public final class DroidLinkAppState: ObservableObject {
         transportPillText(for: effectiveDeviceId).isConnected
     }
 
+    public var currentRttMs: Double {
+        diagnosticsHealth.liveRttMs ?? rttHistoryMs.last ?? 4.0
+    }
+
+    public func recordRttSample(_ ms: Double) {
+        let clamped = max(0.5, min(999.0, ms))
+        rttHistoryMs.append(clamped)
+        if rttHistoryMs.count > 24 {
+            rttHistoryMs.removeFirst(rttHistoryMs.count - 24)
+        }
+        diagnosticsHealth.updateLiveTelemetry(
+            transportMode: selectedTransportMode.rawValue,
+            rttMs: clamped
+        )
+    }
+
+    public func selectTransportMode(_ mode: TransportPreferenceMode) {
+        selectedTransportMode = mode
+        multiNetwork.refreshLocalInterfaces(publishToPeer: true)
+        if mode == .vpnP2p && privacyShield.allowsExternalP2pProbing {
+            multiNetwork.probeStunAndSignalP2p()
+        }
+        diagnosticsHealth.updateLiveTelemetry(transportMode: mode.rawValue, rttMs: currentRttMs)
+        lastActionBanner = "Preferred transport set to \(mode.rawValue)"
+    }
+
+    public func toggleInstantHotspot() {
+        instantHotspotRequested.toggle()
+        multiNetwork.refreshLocalInterfaces(publishToPeer: true)
+        lastActionBanner = instantHotspotRequested
+            ? "Instant Hotspot bridge requested on paired phone"
+            : "Instant Hotspot standby"
+    }
+
+    public func openNativeFilePicker(forDeviceId deviceId: String?) {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        if panel.runModal() == .OK, !panel.urls.isEmpty {
+            sendOrQueueFiles(panel.urls, deviceId: deviceId)
+        }
+    }
+
+    public func sendOrQueueFiles(_ urls: [URL], deviceId: String?) {
+        guard !urls.isEmpty else { return }
+        let targetId = deviceId ?? effectiveDeviceId ?? "default_peer"
+        let hasApk = urls.contains { $0.pathExtension.lowercased() == "apk" }
+
+        if continuityConnected, !targetId.isEmpty {
+            fileSync.sendFiles(urls, toDeviceId: targetId)
+            lastActionBanner = hasApk
+                ? "Sending \(urls.count) item(s) including .apk installer"
+                : "Sending \(urls.count) item(s) via mTLS transfer"
+        } else {
+            var queued = 0
+            for url in urls {
+                if (try? offlineQueue.enqueueFile(url: url, peerDeviceId: targetId)) != nil {
+                    queued += 1
+                }
+            }
+            lastActionBanner = queued > 0
+                ? "Peer offline — queued \(queued) file(s) with SHA-256 verification"
+                : "Unable to queue selected items"
+        }
+    }
+
+    public func revokeActiveSession() {
+        guard let deviceId = effectiveDeviceId else { return }
+        privacyShield.recordSessionRevocation(deviceId: deviceId, reason: "Revoked from Security & Health")
+        trustStore.unpair(deviceId: deviceId)
+        selectedDeviceId = trustStore.pairedDevices.first?.deviceId
+        lastActionBanner = "Session revoked and certificate pin removed"
+    }
+
     public func transportPillText(for deviceId: String?) -> (label: String, isConnected: Bool, isUsb: Bool) {
         guard let id = deviceId, let state = reconnectEngine.connectionStates[id] else {
             return ("Offline", false, false)
         }
         switch state {
         case .connected(_, let transport):
-            return (transport == "usb" ? "USB" : "Wi-Fi", true, transport == "usb")
+            return (transport == "usb" ? "USB Direct" : "5 GHz Wi-Fi", true, transport == "usb")
         case .probing, .handshaking:
             return ("Reconnecting…", false, false)
         case .repairRequired:
@@ -162,8 +340,9 @@ public final class DroidLinkAppState: ObservableObject {
     }
 }
 
-/// Classic Apple Continuity Menu Bar Popover:
-/// Multi-device switcher, live battery ring, USB/Wi-Fi pill, AirDrop quick-drop zone, and 1-click tiles.
+/// Compact Apple Continuity Menu Bar Popover (v3.1.0 Obsidian-Slate / Alabaster).
+/// Features live status, drag-and-drop AirDrop/.apk dropzone, Instant Hotspot button,
+/// AV/continuity toggles, Offline Queue badge, and Command Palette shortcut.
 public struct MenuBarPopoverView: View {
     @ObservedObject private var appState: DroidLinkAppState
     @ObservedObject private var trustStore: DeviceTrustStore
@@ -171,17 +350,19 @@ public struct MenuBarPopoverView: View {
     @ObservedObject private var systemSync: SystemSyncModule
     @ObservedObject private var findMyPhone: FindMyPhoneModule
     @ObservedObject private var scrcpy: ScrcpyController
+    @ObservedObject private var ecoPower: EcoPowerCoordinator
+    @ObservedObject private var offlineQueue: OfflineQueueCoordinator
+    @ObservedObject private var themeSettings = ContinuityThemeSettings.shared
 
     private let onOpenDashboard: (DashboardSection?) -> Void
+    private let onOpenCommandPalette: () -> Void
 
     @State private var isDropTargeted: Bool = false
 
-    private let emerald = Color(red: 0.06, green: 0.73, blue: 0.51)
-    private let cobalt = Color(red: 0.15, green: 0.39, blue: 0.92)
-
     public init(
         appState: DroidLinkAppState,
-        onOpenDashboard: @escaping (DashboardSection?) -> Void = { _ in }
+        onOpenDashboard: @escaping (DashboardSection?) -> Void = { _ in },
+        onOpenCommandPalette: @escaping () -> Void = {}
     ) {
         self.appState = appState
         self.trustStore = appState.trustStore
@@ -189,7 +370,10 @@ public struct MenuBarPopoverView: View {
         self.systemSync = appState.systemSync
         self.findMyPhone = appState.findMyPhone
         self.scrcpy = appState.scrcpy
+        self.ecoPower = appState.ecoPower
+        self.offlineQueue = appState.offlineQueue
         self.onOpenDashboard = onOpenDashboard
+        self.onOpenCommandPalette = onOpenCommandPalette
     }
 
     public var body: some View {
@@ -199,9 +383,9 @@ public struct MenuBarPopoverView: View {
         let battery = deviceId.flatMap { systemSync.phoneBatteryByDevice[$0] }
         let isRinging = deviceId.flatMap { findMyPhone.statusByDevice[$0]?.ringing } ?? false
 
-        VStack(spacing: 14) {
-            // Header: Multi-Device Switcher & Live Battery Ring
-            HStack(spacing: 12) {
+        VStack(spacing: 12) {
+            // Header: Device Switcher, Live Battery Ring, Transport & Eco Badge
+            HStack(spacing: 11) {
                 batteryRingView(battery: battery)
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -217,7 +401,7 @@ public struct MenuBarPopoverView: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Text(device?.deviceName ?? "No Device Paired")
-                                    .font(.system(size: 14, weight: .semibold))
+                                    .font(.system(size: 13.5, weight: .semibold))
                                 Image(systemName: "chevron.up.chevron.down")
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
@@ -226,120 +410,198 @@ public struct MenuBarPopoverView: View {
                         .buttonStyle(.plain)
                     } else {
                         Text(device?.deviceName ?? "No Device Paired")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.system(size: 13.5, weight: .semibold))
+                            .lineLimit(1)
                     }
 
                     HStack(spacing: 6) {
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(pill.isConnected ? emerald : Color.orange)
-                                .frame(width: 6, height: 6)
-                            Text(pill.label)
-                                .font(.system(size: 11, weight: .medium))
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(
-                            Capsule().fill((pill.isConnected ? emerald : Color.orange).opacity(0.14))
+                        ContinuityStatusPill(
+                            title: pill.label,
+                            tint: pill.isConnected ? ContinuityTheme.emerald : ContinuityTheme.amber,
+                            pulsed: pill.isConnected
                         )
-                        .foregroundStyle(pill.isConnected ? emerald : Color.orange)
-
-                        if let temp = battery?.temperatureC {
-                            Text("\(Int(temp.rounded()))°C")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                        if offlineQueue.pendingCount > 0 {
+                            ContinuityStatusPill(
+                                title: "\(offlineQueue.pendingCount) Q",
+                                symbol: "tray.full.fill",
+                                tint: ContinuityTheme.amber
+                            )
                         }
+                        Text("\(Int(appState.currentRttMs.rounded()))ms")
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.secondary)
                     }
                 }
 
                 Spacer()
 
                 Button {
+                    onOpenCommandPalette()
+                } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: 12, weight: .semibold))
+                        .padding(7)
+                        .background(Circle().fill(ContinuityTheme.elevatedSurface))
+                        .overlay(Circle().strokeBorder(ContinuityTheme.hairlineBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help("Command Palette (⌘K)")
+                .accessibilityLabel("Open Command Palette")
+
+                Button {
                     onOpenDashboard(.overview)
                 } label: {
                     Image(systemName: "macwindow")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 12, weight: .semibold))
                         .padding(7)
-                        .background(Circle().fill(Color.primary.opacity(0.06)))
+                        .background(Circle().fill(ContinuityTheme.elevatedSurface))
+                        .overlay(Circle().strokeBorder(ContinuityTheme.hairlineBorder, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
-                .help("Open DroidLink Dashboard")
+                .help("Open 5-View Dashboard")
+                .accessibilityLabel("Open DroidLink Dashboard")
             }
 
-            Divider().opacity(0.5)
-
-            // AirDrop Quick-Drop Zone
+            // Drag-and-Drop AirDrop + .apk Dropzone
             VStack(spacing: 4) {
-                Image(systemName: isDropTargeted ? "arrow.down.circle.fill" : "airplayaudio")
-                    .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(isDropTargeted ? cobalt : .secondary)
-                Text(isDropTargeted ? "Release to Send to \(device?.deviceName ?? "Phone")" : "Drop Files or Folders to AirDrop")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(isDropTargeted ? cobalt : .primary)
-                Text("Instant local LAN / USB transfer with SHA-256 check")
+                HStack(spacing: 6) {
+                    Image(systemName: isDropTargeted ? "arrow.down.circle.fill" : "arrow.up.doc.on.clipboard")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(isDropTargeted ? ContinuityTheme.skyBlue : ContinuityTheme.emerald)
+                    Text(isDropTargeted ? "Drop to Send to \(device?.deviceName ?? "Phone")" : "Drop Files, Folders, or .apk")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(isDropTargeted ? ContinuityTheme.skyBlue : .primary)
+                }
+                Text("6-stream mTLS SHA-256 · Queues automatically when offline")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
+            .padding(.vertical, 11)
+            .padding(.horizontal, 10)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(isDropTargeted ? cobalt.opacity(0.12) : Color.primary.opacity(0.035))
+                    .fill(isDropTargeted ? ContinuityTheme.skyBlue.opacity(0.14) : ContinuityTheme.elevatedSurface.opacity(0.8))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(
-                        isDropTargeted ? cobalt : Color.primary.opacity(0.12),
-                        style: StrokeStyle(lineWidth: isDropTargeted ? 1.2 : 0.6, dash: [4, 3])
+                        isDropTargeted ? ContinuityTheme.skyBlue : ContinuityTheme.hairlineBorder,
+                        style: StrokeStyle(lineWidth: isDropTargeted ? 1.5 : 1, dash: [5, 3])
                     )
             )
             .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
                 handleFileDrop(providers: providers, deviceId: deviceId)
             }
+            .accessibilityLabel("Drag and drop files, folders, or APK installers to send to your phone")
 
-            // 1-Click Continuity Action Tiles (2-Column Grid)
+            // Instant Hotspot + Continuity Toggles Row
+            HStack(spacing: 8) {
+                Button {
+                    appState.toggleInstantHotspot()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "personalhotspot")
+                            .foregroundStyle(appState.instantHotspotRequested ? ContinuityTheme.emerald : ContinuityTheme.skyBlue)
+                        Text(appState.instantHotspotRequested ? "Hotspot Active" : "Instant Hotspot")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(appState.instantHotspotRequested ? ContinuityTheme.emerald.opacity(0.15) : ContinuityTheme.elevatedSurface)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(
+                                appState.instantHotspotRequested ? ContinuityTheme.emerald.opacity(0.5) : ContinuityTheme.hairlineBorder,
+                                lineWidth: 1
+                            )
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    let nextProfile: EcoPowerProfile = {
+                        switch ecoPower.selectedProfile {
+                        case .performance: return .balancedAuto
+                        case .balancedAuto: return .ultraEco
+                        case .ultraEco: return .performance
+                        }
+                    }()
+                    ecoPower.selectProfile(nextProfile, syncToDeviceId: deviceId)
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "leaf.fill")
+                            .foregroundStyle(ContinuityTheme.emerald)
+                        Text(ecoPower.selectedProfile.rawValue)
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ContinuityTheme.elevatedSurface))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ContinuityTheme.hairlineBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help("Cycle Eco Power Profile")
+            }
+
+            // 2x2 AV & Continuity Quick Toggles
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 quickActionTile(
-                    title: scrcpy.isRunning ? "Stop Mirror" : "Mirror Screen",
-                    subtitle: scrcpy.isRunning ? "Active 60fps" : "60fps + Audio",
+                    title: (appState.zeroAdbMirror.isStreaming || scrcpy.isRunning) ? "Stop Mirror" : "Mirror Screen",
+                    subtitle: appState.privacyShield.mirrorPrivacyBlackoutActive ? "Privacy Shield On" : "Zero-ADB mTLS",
                     icon: "iphone.and.arrow.forward",
-                    tint: scrcpy.isRunning ? emerald : cobalt
+                    tint: (appState.zeroAdbMirror.isStreaming || scrcpy.isRunning) ? ContinuityTheme.emerald : ContinuityTheme.skyBlue
                 ) {
-                    if scrcpy.isRunning {
+                    if appState.zeroAdbMirror.isStreaming {
+                        appState.zeroAdbMirror.stopMirrorSession()
+                    } else if scrcpy.isRunning {
                         scrcpy.stopMirroring()
+                    } else if let deviceId {
+                        appState.zeroAdbMirror.startMirrorSession(deviceId: deviceId)
                     } else {
-                        if let ip = device?.lastKnownIp { scrcpy.options.wifiIpAddress = ip }
-                        scrcpy.startMirroring(deviceDisplayName: device?.deviceName ?? "DroidLink")
+                        onOpenDashboard(.mediaAndRemote)
                     }
                 }
 
                 quickActionTile(
-                    title: "Send Files",
-                    subtitle: "AirDrop Picker",
-                    icon: "paperplane.fill",
-                    tint: cobalt
+                    title: appState.reverseAudioStreamer.isStreaming ? "Stop Audio" : "Reverse Audio",
+                    subtitle: appState.reverseAudioStreamer.isStreaming ? "Streaming Opus" : "Mac → Phone",
+                    icon: "headphones",
+                    tint: appState.reverseAudioStreamer.isStreaming ? ContinuityTheme.emerald : ContinuityTheme.skyBlue
                 ) {
-                    openSendFilesPanel(deviceId: deviceId)
+                    if appState.reverseAudioStreamer.isStreaming {
+                        appState.reverseAudioStreamer.stopStreaming()
+                    } else {
+                        let host = device?.lastKnownIp ?? ""
+                        Task {
+                            await appState.reverseAudioStreamer.startStreaming(
+                                targetHost: host,
+                                peerDeviceId: deviceId
+                            )
+                        }
+                    }
                 }
 
                 quickActionTile(
-                    title: "Sync Clipboard",
-                    subtitle: "\(appState.clipboard.history.count) saved",
-                    icon: "doc.on.clipboard",
-                    tint: .primary
+                    title: "Auto-Lock",
+                    subtitle: appState.proximityAutoLock.policy.autoLockEnabled ? "BLE Armed" : "Standby",
+                    icon: "lock.shield.fill",
+                    tint: appState.proximityAutoLock.policy.autoLockEnabled ? ContinuityTheme.emerald : .secondary
                 ) {
-                    if let latest = appState.clipboard.history.first {
-                        appState.clipboard.copyItemToMacClipboard(latest, alsoPushToPhone: true)
-                    } else {
-                        onOpenDashboard(.clipboard)
-                    }
+                    var next = appState.proximityAutoLock.policy
+                    next.autoLockEnabled.toggle()
+                    appState.proximityAutoLock.policy = next
                 }
 
                 quickActionTile(
                     title: isRinging ? "Stop Alarm" : "Find Phone",
-                    subtitle: isRinging ? "Ringing now" : "Max Vol + Flash",
+                    subtitle: isRinging ? "Ringing now" : "Override Silent",
                     icon: "bell.and.waves.left.and.right.fill",
-                    tint: isRinging ? .red : .orange
+                    tint: isRinging ? ContinuityTheme.crimson : ContinuityTheme.amber
                 ) {
                     if isRinging {
                         findMyPhone.stopRinging(deviceId: deviceId)
@@ -349,45 +611,49 @@ public struct MenuBarPopoverView: View {
                 }
             }
 
-            // Presentation Remote & Dashboard Bar
-            HStack(spacing: 8) {
-                Button {
-                    onOpenDashboard(.mediaAndRemote)
-                } label: {
-                    Label("Presentation Remote", systemImage: "play.rectangle.on.rectangle")
-                        .font(.system(size: 12, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 7)
+            if let banner = appState.lastActionBanner {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.caption2)
+                        .foregroundStyle(ContinuityTheme.emerald)
+                    Text(banner)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer()
                 }
-                .buttonStyle(.plain)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
-
-                Button {
-                    onOpenDashboard(.iphoneWebShare)
-                } label: {
-                    Image(systemName: "qrcode")
-                        .font(.system(size: 13, weight: .medium))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                }
-                .buttonStyle(.plain)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
-                .help("iPhone Web Share QR")
             }
 
-            Divider().opacity(0.5)
+            Divider().opacity(0.45)
 
             HStack {
-                Button("Open Dashboard…") {
+                Button("Dashboard") {
                     onOpenDashboard(.overview)
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(cobalt)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(ContinuityTheme.skyBlue)
+
+                Text("·").foregroundStyle(.quaternary)
+
+                Button("⌘K") {
+                    onOpenCommandPalette()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.secondary)
 
                 Spacer()
+
+                Button {
+                    themeSettings.toggleObsidianAlabaster()
+                } label: {
+                    Image(systemName: themeSettings.appearanceMode.sfSymbol)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+                .help("Toggle Obsidian Dark / Alabaster Light")
 
                 Button("Reconnect") {
                     reconnectEngine.triggerImmediateReconnectAll()
@@ -398,8 +664,9 @@ public struct MenuBarPopoverView: View {
             }
         }
         .padding(14)
-        .frame(width: 332)
-        .background(.ultraThinMaterial)
+        .frame(width: 348)
+        .background(ContinuityTheme.canvas.opacity(0.95))
+        .preferredColorScheme(themeSettings.appearanceMode.preferredColorScheme)
     }
 
     @ViewBuilder
@@ -407,13 +674,13 @@ public struct MenuBarPopoverView: View {
         let pct = Double(battery?.levelPercent ?? 0) / 100.0
         let ringColor: Color = {
             guard let b = battery else { return .secondary }
-            if b.isCharging { return emerald }
-            return b.levelPercent <= 20 ? .red : cobalt
+            if b.isCharging { return ContinuityTheme.emerald }
+            return b.levelPercent <= 20 ? ContinuityTheme.crimson : ContinuityTheme.skyBlue
         }()
 
         ZStack {
             Circle()
-                .stroke(Color.primary.opacity(0.10), lineWidth: 3.5)
+                .stroke(ContinuityTheme.hairlineBorder, lineWidth: 3.5)
             Circle()
                 .trim(from: 0, to: CGFloat(max(0.02, pct)))
                 .stroke(ringColor, style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
@@ -423,13 +690,15 @@ public struct MenuBarPopoverView: View {
                 if battery?.isCharging == true {
                     Image(systemName: "bolt.fill")
                         .font(.system(size: 8))
-                        .foregroundStyle(emerald)
+                        .foregroundStyle(ContinuityTheme.emerald)
                 }
                 Text(battery != nil ? "\(battery!.levelPercent)" : "--")
                     .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
             }
         }
         .frame(width: 40, height: 40)
+        .accessibilityLabel(battery.map { "Phone battery \($0.levelPercent) percent" } ?? "Phone battery unavailable")
     }
 
     @ViewBuilder
@@ -443,10 +712,10 @@ public struct MenuBarPopoverView: View {
         Button(action: action) {
             HStack(spacing: 9) {
                 Image(systemName: icon)
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                     .foregroundStyle(tint)
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(tint.opacity(0.12)))
+                    .frame(width: 28, height: 28)
+                    .background(Circle().fill(tint.opacity(0.14)))
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
@@ -462,37 +731,24 @@ public struct MenuBarPopoverView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 9)
-            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.primary.opacity(0.045)))
-            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+            .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(ContinuityTheme.cardSurface))
+            .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ContinuityTheme.hairlineBorder, lineWidth: 1))
         }
         .buttonStyle(.plain)
-    }
-
-    private func openSendFilesPanel(deviceId: String?) {
-        guard let deviceId else { return }
-        let panel = NSOpenPanel()
-        panel.allowsMultipleSelection = true
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = true
-        if panel.runModal() == .OK {
-            appState.fileSync.sendFiles(panel.urls, toDeviceId: deviceId)
-        }
+        .accessibilityLabel("\(title), \(subtitle)")
     }
 
     private func handleFileDrop(providers: [NSItemProvider], deviceId: String?) -> Bool {
-        guard let deviceId else { return false }
-        var handled = false
-        for provider in providers {
-            if provider.canLoadObject(ofClass: URL.self) {
-                handled = true
-                _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                    guard let url else { return }
-                    Task { @MainActor in
-                        appState.fileSync.sendFiles([url], toDeviceId: deviceId)
-                    }
+        let valid = providers.filter { $0.canLoadObject(ofClass: URL.self) }
+        guard !valid.isEmpty else { return false }
+        for provider in valid {
+            _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                guard let url else { return }
+                Task { @MainActor in
+                    appState.sendOrQueueFiles([url], deviceId: deviceId)
                 }
             }
         }
-        return handled
+        return true
     }
 }

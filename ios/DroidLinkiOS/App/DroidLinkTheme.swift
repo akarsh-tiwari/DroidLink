@@ -3,10 +3,61 @@
 import SwiftUI
 import UIKit
 
-/// DroidLink v2.5.0 unified Light/Dark visual design system for iOS 16+.
+/// User-selectable appearance mode unified across DroidLink v3.1.0 (Obsidian Dark default + Alabaster Light).
+public enum DroidLinkAppearanceMode: String, CaseIterable, Identifiable, Sendable {
+    case obsidianDark = "obsidian_dark"
+    case alabasterLight = "alabaster_light"
+    case system = "system"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .obsidianDark: return "Obsidian Dark"
+        case .alabasterLight: return "Alabaster Light"
+        case .system: return "System Auto"
+        }
+    }
+
+    public var preferredColorScheme: ColorScheme? {
+        switch self {
+        case .obsidianDark: return .dark
+        case .alabasterLight: return .light
+        case .system: return nil
+        }
+    }
+}
+
+/// Shared observable appearance store for iOS Companion v3.1.0.
+@MainActor
+public final class DroidLinkThemeSettings: ObservableObject {
+    public static let shared = DroidLinkThemeSettings()
+    private static let storageKey = "droidlink.ios.appearanceMode.v31"
+
+    @Published public var mode: DroidLinkAppearanceMode {
+        didSet {
+            UserDefaults.standard.set(mode.rawValue, forKey: Self.storageKey)
+        }
+    }
+
+    public var preferredColorScheme: ColorScheme? {
+        mode.preferredColorScheme
+    }
+
+    public init(defaults: UserDefaults = .standard) {
+        let raw = defaults.string(forKey: Self.storageKey) ?? DroidLinkAppearanceMode.obsidianDark.rawValue
+        self.mode = DroidLinkAppearanceMode(rawValue: raw) ?? .obsidianDark
+    }
+
+    public func toggleObsidianAlabaster() {
+        mode = (mode == .alabasterLight) ? .obsidianDark : .alabasterLight
+    }
+}
+
+/// DroidLink v3.1.0 unified Obsidian-Slate Dark / Alabaster Light design system for iOS 16+.
 /// Dark mode: #0B0F17 obsidian-slate canvas, #131A26 elevated cards, #1E293B 1px hairline borders,
 /// #10B981 crisp emerald live connection indicators, and #38BDF8 subtle sky-blue active highlights.
-/// Light mode switches automatically without breaking any ViewModels or SwiftUI previews/tests.
+/// Light mode: #F8FAFC alabaster canvas, #FFFFFF bento cards, #E2E8F0 hairline borders.
 public enum DroidLinkTheme {
     private static func adaptive(dark: UIColor, light: UIColor) -> Color {
         Color(UIColor { traits in
@@ -106,6 +157,46 @@ public struct StatusPillView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 5)
         .background(color.opacity(0.14), in: Capsule())
+    }
+}
+
+/// Event-driven zero-polling RTT latency sparkline rendered via SwiftUI Canvas.
+public struct DroidLinkRttSparklineView: View {
+    public let samplesMs: [Int]
+    public let accentColor: Color
+
+    public init(samplesMs: [Int], accentColor: Color = DroidLinkTheme.emerald) {
+        self.samplesMs = samplesMs
+        self.accentColor = accentColor
+    }
+
+    public var body: some View {
+        Canvas { context, size in
+            let data = samplesMs.count >= 2 ? samplesMs.map(Double.init) : [8.0, 6.0, 9.0, 5.0, 7.0, 6.0]
+            let maxVal = max(10.0, data.max() ?? 20.0)
+            let minVal = min(maxVal - 1.0, data.min() ?? 0.0)
+            let span = max(1.0, maxVal - minVal)
+            let stepX = data.count > 1 ? size.width / CGFloat(data.count - 1) : size.width
+
+            var line = Path()
+            for (index, value) in data.enumerated() {
+                let x = CGFloat(index) * stepX
+                let normalized = (value - minVal) / span
+                let y = size.height - (CGFloat(normalized) * size.height * 0.78 + size.height * 0.11)
+                if index == 0 {
+                    line.move(to: CGPoint(x: x, y: y))
+                } else {
+                    line.addLine(to: CGPoint(x: x, y: y))
+                }
+            }
+            context.stroke(
+                line,
+                with: .color(accentColor),
+                style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
+            )
+        }
+        .frame(height: 36)
+        .accessibilityLabel("Live RTT latency trend")
     }
 }
 

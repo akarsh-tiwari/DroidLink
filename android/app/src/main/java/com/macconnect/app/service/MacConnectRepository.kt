@@ -71,7 +71,7 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.concurrent.ConcurrentLinkedQueue
 
-enum class ThemePreference { PURE_AMOLED, SYSTEM_ADAPTIVE, LIGHT }
+enum class ThemePreference { OBSIDIAN_DARK, PURE_AMOLED, SYSTEM_ADAPTIVE, LIGHT }
 
 data class AppSettings(
     val backgroundListenerEnabled: Boolean = true,
@@ -85,7 +85,7 @@ data class AppSettings(
     val callSyncEnabled: Boolean = true,
     val smsSyncEnabled: Boolean = true,
     val batterySyncEnabled: Boolean = true,
-    val themePreference: ThemePreference = ThemePreference.SYSTEM_ADAPTIVE
+    val themePreference: ThemePreference = ThemePreference.OBSIDIAN_DARK
 )
 
 data class ConnectionUiState(
@@ -383,11 +383,21 @@ class MacConnectRepository(context: Context) {
     fun confirmPendingDial() = v2Bridge.smsAndCall.confirmPendingDial()
     fun cancelPendingDial() = v2Bridge.smsAndCall.cancelPendingDial()
 
+    fun flushOfflineQueueNow() {
+        val peerId = _connectionState.value.activeMac?.deviceId
+        scope.launch {
+            runCatching { v2Bridge.offlineQueue.flushDueItems(peerDeviceId = peerId) }
+            refreshGlanceWidgetSnapshot()
+        }
+    }
+
     fun refreshGlanceWidgetSnapshot() {
         val conn = _connectionState.value
         val macBat = v2Bridge.systemSync.macBattery.value
         val macName = conn.activeMac?.displayLabel ?: _trustedMacs.value.firstOrNull()?.displayLabel ?: "No Mac Paired"
+        val ecoLabel = v2Bridge.ecoPower.profile.value.displayLabel
         scope.launch {
+            val pendingCount = runCatching { v2Bridge.offlineQueue.pendingCount() }.getOrDefault(0)
             DroidLinkWidgetStateStore.updateAndRefreshWidgets(
                 appContext,
                 DroidLinkWidgetSnapshot(
@@ -396,6 +406,9 @@ class MacConnectRepository(context: Context) {
                     transportLabel = conn.transportLabel,
                     macBatteryPercent = macBat?.levelPercent,
                     macBatteryCharging = macBat?.isCharging == true,
+                    rttMs = conn.rttLatencyMs,
+                    ecoProfileLabel = ecoLabel,
+                    pendingOfflineQueueCount = pendingCount,
                     updatedAtMs = System.currentTimeMillis()
                 )
             )
@@ -1356,8 +1369,8 @@ class MacConnectRepository(context: Context) {
     }
 
     private fun loadSettings(): AppSettings {
-        val themeName = prefs.getString("theme_pref", ThemePreference.SYSTEM_ADAPTIVE.name)
-        val theme = ThemePreference.entries.firstOrNull { it.name == themeName } ?: ThemePreference.SYSTEM_ADAPTIVE
+        val themeName = prefs.getString("theme_pref", ThemePreference.OBSIDIAN_DARK.name)
+        val theme = ThemePreference.entries.firstOrNull { it.name == themeName } ?: ThemePreference.OBSIDIAN_DARK
         return AppSettings(
             backgroundListenerEnabled = prefs.getBoolean("bg_listener", true),
             autoReconnectEnabled = prefs.getBoolean("auto_reconnect", true),

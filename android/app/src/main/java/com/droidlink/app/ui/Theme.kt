@@ -11,6 +11,10 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
+/**
+ * DroidLink v3.1.0 Unified Color Tokens — Obsidian-Slate Dark Mode (default) + Alabaster Light Mode.
+ * Built with DroidLink by Vaibhav Tripathi.
+ */
 object DroidLinkColors {
     // Dark Obsidian-Slate Continuity Palette (#0B0F17 canvas, #131A26 cards, #1E293B 1px borders)
     val DarkBackground = Color(0xFF0B0F17)
@@ -38,6 +42,12 @@ object DroidLinkColors {
     val Danger = Color(0xFFEF4444)
 }
 
+enum class DroidLinkAppearanceMode(val label: String) {
+    OBSIDIAN_DARK("Obsidian Dark"),
+    ALABASTER_LIGHT("Alabaster Light"),
+    SYSTEM("System Auto")
+}
+
 private val DarkColors = darkColorScheme(
     primary = DroidLinkColors.SkyHighlight,
     onPrimary = Color(0xFF041A2B),
@@ -51,13 +61,16 @@ private val DarkColors = darkColorScheme(
     onBackground = DroidLinkColors.DarkOnSurface,
     surface = DroidLinkColors.DarkSurface,
     onSurface = DroidLinkColors.DarkOnSurface,
+    surfaceContainerLow = Color(0xFF0F1520),
     surfaceContainer = DroidLinkColors.DarkSurface,
     surfaceContainerHigh = DroidLinkColors.DarkSurfaceVariant,
     surfaceVariant = DroidLinkColors.DarkSurfaceVariant,
     onSurfaceVariant = DroidLinkColors.DarkOnSurfaceVariant,
     outline = DroidLinkColors.DarkOutline,
     outlineVariant = DroidLinkColors.DarkOutline,
-    error = DroidLinkColors.Danger
+    error = DroidLinkColors.Danger,
+    errorContainer = Color(0xFF3B1219),
+    onErrorContainer = Color(0xFFFECACA)
 )
 
 private val LightColors = lightColorScheme(
@@ -73,13 +86,16 @@ private val LightColors = lightColorScheme(
     onBackground = DroidLinkColors.LightOnSurface,
     surface = DroidLinkColors.LightSurface,
     onSurface = DroidLinkColors.LightOnSurface,
+    surfaceContainerLow = Color(0xFFF8FAFC),
     surfaceContainer = DroidLinkColors.LightSurface,
     surfaceContainerHigh = DroidLinkColors.LightSurfaceVariant,
     surfaceVariant = DroidLinkColors.LightSurfaceVariant,
     onSurfaceVariant = DroidLinkColors.LightOnSurfaceVariant,
     outline = DroidLinkColors.LightOutline,
     outlineVariant = DroidLinkColors.LightOutline,
-    error = DroidLinkColors.Danger
+    error = DroidLinkColors.Danger,
+    errorContainer = Color(0xFFFEF2F2),
+    onErrorContainer = Color(0xFF991B1B)
 )
 
 private val DroidLinkTypography = Typography(
@@ -89,12 +105,13 @@ private val DroidLinkTypography = Typography(
     titleSmall = TextStyle(fontSize = 13.sp, fontWeight = FontWeight.SemiBold),
     bodyMedium = TextStyle(fontSize = 14.sp, fontWeight = FontWeight.Normal),
     bodySmall = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Normal),
-    labelMedium = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium)
+    labelMedium = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.Medium),
+    labelSmall = TextStyle(fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.4.sp)
 )
 
 @Composable
 fun DroidLinkTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
+    darkTheme: Boolean = true,
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
@@ -102,4 +119,17 @@ fun DroidLinkTheme(
         typography = DroidLinkTypography,
         content = content
     )
+}
+
+@Composable
+fun DroidLinkTheme(
+    mode: DroidLinkAppearanceMode,
+    content: @Composable () -> Unit
+) {
+    val resolvedDark = when (mode) {
+        DroidLinkAppearanceMode.OBSIDIAN_DARK -> true
+        DroidLinkAppearanceMode.ALABASTER_LIGHT -> false
+        DroidLinkAppearanceMode.SYSTEM -> isSystemInDarkTheme()
+    }
+    DroidLinkTheme(darkTheme = resolvedDark, content = content)
 }

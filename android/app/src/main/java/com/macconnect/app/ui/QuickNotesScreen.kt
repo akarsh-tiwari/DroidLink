@@ -7,11 +7,13 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.PushPin
@@ -38,8 +40,8 @@ import java.util.Date
 import java.util.Locale
 
 /**
- * Phase 3 (#18): Shared Quick Notes / Scratchpad screen on Android with offline Room persistence,
- * instant search, Markdown preview, and conflict-safe LWW sync with macOS.
+ * DroidLink v3.1.0: Shared Quick Notes / Scratchpad screen on Android with offline Room persistence,
+ * instant search, Markdown preview, Obsidian/Alabaster 1px Bento cards, and conflict-safe LWW sync with macOS.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -48,7 +50,8 @@ fun QuickNotesScreen(
     onUpsertNote: (noteId: String?, title: String, bodyMarkdown: String, isPinned: Boolean) -> Unit,
     onDeleteNote: (noteId: String) -> Unit,
     onRequestSync: () -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    pendingOfflineCount: Int = 0
 ) {
     var searchQuery by remember { mutableStateOf("") }
     var editingNote by remember { mutableStateOf<QuickNoteItem?>(null) }
@@ -106,7 +109,16 @@ fun QuickNotesScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
-                title = { Text("Shared Quick Notes", fontWeight = FontWeight.SemiBold) },
+                title = {
+                    Column {
+                        Text("Shared Quick Notes", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (pendingOfflineCount > 0) "$pendingOfflineCount queued · Offline LWW Sync" else "Room Offline Storage · mTLS Sync",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                },
                 actions = {
                     IconButton(
                         onClick = onRequestSync,
@@ -130,9 +142,32 @@ fun QuickNotesScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (pendingOfflineCount > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, ContinuityTokens.AmberWarn.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.CloudOff, contentDescription = null, tint = ContinuityTokens.AmberWarn, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "$pendingOfflineCount note edit(s) queued — will sync silently on reconnect.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            }
+
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
@@ -199,7 +234,7 @@ private fun QuickNoteListCard(
             .testTag("quick_note_card_${note.noteId}"),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Row(
             modifier = Modifier.padding(14.dp),
@@ -233,7 +268,7 @@ private fun QuickNoteListCard(
                 Text(
                     text = "Updated $formattedDate",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             IconButton(
@@ -299,7 +334,9 @@ private fun QuickNoteEditorScreen(
                     }
                     TextButton(
                         onClick = { onSave(title, body, isPinned) },
-                        modifier = Modifier.testTag("note_editor_save")
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("note_editor_save")
                     ) {
                         Text("Save", fontWeight = FontWeight.SemiBold)
                     }
@@ -311,6 +348,8 @@ private fun QuickNoteEditorScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .navigationBarsPadding()
+                .imePadding()
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
@@ -332,7 +371,7 @@ private fun QuickNoteEditorScreen(
                         .weight(1f),
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant)
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                 ) {
                     Column(
                         modifier = Modifier

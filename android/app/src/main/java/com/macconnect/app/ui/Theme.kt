@@ -13,12 +13,23 @@ import androidx.compose.ui.unit.sp
 import com.macconnect.app.service.ThemePreference
 
 /**
- * Unified DroidLink v2.5.0 Continuity Design Tokens shared across Android, macOS, and iOS.
- * Dark mode: #0B0F17 obsidian-slate canvas, #131A26 elevated cards, #1E293B 1px hairline borders,
- * #10B981 crisp emerald live connection indicators, and #38BDF8 subtle sky-blue active highlights.
+ * Unified DroidLink v3.1.0 Continuity Design Tokens shared across Android, macOS, and iOS.
+ * Built with DroidLink by Vaibhav Tripathi.
+ *
+ * Obsidian-Slate Dark Mode (default):
+ *  - Canvas: #0B0F17
+ *  - Bento Cards: #131A26
+ *  - Hairline 1px Borders: #1E293B
+ *  - Emerald Live Badges: #10B981
+ *  - Sky Highlights: #38BDF8
+ *
+ * Adaptive Alabaster Light Mode:
+ *  - Canvas: #F8FAFC
+ *  - Bento Cards: #FFFFFF
+ *  - Hairline Borders: #E2E8F0
  */
 object ContinuityTokens {
-    // Dark Obsidian-Slate Palette
+    // Dark Obsidian-Slate Palette (v3.1.0 Default)
     val ObsidianCanvas = Color(0xFF0B0F17)
     val ElevatedCard = Color(0xFF131A26)
     val ElevatedSurfaceHigh = Color(0xFF182232)
@@ -39,9 +50,13 @@ object ContinuityTokens {
     val CobaltAction = Color(0xFF2563EB)
     val AmberWarn = Color(0xFFF59E0B)
     val CrimsonDanger = Color(0xFFEF4444)
+    val VioletAccent = Color(0xFFA78BFA)
+
+    const val VERSION_LABEL = "v3.1.0"
+    const val ATTRIBUTION_LABEL = "Built with DroidLink by Vaibhav Tripathi"
 }
 
-// Unified Apple-Native / Material You Dark Continuity Obsidian-Slate Palette
+// Unified Apple-Native / Sequoia + Linear Obsidian-Slate Dark Palette (v3.1.0 Default)
 private val ContinuityObsidianDarkColors = darkColorScheme(
     primary = ContinuityTokens.SkyHighlight,
     onPrimary = Color(0xFF041A2B),
@@ -56,8 +71,11 @@ private val ContinuityObsidianDarkColors = darkColorScheme(
     onBackground = Color(0xFFF1F5F9),
     surface = ContinuityTokens.ObsidianCanvas,
     onSurface = Color(0xFFF1F5F9),
+    surfaceContainerLowest = Color(0xFF070A10),
+    surfaceContainerLow = Color(0xFF0F1520),
     surfaceContainer = ContinuityTokens.ElevatedCard,
     surfaceContainerHigh = ContinuityTokens.ElevatedSurfaceHigh,
+    surfaceContainerHighest = Color(0xFF1F2B3F),
     surfaceVariant = ContinuityTokens.ElevatedSurfaceHigh,
     onSurfaceVariant = Color(0xFF94A3B8),
     outline = ContinuityTokens.HairlineBorder,
@@ -71,13 +89,15 @@ private val ContinuityObsidianDarkColors = darkColorScheme(
 private val ContinuityAmoledColors = ContinuityObsidianDarkColors.copy(
     background = Color(0xFF000000),
     surface = Color(0xFF05080F),
+    surfaceContainerLowest = Color(0xFF000000),
+    surfaceContainerLow = Color(0xFF0A0F18),
     surfaceContainer = ContinuityTokens.ElevatedCard,
     surfaceContainerHigh = ContinuityTokens.ElevatedSurfaceHigh,
     outline = ContinuityTokens.HairlineBorder,
     outlineVariant = ContinuityTokens.HairlineBorder
 )
 
-// Clean Alabaster Light Palette for automatic Light/Dark mode switching
+// Clean Alabaster Light Palette for adaptive Light/Dark mode switching
 private val ContinuityAlabasterLightColors = lightColorScheme(
     primary = ContinuityTokens.SkyHighlightLight,
     onPrimary = Color.White,
@@ -92,8 +112,11 @@ private val ContinuityAlabasterLightColors = lightColorScheme(
     onBackground = Color(0xFF0F172A),
     surface = ContinuityTokens.LightCard,
     onSurface = Color(0xFF0F172A),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF8FAFC),
     surfaceContainer = ContinuityTokens.LightCard,
     surfaceContainerHigh = ContinuityTokens.LightSurfaceHigh,
+    surfaceContainerHighest = Color(0xFFE2E8F0),
     surfaceVariant = ContinuityTokens.LightSurfaceHigh,
     onSurfaceVariant = Color(0xFF475569),
     outline = ContinuityTokens.LightBorder,
@@ -153,11 +176,12 @@ private val ContinuityTypography = Typography(
 
 @Composable
 fun MacConnectTheme(
-    preference: ThemePreference = ThemePreference.SYSTEM_ADAPTIVE,
+    preference: ThemePreference = ThemePreference.OBSIDIAN_DARK,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
     val colorScheme = when (preference) {
+        ThemePreference.OBSIDIAN_DARK -> ContinuityObsidianDarkColors
         ThemePreference.PURE_AMOLED -> ContinuityAmoledColors
         ThemePreference.LIGHT -> ContinuityAlabasterLightColors
         ThemePreference.SYSTEM_ADAPTIVE -> {

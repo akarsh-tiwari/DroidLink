@@ -43,12 +43,13 @@ import com.droidlink.app.input.WirelessTrackpadClient
 import kotlin.math.hypot
 
 /**
- * Dedicated full-screen low-latency Wireless Trackpad & Mac Keyboard (#6).
+ * DroidLink v3.1.0: Dedicated full-screen low-latency Wireless Trackpad, Touch Macro Deck & Mac Keyboard.
  *
  * Supports:
  * - Single-finger cursor movement with non-linear acceleration curve
  * - Tap-to-click, double-tap-and-hold drag-and-drop, and dedicated Drag Lock
  * - Two-finger tap right-click, two-finger smooth scroll, and two-finger pinch-to-zoom
+ * - Collapsible 4-key Touch Macro Deck strip wired directly to macOS shortcut combos
  * - Full soft keyboard forwarding + scrollable macOS shortcut & media key bar
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -66,6 +67,7 @@ fun WirelessTrackpadScreen(
 
     var showSettingsBar by remember { mutableStateOf(false) }
     var showKeyboardBar by remember { mutableStateOf(false) }
+    var showMacroDeck by remember { mutableStateOf(false) }
     var keyboardDraft by remember { mutableStateOf("") }
     var activeTouchPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
 
@@ -115,16 +117,26 @@ fun WirelessTrackpadScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
-                        val transportLabel = if (state.transportMode == "UDP") "UDP Fast Path" else "WebSocket"
+                        val transportLabel = if (state.transportMode == "UDP") "UDP Fast Path" else "WebSocket mTLS"
                         val rttText = state.rttMs?.let { "$it ms" } ?: "Low-latency"
                         Text(
-                            text = "$transportLabel · $rttText",
+                            text = "$transportLabel · $rttText · v3.1.0",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 },
                 actions = {
+                    IconButton(
+                        onClick = { showMacroDeck = !showMacroDeck },
+                        modifier = Modifier.testTag("trackpad_toggle_macros_button")
+                    ) {
+                        Icon(
+                            Icons.Default.GridView,
+                            contentDescription = "Toggle Touch Macro Deck",
+                            tint = if (showMacroDeck) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                     IconButton(
                         onClick = { showKeyboardBar = !showKeyboardBar },
                         modifier = Modifier.testTag("trackpad_toggle_keyboard_button")
@@ -162,6 +174,7 @@ fun WirelessTrackpadScreen(
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.errorContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -192,6 +205,15 @@ fun WirelessTrackpadScreen(
                 )
             }
 
+            AnimatedVisibility(visible = showMacroDeck) {
+                TrackpadMacroDeckStrip(
+                    onSpotlight = { client.sendKeyCombo(MacKeyCodes.KEY_SPACE, MacKeyModifiers.COMMAND) },
+                    onAppSwitch = { client.sendKeyCombo(MacKeyCodes.KEY_TAB, MacKeyModifiers.COMMAND) },
+                    onPlayPause = { client.sendMediaKey(MacMediaKeys.PLAY_PAUSE) },
+                    onMute = { client.sendMediaKey(MacMediaKeys.MUTE) }
+                )
+            }
+
             // macOS Shortcut & Media Key Bar
             MacShortcutAndMediaBar(client = client)
 
@@ -201,7 +223,7 @@ fun WirelessTrackpadScreen(
             val borderColor = if (state.isDragLocked) {
                 MaterialTheme.colorScheme.primary
             } else {
-                MaterialTheme.colorScheme.outlineVariant
+                MaterialTheme.colorScheme.outline
             }
 
             Box(
@@ -317,7 +339,6 @@ fun WirelessTrackpadScreen(
                     }
                 }
 
-                // Subtle gesture hint at bottom of trackpad
                 Text(
                     text = if (state.isDragLocked) {
                         "Dragging — release or tap Drop to release"
@@ -337,7 +358,7 @@ fun WirelessTrackpadScreen(
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -459,6 +480,43 @@ fun WirelessTrackpadScreen(
 }
 
 @Composable
+private fun TrackpadMacroDeckStrip(
+    onSpotlight: () -> Unit,
+    onAppSwitch: () -> Unit,
+    onPlayPause: () -> Unit,
+    onMute: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = Modifier.fillMaxWidth().testTag("trackpad_macro_deck_strip")
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilledTonalButton(
+                onClick = onSpotlight,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("trackpad_macro_spotlight")
+            ) { Text("Search") }
+            FilledTonalButton(
+                onClick = onAppSwitch,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("trackpad_macro_switch")
+            ) { Text("Switch") }
+            FilledTonalButton(
+                onClick = onPlayPause,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("trackpad_macro_play")
+            ) { Text("Media") }
+            FilledTonalButton(
+                onClick = onMute,
+                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("trackpad_macro_mute")
+            ) { Text("Mute") }
+        }
+    }
+}
+
+@Composable
 private fun TrackpadSettingsPanel(
     state: TrackpadUiState,
     onSensitivityChange: (Float) -> Unit,
@@ -467,7 +525,7 @@ private fun TrackpadSettingsPanel(
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(

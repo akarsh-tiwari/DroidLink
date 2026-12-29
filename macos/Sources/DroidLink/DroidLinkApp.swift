@@ -1,4 +1,8 @@
+// Built with DroidLink by Vaibhav Tripathi.
+
 import AppKit
+import Combine
+import DroidLinkCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -27,7 +31,218 @@ final class MenuPopoverController: ObservableObject {
     @Published var dropTargeted = false
 }
 
-/// Native macOS Menu Bar + Continuity Ecosystem Application (`DroidLink` v3.0.0).
+// MARK: - Floating Smart OTP Auto-Fill Banner (Non-Activating NSPanel)
+
+/// Non-activating floating `NSPanel` shown automatically on incoming SMS OTP codes with
+/// 1-click Copy, 1-click Paste (`Cmd+V`), and live 60-second auto-expire countdown.
+@MainActor
+final class FloatingOtpBannerController: ObservableObject {
+    static let shared = FloatingOtpBannerController()
+
+    private var panel: NSPanel?
+    private var cancellable: AnyCancellable?
+
+    private init() {}
+
+    func observe(continuity: ContinuityV3Manager) {
+        cancellable?.cancel()
+        cancellable = continuity.$activeOtp
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] otp in
+                guard let self else { return }
+                if otp != nil {
+                    self.showPanel(continuity: continuity)
+                } else {
+                    self.hidePanel()
+                }
+            }
+    }
+
+    func showPanel(continuity: ContinuityV3Manager) {
+        if panel == nil {
+            let newPanel = NSPanel(
+                contentRect: NSRect(x: 0, y: 0, width: 372, height: 96),
+                styleMask: [.nonactivatingPanel, .borderless, .fullSizeContentView],
+                backing: .buffered,
+                defer: false
+            )
+            newPanel.isFloatingPanel = true
+            newPanel.level = .floating
+            newPanel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+            newPanel.isOpaque = false
+            newPanel.backgroundColor = .clear
+            newPanel.hasShadow = true
+            newPanel.hidesOnDeactivate = false
+            newPanel.isMovableByWindowBackground = true
+            newPanel.contentViewController = NSHostingController(
+                rootView: FloatingOtpBannerView(continuity: continuity) { [weak self] in
+                    self?.hidePanel()
+                }
+            )
+            panel = newPanel
+        }
+
+        if let screen = NSScreen.main ?? NSScreen.screens.first, let panel {
+            let visible = screen.visibleFrame
+            let origin = NSPoint(
+                x: visible.maxX - panel.frame.width - 18,
+                y: visible.maxY - panel.frame.height - 18
+            )
+            panel.setFrameOrigin(origin)
+            panel.orderFrontRegardless()
+        }
+    }
+
+    func hidePanel() {
+        panel?.orderOut(nil)
+    }
+}
+
+private struct FloatingOtpBannerView: View {
+    @ObservedObject var continuity: ContinuityV3Manager
+    @ObservedObject private var themeSettings = ContinuityThemeSettings.shared
+    let onDismiss: () -> Void
+
+    var body: some View {
+        if let otp = continuity.activeOtp {
+            let total = max(1, ContinuityV3Manager.defaultOtpExpirySeconds)
+            let progress = max(0.0, min(1.0, Double(continuity.otpSecondsRemaining) / Double(total)))
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 10) {
+                    ZStack {
+                        Circle()
+                            .fill(ContinuityTheme.emerald.opacity(0.18))
+                            .frame(width: 34, height: 34)
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(ContinuityTheme.emerald)
+                    }
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text("Smart OTP · \(otp.sender)")
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
+                            Text("\(continuity.otpSecondsRemaining)s")
+                                .font(.caption2.weight(.bold).monospacedDigit())
+                                .foregroundStyle(ContinuityTheme.emerald)
+                        }
+                        Text(otp.code)
+                            .font(.system(size: 20, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.primary)
+                    }
+
+                    Spacer()
+
+                    Button("Copy") {
+                        continuity.copyActiveOtpToPasteboard()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+
+                    Button("Paste") {
+                        _ = continuity.pasteActiveOtp()
+                        onDismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ContinuityTheme.emerald)
+                    .controlSize(.small)
+
+                    Button {
+                        continuity.clearActiveOtp()
+                        onDismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss OTP banner")
+                }
+
+                ProgressView(value: progress)
+                    .tint(ContinuityTheme.emerald)
+            }
+            .padding(12)
+            .frame(width: 372)
+            .background(
+                ZStack {
+                    RoundedRectangle(cornerRadius: 15, style: .continuous).fill(.ultraThinMaterial)
+                    RoundedRectangle(cornerRadius: 15, style: .continuous).fill(ContinuityTheme.cardSurface.opacity(0.92))
+                }
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 15, style: .continuous)
+                    .strokeBorder(ContinuityTheme.emerald.opacity(0.5), lineWidth: 1)
+            )
+            .preferredColorScheme(themeSettings.appearanceMode.preferredColorScheme)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Smart OTP from \(otp.sender): \(otp.code), expires in \(continuity.otpSecondsRemaining) seconds")
+        }
+    }
+}
+
+// MARK: - Floating Command Palette Window Controller (Cmd+K)
+
+@MainActor
+final class AppCommandPaletteController: ObservableObject {
+    static let shared = AppCommandPaletteController()
+
+    private var panel: NSPanel?
+    private let bridgeState = DroidLinkAppState()
+
+    private init() {}
+
+    func toggle() {
+        if let panel, panel.isVisible {
+            panel.orderOut(nil)
+            return
+        }
+        show()
+    }
+
+    func show() {
+        if panel == nil {
+            let newPanel = NSPanel(
+                contentRect: NSRect(x: 0, y: 0, width: 580, height: 420),
+                styleMask: [.titled, .fullSizeContentView, .closable],
+                backing: .buffered,
+                defer: false
+            )
+            newPanel.titleVisibility = .hidden
+            newPanel.titlebarAppearsTransparent = true
+            newPanel.isFloatingPanel = true
+            newPanel.level = .floating
+            newPanel.backgroundColor = .clear
+            newPanel.isOpaque = false
+            newPanel.center()
+            newPanel.contentViewController = NSHostingController(
+                rootView: CommandPaletteView(
+                    appState: bridgeState,
+                    onNavigate: { view in
+                        switch view {
+                        case .overview: DashboardWindowController.shared.show(selecting: .overview)
+                        case .filesAndSync: DashboardWindowController.shared.show(selecting: .transfers)
+                        case .mirrorAndAv: DashboardWindowController.shared.show(selecting: .webcam)
+                        case .inputAndControl: DashboardWindowController.shared.show(selecting: .overview)
+                        case .securityAndHealth: DashboardWindowController.shared.show(selecting: .settings)
+                        }
+                    },
+                    onDismiss: { [weak self] in
+                        self?.panel?.orderOut(nil)
+                    }
+                )
+            )
+            panel = newPanel
+        }
+        panel?.center()
+        NSApp.activate(ignoringOtherApps: true)
+        panel?.makeKeyAndOrderFront(nil)
+    }
+}
+
+/// Native macOS Menu Bar + Continuity Ecosystem Application (`DroidLink` v3.1.0).
 @main
 struct DroidLinkApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
@@ -57,7 +272,10 @@ struct DroidLinkApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.servicesProvider = self
-        AppState.shared.start()
+        Task { @MainActor in
+            AppState.shared.start()
+            FloatingOtpBannerController.shared.observe(continuity: AppState.shared.continuityV3)
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -65,7 +283,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        AppState.shared.cleanupForQuit()
+        Task { @MainActor in
+            AppState.shared.cleanupForQuit()
+        }
     }
 
     /// Supports dragging files or folders from Finder directly onto `DroidLink.app`!
@@ -97,19 +317,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-// MARK: - Classic Apple Continuity Menu Bar Popover
+// MARK: - Compact Apple Continuity Menu Bar Popover (v3.1.0 Obsidian-Slate / Alabaster)
 
 struct MenuPopoverView: View {
     @ObservedObject var popover: MenuPopoverController
+    @ObservedObject private var themeSettings = ContinuityThemeSettings.shared
     @EnvironmentObject private var state: AppState
     @State private var showWhatsNewSheet = false
     @State private var showCreditsSheet = false
-
-    private let cobaltAccent = Color(red: 0.15, green: 0.39, blue: 0.92)
-    private let emeraldAccent = Color(red: 0.06, green: 0.72, blue: 0.50)
+    @State private var instantHotspotRequested = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 11) {
             deviceStatusPill
 
             if let call = state.activeCall, call.state == .ringing {
@@ -119,11 +338,11 @@ struct MenuPopoverView: View {
             if let otp = state.continuityV3.activeOtp {
                 HStack(spacing: 8) {
                     Image(systemName: "key.fill")
-                        .foregroundStyle(emeraldAccent)
+                        .foregroundStyle(ContinuityTheme.emerald)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("2FA from \(otp.sender)")
                             .font(.caption.weight(.semibold))
-                        Text("\(otp.code) • expires in \(state.continuityV3.otpSecondsRemaining)s")
+                        Text("\(otp.code) · expires in \(state.continuityV3.otpSecondsRemaining)s")
                             .font(.caption2.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
@@ -131,17 +350,24 @@ struct MenuPopoverView: View {
                     Button("Copy") {
                         state.continuityV3.copyActiveOtpToPasteboard()
                     }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    Button("Paste") {
+                        _ = state.continuityV3.pasteActiveOtp()
+                    }
                     .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
+                    .tint(ContinuityTheme.emerald)
+                    .controlSize(.mini)
                 }
-                .padding(8)
-                .background(emeraldAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .padding(9)
+                .background(ContinuityTheme.emerald.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(ContinuityTheme.emerald.opacity(0.35), lineWidth: 1))
             }
 
             if let handoff = state.continuityV3.incomingHandoff {
                 HStack(spacing: 8) {
                     Image(systemName: "arrow.up.forward.app.fill")
-                        .foregroundStyle(cobaltAccent)
+                        .foregroundStyle(ContinuityTheme.skyBlue)
                     VStack(alignment: .leading, spacing: 1) {
                         Text("Continue from \(handoff.sourceDeviceName)")
                             .font(.caption2)
@@ -155,34 +381,11 @@ struct MenuPopoverView: View {
                         state.continuityV3.resumeIncomingHandoff()
                     }
                     .buttonStyle(.borderedProminent)
+                    .tint(ContinuityTheme.skyBlue)
                     .controlSize(.small)
                 }
                 .padding(8)
-                .background(cobaltAccent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
-            }
-
-            if state.continuityV3.focusTimer.phase != "idle" {
-                let rem = state.continuityV3.focusTimer.remainingSeconds
-                HStack(spacing: 8) {
-                    Image(systemName: "timer")
-                        .foregroundStyle(cobaltAccent)
-                    Text("\(state.continuityV3.focusTimer.label) • \(String(format: "%02d:%02d", rem / 60, rem % 60))")
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                    Spacer()
-                    Button(state.continuityV3.focusTimer.isRunning ? "Pause" : "Resume") {
-                        state.continuityV3.toggleFocusPause()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    Button("Reset") {
-                        state.continuityV3.resetFocusTimer()
-                    }
-                    .buttonStyle(.borderless)
-                    .controlSize(.mini)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
-                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 8))
+                .background(ContinuityTheme.skyBlue.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
             }
 
             if let activeJob = state.transferJobs.first(where: {
@@ -193,13 +396,58 @@ struct MenuPopoverView: View {
 
             airDropQuickTarget
 
-            // 4 Clean Continuity Action Tiles
+            // Instant Hotspot + Command Palette + Eco Power Strip
+            HStack(spacing: 8) {
+                Button {
+                    instantHotspotRequested.toggle()
+                    state.multiNetwork.refreshLocalInterfaces(publishToPeer: true)
+                    state.handoffFeedbackMessage = instantHotspotRequested
+                        ? "Instant Hotspot bridge requested on paired phone"
+                        : "Instant Hotspot standby"
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "personalhotspot")
+                            .foregroundStyle(instantHotspotRequested ? ContinuityTheme.emerald : ContinuityTheme.skyBlue)
+                        Text(instantHotspotRequested ? "Hotspot Active" : "Instant Hotspot")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 7)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(instantHotspotRequested ? ContinuityTheme.emerald.opacity(0.14) : ContinuityTheme.elevatedSurface)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(instantHotspotRequested ? ContinuityTheme.emerald.opacity(0.5) : ContinuityTheme.hairlineBorder, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    AppCommandPaletteController.shared.toggle()
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "magnifyingglass")
+                        Text("⌘K")
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    }
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ContinuityTheme.elevatedSurface))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ContinuityTheme.hairlineBorder, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help("Open Command Palette (⌘K)")
+            }
+
+            // 4 AV & Continuity Quick Action Tiles
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 popoverActionTile(
                     title: (state.isMirroring || state.zeroAdbMirror.isStreaming) ? "Stop Mirror" : "Mirror Screen",
-                    subtitle: state.zeroAdbMirror.isStreaming
-                        ? "\(Int(state.zeroAdbMirror.fps)) fps • mTLS"
-                        : (state.isMirroring ? (state.fps.map { "\($0.fps) fps" } ?? "Active") : "Zero-ADB mTLS"),
+                    subtitle: state.privacyShield.mirrorPrivacyBlackoutActive
+                        ? "Privacy Shield On"
+                        : (state.zeroAdbMirror.isStreaming ? "\(Int(state.zeroAdbMirror.fps)) fps · mTLS" : "Zero-ADB mTLS"),
                     symbol: (state.isMirroring || state.zeroAdbMirror.isStreaming) ? "stop.circle.fill" : "rectangle.on.rectangle",
                     active: state.isMirroring || state.zeroAdbMirror.isStreaming
                 ) {
@@ -213,17 +461,30 @@ struct MenuPopoverView: View {
                 }
 
                 popoverActionTile(
-                    title: "Send Files",
-                    subtitle: "Files & Folders",
-                    symbol: "arrow.up.doc",
-                    active: false
+                    title: state.reverseAudioStreamer.isStreaming ? "Stop Audio" : "Reverse Audio",
+                    subtitle: state.reverseAudioStreamer.isStreaming ? "Opus Live" : "Mac → Phone",
+                    symbol: "headphones",
+                    active: state.reverseAudioStreamer.isStreaming
                 ) {
-                    state.chooseAndSendFilesOrFolders()
+                    if state.reverseAudioStreamer.isStreaming {
+                        state.reverseAudioStreamer.stopStreaming()
+                    } else {
+                        let host = state.continuityPeerHost
+                        let peerId = state.activeContinuityDevice?.id
+                        Task {
+                            await state.reverseAudioStreamer.startStreaming(
+                                targetHost: host,
+                                peerDeviceId: peerId
+                            )
+                        }
+                    }
                 }
 
                 popoverActionTile(
                     title: "Sync Clipboard",
-                    subtitle: state.clipboardSyncEnabled ? "Auto-Sync On" : "Push Once",
+                    subtitle: state.privacyShield.clipboardExpireCountdownSeconds > 0
+                        ? "Expires \(state.privacyShield.clipboardExpireCountdownSeconds)s"
+                        : (state.clipboardSyncEnabled ? "60s Shield On" : "Push Once"),
                     symbol: "doc.on.clipboard",
                     active: state.clipboardSyncEnabled && state.continuityConnected
                 ) {
@@ -231,81 +492,70 @@ struct MenuPopoverView: View {
                 }
 
                 popoverActionTile(
-                    title: "Browse Phone",
-                    subtitle: "/sdcard Storage",
-                    symbol: "folder",
-                    active: false
+                    title: "Auto-Lock",
+                    subtitle: state.proximityAutoLockManager.policy.autoLockEnabled ? "BLE Armed" : "Eco: \(state.ecoPower.selectedProfile.rawValue)",
+                    symbol: "lock.shield.fill",
+                    active: state.proximityAutoLockManager.policy.autoLockEnabled
                 ) {
-                    state.showFiles()
+                    var policy = state.proximityAutoLockManager.policy
+                    policy.autoLockEnabled.toggle()
+                    state.proximityAutoLockManager.policy = policy
                 }
             }
 
-            // 4-Mode Zero-Dev Multi-Network Status Strip
+            // Offline Queue & Multi-Network Strip
             HStack(spacing: 6) {
                 Image(systemName: "point.3.connected.trianglepath.dotted")
                     .font(.system(size: 11))
-                    .foregroundStyle(.blue)
+                    .foregroundStyle(ContinuityTheme.skyBlue)
                 Text(state.multiNetwork.statusDetail)
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                 Spacer()
-                Button("Probe STUN") {
-                    state.multiNetwork.probeStunAndSignalP2p()
+                if state.offlineQueue.pendingCount > 0 {
+                    ContinuityStatusPill(
+                        title: "\(state.offlineQueue.pendingCount) queued",
+                        symbol: "tray.full.fill",
+                        tint: ContinuityTheme.amber
+                    )
+                } else {
+                    Text(state.ecoPower.selectedProfile.rawValue)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(ContinuityTheme.emerald)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-                .help("Discover NAT reflexive IP:port via RFC 5389 STUN for P2P ICE hole-punching")
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8))
-
-            // Instant 1-Tap Clipboard & Latest Screenshot Handoff
-            HStack(spacing: 8) {
-                Button {
-                    state.sendClipboardOneTap()
-                } label: {
-                    Label("Send Clipboard", systemImage: "paperplane")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Button {
-                    state.sendLatestScreenshotOneTap()
-                } label: {
-                    Label("Latest Screenshot", systemImage: "photo.badge.arrow.down")
-                        .font(.system(size: 11.5, weight: .medium))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 5)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(ContinuityTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ContinuityTheme.hairlineBorder, lineWidth: 1))
 
             if let feedback = state.handoffFeedbackMessage ?? state.busyMessage {
                 HStack(spacing: 6) {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 11))
-                        .foregroundStyle(cobaltAccent)
+                        .foregroundStyle(ContinuityTheme.emerald)
                     Text(feedback)
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 4)
             }
 
-            Divider().opacity(0.5)
+            Divider().overlay(ContinuityTheme.hairlineBorder)
 
             footerUtilityRow
         }
         .padding(14)
-        .frame(width: 344)
-        .background(ContinuityVibrancyBackground(material: .popover, blendingMode: .behindWindow))
+        .frame(width: 356)
+        .background(
+            ZStack {
+                ContinuityVibrancyBackground(material: .popover, blendingMode: .behindWindow)
+                ContinuityTheme.canvas.opacity(0.86)
+            }
+        )
+        .preferredColorScheme(themeSettings.appearanceMode.preferredColorScheme)
         .onAppear {
             if WhatsNewVersionStore.shouldShowOnLaunch() {
                 showWhatsNewSheet = true
@@ -316,6 +566,7 @@ struct MenuPopoverView: View {
                 WhatsNewVersionStore.markSeen()
                 showWhatsNewSheet = false
             }
+            .preferredColorScheme(themeSettings.appearanceMode.preferredColorScheme)
         }
         .sheet(isPresented: $showCreditsSheet) {
             VStack(spacing: 14) {
@@ -324,28 +575,29 @@ struct MenuPopoverView: View {
                     Spacer()
                     Button("Done") { showCreditsSheet = false }
                         .buttonStyle(.borderedProminent)
-                        .tint(cobaltAccent)
+                        .tint(ContinuityTheme.skyBlue)
                 }
             }
             .padding(20)
             .frame(width: 460)
+            .preferredColorScheme(themeSettings.appearanceMode.preferredColorScheme)
         }
     }
 
-    // MARK: Top Device Status Pill (Phone Name, Live Battery Ring, Transport Badge, RTT, Connection Toggle)
+    // MARK: Top Device Status Pill
 
     private var deviceStatusPill: some View {
         HStack(spacing: 11) {
             ZStack {
                 Circle()
-                    .fill(state.continuityConnected ? emeraldAccent.opacity(0.14) : Color.primary.opacity(0.06))
+                    .fill(state.continuityConnected ? ContinuityTheme.emerald.opacity(0.16) : ContinuityTheme.elevatedSurface)
                     .frame(width: 38, height: 38)
                 Circle()
-                    .strokeBorder(state.continuityConnected ? emeraldAccent.opacity(0.45) : Color.primary.opacity(0.12), lineWidth: 1)
+                    .strokeBorder(state.continuityConnected ? ContinuityTheme.emerald.opacity(0.5) : ContinuityTheme.hairlineBorder, lineWidth: 1)
                     .frame(width: 38, height: 38)
                 Image(systemName: "smartphone")
                     .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(state.continuityConnected ? emeraldAccent : .secondary)
+                    .foregroundStyle(state.continuityConnected ? ContinuityTheme.emerald : .secondary)
             }
 
             VStack(alignment: .leading, spacing: 3) {
@@ -354,15 +606,11 @@ struct MenuPopoverView: View {
                     .lineLimit(1)
 
                 HStack(spacing: 6) {
-                    Text(state.transportBadgeText)
-                        .font(.system(size: 10, weight: .semibold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            (state.continuityConnected ? emeraldAccent : Color.secondary).opacity(0.14),
-                            in: Capsule()
-                        )
-                        .foregroundStyle(state.continuityConnected ? emeraldAccent : .secondary)
+                    ContinuityStatusPill(
+                        title: state.transportBadgeText,
+                        tint: state.continuityConnected ? ContinuityTheme.emerald : ContinuityTheme.amber,
+                        pulsed: state.continuityConnected
+                    )
 
                     if let rtt = state.continuityLatencyMs, state.continuityConnected {
                         Text("\(rtt) ms")
@@ -392,14 +640,14 @@ struct MenuPopoverView: View {
             .help(state.continuityConnected ? "Disconnect Continuity Session" : "Connect / Pair Android")
         }
         .padding(11)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .background(ContinuityTheme.cardSurface, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 13, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                .strokeBorder(ContinuityTheme.hairlineBorder, lineWidth: 1)
         )
     }
 
-    // MARK: AirDrop Quick-Drop Target
+    // MARK: AirDrop & .apk Quick-Drop Target
 
     private var airDropQuickTarget: some View {
         Button {
@@ -415,39 +663,39 @@ struct MenuPopoverView: View {
                 ZStack {
                     Circle()
                         .strokeBorder(
-                            popover.dropTargeted ? cobaltAccent : (state.continuityConnected ? cobaltAccent.opacity(0.45) : Color.primary.opacity(0.14)),
+                            popover.dropTargeted ? ContinuityTheme.skyBlue : (state.continuityConnected ? ContinuityTheme.skyBlue.opacity(0.45) : ContinuityTheme.hairlineBorder),
                             lineWidth: popover.dropTargeted ? 2 : 1
                         )
-                        .frame(width: 44, height: 44)
+                        .frame(width: 42, height: 42)
                     Circle()
-                        .fill(cobaltAccent.opacity(popover.dropTargeted ? 0.20 : 0.09))
-                        .frame(width: 36, height: 36)
-                    Image(systemName: "wifi.circle.fill")
-                        .font(.system(size: 20))
-                        .foregroundStyle(cobaltAccent)
+                        .fill(ContinuityTheme.skyBlue.opacity(popover.dropTargeted ? 0.22 : 0.10))
+                        .frame(width: 34, height: 34)
+                    Image(systemName: "arrow.up.doc.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(ContinuityTheme.skyBlue)
                 }
 
                 VStack(alignment: .leading, spacing: 2) {
                     if let peer = state.activeContinuityDevice {
-                        Text("AirDrop to \(peer.name)")
+                        Text("Drop Files or .apk to \(peer.name)")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.primary)
-                        Text("Click to pick or drop files & folders here")
-                            .font(.system(size: 11))
+                        Text("Click to browse or drop for 6-stream SHA-256")
+                            .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     } else if let nearby = state.discoveredPeers.first {
                         Text("Nearby: \(nearby.name)")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.primary)
                         Text("Click for 1-Tap Zero-QR Pairing (\(nearby.transportHint))")
-                            .font(.system(size: 11))
-                            .foregroundStyle(cobaltAccent)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ContinuityTheme.skyBlue)
                     } else {
-                        Text("AirDrop Quick-Drop")
+                        Text("AirDrop & .apk Quick-Drop")
                             .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(.primary)
-                        Text(state.trustedDevices.isEmpty ? "Click to scan QR or pair nearby phone" : "Waiting for phone on Wi-Fi or USB…")
-                            .font(.system(size: 11))
+                        Text(state.trustedDevices.isEmpty ? "Click to scan QR or pair nearby phone" : "Waiting for phone · Drop queues offline")
+                            .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                     }
                 }
@@ -458,14 +706,14 @@ struct MenuPopoverView: View {
             }
             .padding(10)
             .background(
-                popover.dropTargeted ? cobaltAccent.opacity(0.10) : Color.primary.opacity(0.03),
+                popover.dropTargeted ? ContinuityTheme.skyBlue.opacity(0.14) : ContinuityTheme.cardSurface,
                 in: RoundedRectangle(cornerRadius: 12, style: .continuous)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .strokeBorder(
-                        popover.dropTargeted ? cobaltAccent : Color.primary.opacity(0.10),
-                        lineWidth: popover.dropTargeted ? 1.5 : 0.5
+                        popover.dropTargeted ? ContinuityTheme.skyBlue : ContinuityTheme.hairlineBorder,
+                        lineWidth: popover.dropTargeted ? 1.5 : 1
                     )
             )
         }
@@ -479,14 +727,14 @@ struct MenuPopoverView: View {
 
     private func popoverActionTile(title: String, subtitle: String, symbol: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 10) {
+            HStack(spacing: 9) {
                 ZStack {
                     Circle()
-                        .fill(active ? cobaltAccent : Color.primary.opacity(0.07))
+                        .fill(active ? ContinuityTheme.emerald : ContinuityTheme.elevatedSurface)
                         .frame(width: 28, height: 28)
                     Image(systemName: symbol)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(active ? Color.white : .primary)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(active ? Color.black : ContinuityTheme.skyBlue)
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
@@ -494,7 +742,7 @@ struct MenuPopoverView: View {
                         .foregroundStyle(.primary)
                         .lineLimit(1)
                     Text(subtitle)
-                        .font(.system(size: 10.5))
+                        .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
                 }
@@ -502,10 +750,10 @@ struct MenuPopoverView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 9)
-            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .background(ContinuityTheme.cardSurface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .strokeBorder(active ? cobaltAccent.opacity(0.45) : Color.primary.opacity(0.10), lineWidth: 0.5)
+                    .strokeBorder(active ? ContinuityTheme.emerald.opacity(0.5) : ContinuityTheme.hairlineBorder, lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
@@ -514,7 +762,7 @@ struct MenuPopoverView: View {
     private func incomingCallCompactBanner(_ call: CallEventPayload) -> some View {
         HStack(spacing: 10) {
             Image(systemName: "phone.fill")
-                .foregroundStyle(emeraldAccent)
+                .foregroundStyle(ContinuityTheme.emerald)
             VStack(alignment: .leading, spacing: 1) {
                 Text(call.callerName ?? call.phoneNumber)
                     .font(.system(size: 12, weight: .semibold))
@@ -531,15 +779,15 @@ struct MenuPopoverView: View {
             if call.canAnswer {
                 Button("Answer") { state.performCallAction(callId: call.callId, action: .answer) }
                     .buttonStyle(.borderedProminent)
-                    .tint(emeraldAccent)
+                    .tint(ContinuityTheme.emerald)
                     .controlSize(.mini)
             }
         }
         .padding(10)
-        .background(emeraldAccent.opacity(0.10), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .background(ContinuityTheme.emerald.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(emeraldAccent.opacity(0.30), lineWidth: 0.5)
+                .strokeBorder(ContinuityTheme.emerald.opacity(0.35), lineWidth: 1)
         )
     }
 
@@ -562,6 +810,7 @@ struct MenuPopoverView: View {
                     Button("Decline") { state.declineInboundTransfer(job) }.controlSize(.mini)
                     Button("Accept") { state.acceptInboundTransfer(job) }
                         .buttonStyle(.borderedProminent)
+                        .tint(ContinuityTheme.emerald)
                         .controlSize(.mini)
                 } else {
                     Button("Cancel") { state.cancelTransferJob(job) }.controlSize(.mini)
@@ -570,33 +819,27 @@ struct MenuPopoverView: View {
             if job.status == .transferring {
                 ProgressView(value: job.fraction)
                     .progressViewStyle(.linear)
+                    .tint(ContinuityTheme.skyBlue)
             }
         }
         .padding(10)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+        .background(ContinuityTheme.cardSurface, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(cobaltAccent.opacity(0.28), lineWidth: 0.5)
+                .strokeBorder(ContinuityTheme.skyBlue.opacity(0.35), lineWidth: 1)
         )
     }
 
     private var footerUtilityRow: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 9) {
             Button("Dashboard") { state.showDashboard() }
                 .buttonStyle(.plain)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(cobaltAccent)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(ContinuityTheme.skyBlue)
 
             Text("·").foregroundStyle(.quaternary)
 
             Button("Pair QR") { state.showPairing() }
-                .buttonStyle(.plain)
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
-
-            Text("·").foregroundStyle(.quaternary)
-
-            Button("What's New") { showWhatsNewSheet = true }
                 .buttonStyle(.plain)
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(.secondary)
@@ -610,11 +853,21 @@ struct MenuPopoverView: View {
 
             Spacer()
 
-            Text("v\(AppState.appVersion)")
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+            Button {
+                themeSettings.toggleObsidianAlabaster()
+            } label: {
+                Image(systemName: themeSettings.appearanceMode.sfSymbol)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Toggle Obsidian Dark / Alabaster Light")
+
+            Text("v3.1.0")
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
                 .padding(.horizontal, 6)
                 .padding(.vertical, 1.5)
-                .background(Color.primary.opacity(0.06), in: Capsule())
+                .background(ContinuityTheme.elevatedSurface, in: Capsule())
                 .foregroundStyle(.secondary)
 
             Button("Quit") { NSApp.terminate(nil) }
@@ -631,15 +884,15 @@ struct LiveBatteryRingView: View {
     let isCharging: Bool
 
     private var ringColor: Color {
-        if percent <= 15 && !isCharging { return .red }
-        if isCharging { return Color(red: 0.06, green: 0.72, blue: 0.50) }
-        return Color(red: 0.15, green: 0.39, blue: 0.92)
+        if percent <= 15 && !isCharging { return ContinuityTheme.crimson }
+        if isCharging { return ContinuityTheme.emerald }
+        return ContinuityTheme.skyBlue
     }
 
     var body: some View {
         ZStack {
             Circle()
-                .stroke(Color.primary.opacity(0.10), lineWidth: 2.5)
+                .stroke(ContinuityTheme.hairlineBorder, lineWidth: 2.5)
                 .frame(width: 30, height: 30)
             Circle()
                 .trim(from: 0, to: CGFloat(max(0, min(100, percent))) / 100.0)

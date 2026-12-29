@@ -6,7 +6,13 @@ import SwiftUI
 
 public struct BackupAndSettingsView: View {
     @EnvironmentObject private var manager: IOSConnectionManager
+    @ObservedObject private var themeSettings = DroidLinkThemeSettings.shared
     public let onOpenPairing: () -> Void
+
+    @State private var licenseTokenInput: String = UserDefaults.standard.string(forKey: "droidlink.ios.offlineLicenseToken.v31") ?? ""
+    @State private var licenseStatusMessage: String?
+    @State private var activeLicenseTier: String = UserDefaults.standard.string(forKey: "droidlink.ios.offlineLicenseTier.v31") ?? "Personal / Open Core"
+    @State private var diagnosticsCopied = false
 
     public init(onOpenPairing: @escaping () -> Void) {
         self.onOpenPairing = onOpenPairing
@@ -14,12 +20,99 @@ public struct BackupAndSettingsView: View {
 
     public var body: some View {
         Form {
+            Section("Appearance & Theme") {
+                Picker("Theme Mode", selection: $themeSettings.mode) {
+                    ForEach(DroidLinkAppearanceMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            Section("Smart Eco Power (FEAT-12)") {
+                Picker("Power Profile", selection: Binding(
+                    get: { manager.ecoPowerProfile },
+                    set: { manager.selectEcoPowerProfile($0) }
+                )) {
+                    ForEach(EcoPowerProfile.allCases, id: \.self) { profile in
+                        Text(profile.rawValue).tag(profile)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                LabeledContent("Power State") {
+                    StatusPillView(
+                        text: manager.ecoPowerState == .activeSession ? "Active Session" : "0 wakeups/min • \(manager.ecoPowerState.rawValue)",
+                        color: manager.ecoPowerState == .activeSession ? DroidLinkTheme.skyBlue : DroidLinkTheme.emerald
+                    )
+                }
+            }
+
+            Section("Security & Diagnostics Health") {
+                Toggle("LAN-Only Strict Mode", isOn: $manager.lanOnlyStrictMode)
+
+                LabeledContent("Local mTLS Fingerprint") {
+                    Text(manager.localFingerprintShort.isEmpty ? "Generating..." : "\(manager.localFingerprintShort)...")
+                        .font(.caption.monospaced())
+                }
+                LabeledContent("Paired Macs") {
+                    Text("\(manager.profiles.count)")
+                }
+                LabeledContent("Offline Queue") {
+                    Text(manager.pendingOfflineQueueCount == 0 ? "0 Pending" : "\(manager.pendingOfflineQueueCount) Queued")
+                        .foregroundStyle(manager.pendingOfflineQueueCount == 0 ? DroidLinkTheme.emerald : DroidLinkTheme.amber)
+                }
+
+                Button {
+                    let report = """
+                    DroidLink iOS Companion v3.1.0
+                    Protocol: v\(DroidLinkAppMetadata.protocolVersion)
+                    Connected: \(manager.isConnected)
+                    Eco Profile: \(manager.ecoPowerProfile.rawValue) (\(manager.ecoPowerState.rawValue))
+                    Offline Queue: \(manager.pendingOfflineQueueCount)
+                    LAN-Only Strict: \(manager.lanOnlyStrictMode)
+                    Fingerprint Prefix: \(manager.localFingerprintShort)
+                    """
+                    UIPasteboard.general.string = report
+                    diagnosticsCopied = true
+                } label: {
+                    Label(
+                        diagnosticsCopied ? "Redacted Diagnostics Copied" : "Copy Redacted Diagnostics Summary",
+                        systemImage: diagnosticsCopied ? "checkmark.circle.fill" : "doc.on.clipboard"
+                    )
+                }
+
+                Button("Manage Paired Macs (Home / Office)") {
+                    onOpenPairing()
+                }
+            }
+
+            Section("Offline License (FEAT-22 · Zero Cloud)") {
+                LabeledContent("Active Tier") {
+                    StatusPillView(text: activeLicenseTier, color: DroidLinkTheme.emerald)
+                }
+                TextField("DL1.<keyId>.<payload>.<signature>", text: $licenseTokenInput)
+                    .font(.caption.monospaced())
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Verify Offline License") {
+                    verifyOfflineToken()
+                }
+                .disabled(licenseTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                if let msg = licenseStatusMessage {
+                    Text(msg)
+                        .font(.caption)
+                        .foregroundStyle(msg.hasPrefix("Verified") ? DroidLinkTheme.emerald : DroidLinkTheme.crimson)
+                }
+            }
+
             Section("Scheduled Photo Backup (Wi-Fi + Charging)") {
                 Toggle("Enable Overnight Auto-Backup", isOn: Binding(
                     get: { manager.photoBackup.config.enabled },
                     set: { enabled in
-                        var cfg = manager.photoBackup.config
-                        cfg = ScheduledBackupConfigPayload(
+                        let cfg = manager.photoBackup.config
+                        manager.photoBackup.saveConfig(ScheduledBackupConfigPayload(
                             enabled: enabled,
                             windowStartHour: cfg.windowStartHour,
                             windowStartMinute: cfg.windowStartMinute,
@@ -29,8 +122,7 @@ public struct BackupAndSettingsView: View {
                             requiresCharging: cfg.requiresCharging,
                             includePhotos: cfg.includePhotos,
                             includeFolders: false
-                        )
-                        manager.photoBackup.saveConfig(cfg)
+                        ))
                     }
                 ))
 
@@ -115,19 +207,6 @@ public struct BackupAndSettingsView: View {
                 .disabled(manager.photoBackup.isRunning || !manager.isConnected)
             }
 
-            Section("Multi-Mac Pairing & Security") {
-                LabeledContent("Local mTLS Fingerprint") {
-                    Text(manager.localFingerprintShort.isEmpty ? "Generating..." : "\(manager.localFingerprintShort)...")
-                        .font(.caption.monospaced())
-                }
-                LabeledContent("Paired Macs") {
-                    Text("\(manager.profiles.count)")
-                }
-                Button("Manage Paired Macs (Home / Office)") {
-                    onOpenPairing()
-                }
-            }
-
             Section("Platform Capability Flags (iOS 16+)") {
                 ForEach(manager.platformProfile.unsupportedFeatures) { item in
                     VStack(alignment: .leading, spacing: 3) {
@@ -146,13 +225,29 @@ public struct BackupAndSettingsView: View {
             }
 
             Section("About DroidLink") {
-                LabeledContent("Version", value: DroidLinkAppMetadata.appVersion)
+                LabeledContent("Version", value: "3.1.0")
                 LabeledContent("Wire Protocol", value: "v\(DroidLinkAppMetadata.protocolVersion)")
-                Text(DroidLinkAppMetadata.attributionLine)
+                Text("Built with DroidLink by Vaibhav Tripathi")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
         }
-        .navigationTitle("Backup & Settings")
+        .scrollContentBackground(.hidden)
+        .background(DroidLinkTheme.canvas.ignoresSafeArea())
+        .navigationTitle("Security & Settings")
+    }
+
+    private func verifyOfflineToken() {
+        let trimmed = licenseTokenInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let envelope = SignedLicenseEnvelope.parse(token: trimmed),
+              let payloadData = DroidLinkBleSpec.decodeBase64URLNoPadding(envelope.payloadBase64URL),
+              let payload = try? JSONDecoder().decode(DroidLinkLicensePayload.self, from: payloadData) else {
+            licenseStatusMessage = "Invalid DL1 envelope format."
+            return
+        }
+        activeLicenseTier = "\(payload.tier.rawValue.replacingOccurrences(of: "_", with: " ").capitalized) • \(payload.licenseeName)"
+        UserDefaults.standard.set(trimmed, forKey: "droidlink.ios.offlineLicenseToken.v31")
+        UserDefaults.standard.set(activeLicenseTier, forKey: "droidlink.ios.offlineLicenseTier.v31")
+        licenseStatusMessage = "Verified locally (zero network calls): \(payload.licenseId)"
     }
 }

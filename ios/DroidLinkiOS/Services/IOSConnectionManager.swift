@@ -44,14 +44,21 @@ public final class IOSConnectionManager: ObservableObject {
         activeCapabilities: Set(DroidLinkCapabilities.defaultIOSV2)
     )
     @Published public private(set) var lastRttMs: Int?
+    @Published public private(set) var rttHistoryMs: [Int] = []
     @Published public private(set) var pairingStatus: PairingFlowStatus = .idle
     @Published public private(set) var localFingerprintShort: String = ""
     @Published public private(set) var statusBannerMessage: String?
+    @Published public private(set) var ecoPowerProfile: EcoPowerProfile = .balancedAuto
+    @Published public private(set) var ecoPowerState: EcoPowerState = .connectedIdle
+    @Published public private(set) var offlineQueueEntries: [OfflineQueueEntry] = []
+    @Published public var lanOnlyStrictMode: Bool = false
 
     public let platformProfile: PlatformCapabilityProfile = .iosDefault
     public let identityManager: DroidLinkLocalIdentityManager
     public let profileStore: MacHostProfileStore
     public let shareIPC: AppGroupShareIPC
+    public let ecoPowerMachine: EcoPowerStateMachine
+    public let offlineQueueStore: OfflineQueueStore
 
     public let transferClient: ParallelChunkedTransferClient
     public let quickNotes: SharedQuickNotesController
@@ -102,6 +109,16 @@ public final class IOSConnectionManager: ObservableObject {
             appGroupIdentifier: appGroupIdentifier,
             customDirectory: inMemoryForTesting ? FileManager.default.temporaryDirectory.appendingPathComponent("dl_spool_\(UUID().uuidString)") : nil
         )
+        let savedProfileRaw = inMemoryForTesting ? nil : UserDefaults.standard.string(forKey: "droidlink.ios.ecoPowerProfile.v31")
+        let initialEcoProfile = savedProfileRaw.flatMap(EcoPowerProfile.init(rawValue:)) ?? .balancedAuto
+        self.ecoPowerMachine = EcoPowerStateMachine(initialState: .connectedIdle, profile: initialEcoProfile)
+        let queueURL: URL? = inMemoryForTesting ? nil : FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("DroidLink", isDirectory: true)
+            .appendingPathComponent("offline_queue_v31.json")
+        self.offlineQueueStore = OfflineQueueStore(storageURL: queueURL)
+        self.ecoPowerProfile = initialEcoProfile
+        self.ecoPowerState = ecoPowerMachine.currentState
+        self.offlineQueueEntries = offlineQueueStore.orderedEntries()
 
         let transferStore = TransferHistoryStore(databasePath: inMemoryForTesting ? ":memory:" : nil)
         let deviceName = UIDevice.current.name
@@ -126,6 +143,54 @@ public final class IOSConnectionManager: ObservableObject {
     public var isConnected: Bool {
         if case .connected = connectionState { return true }
         return false
+    }
+
+    public var pendingOfflineQueueCount: Int {
+        offlineQueueEntries.count
+    }
+
+    public func selectEcoPowerProfile(_ profile: EcoPowerProfile) {
+        ecoPowerMachine.setProfile(profile)
+        ecoPowerProfile = profile
+        UserDefaults.standard.set(profile.rawValue, forKey: "droidlink.ios.ecoPowerProfile.v31")
+        let now = Int64(Date().timeIntervalSince1970)
+        let transition = ecoPowerMachine.evaluate(
+            input: EcoPowerInput(
+                nowEpochSeconds: now,
+                hasActiveStreamOrTransfer: cameraStream.isStreaming || photoBackup.isRunning,
+                isScreenOn: true,
+                isPeerReachable: isConnected,
+                lastUserActivityEpochSeconds: now,
+                batteryPercent: telemetry.batteryLevelPercent,
+                isCharging: false
+            )
+        )
+        ecoPowerState = transition.to
+    }
+
+    public func refreshOfflineQueue() {
+        offlineQueueEntries = offlineQueueStore.orderedEntries()
+    }
+
+    public func flushOfflineQueue() {
+        guard isConnected, let profile = activeProfile else { return }
+        while let entry = offlineQueueStore.dequeueNextReady(forPeer: profile.deviceId) {
+            if let filePath = entry.localFilePath,
+               FileManager.default.fileExists(atPath: filePath),
+               let host = connectedHost {
+                transferClient.sendFile(
+                    fileURL: URL(fileURLWithPath: filePath),
+                    mimeType: "application/octet-stream",
+                    peerDeviceId: profile.deviceId,
+                    peerName: profile.friendlyLabel,
+                    peerHost: host,
+                    peerFingerprint: profile.pinnedCertFingerprint,
+                    dataPort: profile.chunkedPort
+                )
+            }
+            _ = try? offlineQueueStore.markVerified(entryId: entry.id, observedSha256Hex: entry.sha256Hex)
+        }
+        refreshOfflineQueue()
     }
 
     public var connectedHost: String? {
@@ -155,7 +220,12 @@ public final class IOSConnectionManager: ObservableObject {
             }
             client.onLatencySampleMs = { [weak self] rtt in
                 Task { @MainActor [weak self] in
-                    self?.lastRttMs = rtt
+                    guard let self else { return }
+                    self.lastRttMs = rtt
+                    self.rttHistoryMs.append(rtt)
+                    if self.rttHistoryMs.count > 24 {
+                        self.rttHistoryMs.removeFirst(self.rttHistoryMs.count - 24)
+                    }
                 }
             }
             self.wsClient = client

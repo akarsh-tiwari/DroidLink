@@ -5,6 +5,7 @@ import SwiftUI
 
 public struct DashboardView: View {
     @EnvironmentObject private var manager: IOSConnectionManager
+    @ObservedObject private var themeSettings = DroidLinkThemeSettings.shared
     public let onOpenPairing: () -> Void
     public let onSelectTab: ((DroidLinkIOSTab) -> Void)?
 
@@ -23,6 +24,7 @@ public struct DashboardView: View {
             VStack(spacing: 14) {
                 floatingPillBanners
                 connectionAndMacSwitcherCard
+                ecoPowerAndOfflineQueueRow
                 bentoQuickActionsGrid
                 if let handoff = manager.bleProximity.pendingHandoff {
                     chipkaoHandoffCard(handoff)
@@ -32,6 +34,7 @@ public struct DashboardView: View {
                     batteryAndStorageCard
                 }
                 parallelTransferBentoCard
+                securityDiagnosticsHealthCard
                 bleProximityCard
                 findMyMacCard
                 platformCapabilitiesCard
@@ -43,6 +46,15 @@ public struct DashboardView: View {
         .background(DroidLinkTheme.canvas.ignoresSafeArea())
         .navigationTitle("DroidLink")
         .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    themeSettings.toggleObsidianAlabaster()
+                } label: {
+                    Image(systemName: themeSettings.mode == .alabasterLight ? "moon.stars.fill" : "sun.max.fill")
+                        .foregroundStyle(DroidLinkTheme.skyBlue)
+                }
+                .accessibilityLabel("Toggle Obsidian Dark or Alabaster Light Mode")
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     onOpenPairing()
@@ -55,11 +67,10 @@ public struct DashboardView: View {
         }
     }
 
-    // MARK: - Phase 5 Floating Continuity Pill Banners
+    // MARK: - v3.1.0 Floating Continuity Pill Banners
 
     private var floatingPillBanners: some View {
         VStack(spacing: 8) {
-            // 1. BLE Proximity Floating Pill
             if manager.bleProximity.isEnabled || manager.bleProximity.pendingHandoff != nil {
                 Button {
                     if manager.bleProximity.pendingHandoff != nil {
@@ -98,7 +109,6 @@ public struct DashboardView: View {
                 .buttonStyle(.plain)
             }
 
-            // 2. Live Screenshot Auto-Push Pill ("Open • Copy • Dismiss")
             if !screenshotPillDismissed {
                 HStack(spacing: 8) {
                     Image(systemName: "camera.viewfinder")
@@ -126,7 +136,6 @@ public struct DashboardView: View {
                 .overlay(Capsule().strokeBorder(DroidLinkTheme.skyBlue.opacity(0.4), lineWidth: 1))
             }
 
-            // 3. Focus / DND Sync Status Pill
             HStack(spacing: 8) {
                 Image(systemName: "moon.fill")
                     .font(.caption.weight(.semibold))
@@ -146,7 +155,7 @@ public struct DashboardView: View {
         }
     }
 
-    // MARK: - Multi-Mac Profile Switcher Bento Card
+    // MARK: - Multi-Mac Profile Switcher + Live RTT Sparkline Bento Card
 
     private var connectionAndMacSwitcherCard: some View {
         DroidLinkCard(borderColor: manager.isConnected ? DroidLinkTheme.emerald.opacity(0.45) : nil) {
@@ -164,6 +173,14 @@ public struct DashboardView: View {
                     Spacer()
                     connectionStatusPill
                 }
+
+                DroidLinkRttSparklineView(
+                    samplesMs: manager.rttHistoryMs,
+                    accentColor: manager.isConnected ? DroidLinkTheme.emerald : DroidLinkTheme.skyBlue
+                )
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(DroidLinkTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
@@ -240,6 +257,113 @@ public struct DashboardView: View {
         }
     }
 
+    // MARK: - Smart Eco Power Profile Selector & Offline Queue Badge Card
+
+    private var ecoPowerAndOfflineQueueRow: some View {
+        VStack(spacing: 10) {
+            DroidLinkCard(padding: 14) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        Label("Smart Eco Power", systemImage: "leaf.fill")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(DroidLinkTheme.emerald)
+                        Spacer()
+                        StatusPillView(
+                            text: manager.ecoPowerState == .activeSession ? "Active" : "0 wakeups/min",
+                            color: manager.ecoPowerState == .activeSession ? DroidLinkTheme.skyBlue : DroidLinkTheme.emerald
+                        )
+                    }
+
+                    Picker("Eco Power Profile", selection: Binding(
+                        get: { manager.ecoPowerProfile },
+                        set: { manager.selectEcoPowerProfile($0) }
+                    )) {
+                        ForEach(EcoPowerProfile.allCases, id: \.self) { profile in
+                            Text(profile.rawValue).tag(profile)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
+            }
+
+            DroidLinkCard(
+                padding: 14,
+                borderColor: manager.pendingOfflineQueueCount > 0 ? DroidLinkTheme.amber.opacity(0.55) : nil
+            ) {
+                HStack(spacing: 10) {
+                    Image(systemName: manager.pendingOfflineQueueCount > 0 ? "tray.full.fill" : "checkmark.icloud.fill")
+                        .font(.title3)
+                        .foregroundStyle(manager.pendingOfflineQueueCount > 0 ? DroidLinkTheme.amber : DroidLinkTheme.emerald)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Offline Delivery Queue")
+                            .font(.subheadline.weight(.semibold))
+                        Text(manager.pendingOfflineQueueCount == 0
+                             ? "All items delivered • SHA-256 verified"
+                             : "\(manager.pendingOfflineQueueCount) queued item(s) awaiting reconnect")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if manager.pendingOfflineQueueCount > 0 {
+                        Button("Flush") {
+                            manager.flushOfflineQueue()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(DroidLinkTheme.amber)
+                        .disabled(!manager.isConnected)
+                    } else {
+                        StatusPillView(text: "Synced", color: DroidLinkTheme.emerald)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Security & Diagnostics Health Card
+
+    private var securityDiagnosticsHealthCard: some View {
+        DroidLinkCard {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("Security & Diagnostics Health", systemImage: "checkmark.shield.fill")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(DroidLinkTheme.emerald)
+                    Spacer()
+                    StatusPillView(text: "mTLS 1.3", color: DroidLinkTheme.emerald, icon: "lock.fill")
+                }
+
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Cert Fingerprint")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text(manager.localFingerprintShort.isEmpty ? "Generating…" : "\(manager.localFingerprintShort)…")
+                            .font(.caption.monospaced())
+                    }
+                    Spacer()
+                    VStack(alignment: .trailing, spacing: 2) {
+                        Text("LAN-Only Strict")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                        Text(manager.lanOnlyStrictMode ? "Enabled" : "Flexible P2P")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(manager.lanOnlyStrictMode ? DroidLinkTheme.emerald : DroidLinkTheme.skyBlue)
+                    }
+                }
+
+                HStack {
+                    Text("Protocol v\(DroidLinkPorts.protocolVersion) • Zero Cloud • Zero Telemetry")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Manage") { onSelectTab?(.workspace) }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(DroidLinkTheme.skyBlue)
+                }
+            }
+        }
+    }
+
     private func macPlaceholderPill(label: String, symbol: String) -> some View {
         Button { onOpenPairing() } label: {
             HStack(spacing: 6) {
@@ -255,7 +379,7 @@ public struct DashboardView: View {
         .buttonStyle(.plain)
     }
 
-    // MARK: - Quick Action Bento Tiles (Trackpad, Send File, Quick Notes, Find My Mac)
+    // MARK: - Quick Action Bento Tiles
 
     private var bentoQuickActionsGrid: some View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
@@ -551,7 +675,7 @@ public struct DashboardView: View {
                         .font(.headline)
                         .foregroundStyle(DroidLinkTheme.skyBlue)
                     Spacer()
-                    StatusPillView(text: "Protocol v\(DroidLinkPorts.protocolVersion)", color: DroidLinkTheme.skyBlue)
+                    StatusPillView(text: "v3.1.0", color: DroidLinkTheme.skyBlue)
                 }
                 Text("Android-only OS features are automatically omitted from iOS capability negotiation rather than shown as broken controls:")
                     .font(.caption)
