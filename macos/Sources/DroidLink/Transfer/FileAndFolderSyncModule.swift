@@ -85,15 +85,18 @@ public final class FileAndFolderSyncModule: ObservableObject, DroidLinkFeatureMo
     ) {
         self.router = router
         let home = FileManager.default.homeDirectoryForCurrentUser
-        self.downloadsDir = downloadsDirectory ?? home.appendingPathComponent("Downloads/DroidLink", isDirectory: true)
-        self.photoBackupDir = photoBackupDirectory ?? home.appendingPathComponent("Pictures/DroidLink Backup", isDirectory: true)
-        self.syncFolderURL = syncFolderURL ?? home.appendingPathComponent("Documents/DroidLink Sync", isDirectory: true)
-        self.photoIndexURL = self.photoBackupDir.appendingPathComponent(".backup-index.json")
-        self.ancestorIndexURL = self.syncFolderURL.appendingPathComponent(".delta-ancestors.json")
+        let resolvedDownloadsDir = downloadsDirectory ?? home.appendingPathComponent("Downloads/DroidLink", isDirectory: true)
+        let resolvedPhotoBackupDir = photoBackupDirectory ?? home.appendingPathComponent("Pictures/DroidLink Backup", isDirectory: true)
+        let resolvedSyncFolderURL = syncFolderURL ?? home.appendingPathComponent("Documents/DroidLink Sync", isDirectory: true)
+        self.downloadsDir = resolvedDownloadsDir
+        self.photoBackupDir = resolvedPhotoBackupDir
+        self.syncFolderURL = resolvedSyncFolderURL
+        self.photoIndexURL = resolvedPhotoBackupDir.appendingPathComponent(".backup-index.json")
+        self.ancestorIndexURL = resolvedSyncFolderURL.appendingPathComponent(".delta-ancestors.json")
 
-        try? FileManager.default.createDirectory(at: self.downloadsDir, withIntermediateDirectories: true)
-        try? FileManager.default.createDirectory(at: self.photoBackupDir, withIntermediateDirectories: true)
-        try? FileManager.default.createDirectory(at: self.syncFolderURL, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: resolvedDownloadsDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: resolvedPhotoBackupDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: resolvedSyncFolderURL, withIntermediateDirectories: true)
         loadPhotoBackupIndex()
         loadAncestorIndex()
     }
