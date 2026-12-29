@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 public enum WhatsNewVersionStore {
-    public static let currentVersion = "3.0.0"
+    public static let currentVersion = "3.1.0"
     private static let key = "last_seen_version"
 
     public static func shouldShowOnLaunch(defaults: UserDefaults = .standard) -> Bool {
@@ -21,21 +21,36 @@ private struct WhatsNewFeatureItem: Identifiable {
     let subtitle: String
 }
 
-private let v2Features: [WhatsNewFeatureItem] = [
+private let v31Features: [WhatsNewFeatureItem] = [
     WhatsNewFeatureItem(
-        symbol: "rectangle.inset.filled.and.person.filled",
-        title: "Zero-ADB Pro Mirroring: 60/120 FPS, Audio & Drag-Drop (v3.0.0)",
-        subtitle: "Hardware H.264 MediaProjection streaming over mTLS 1.3 (port 47925) decoded via VideoToolbox with Accessibility touch/keyboard control, internal audio sync, and Finder drag-and-drop."
-    ),
-    WhatsNewFeatureItem(
-        symbol: "sparkles.rectangle.stack.fill",
-        title: "Continuity v3 Suite: Handoff, 2FA OTP, Quick Actions & Focus Timer (v3.0.0)",
-        subtitle: "Cross-device URL/app Handoff, ephemeral 90-second 2FA OTP auto-bridge, allowlisted Mac Quick Actions, and synchronized Pomodoro Focus Timers across Android, macOS, and iOS."
+        symbol: "leaf.fill",
+        title: "Smart Eco Power Engine & 0% Idle CPU (v3.1.0)",
+        subtitle: "Event-driven IOKit USB Direct & NWPathMonitor networking, 15s burst discovery with quiet standby, display-sleep pausing, and 4-state Eco Power profiles for full macOS App Nap."
     ),
     WhatsNewFeatureItem(
         symbol: "lock.shield.fill",
-        title: "Encrypted Virtual Webcam & Token-Protected Web Companion (v3.0.0)",
-        subtitle: "Port 47924 upgraded to pinned mTLS 1.3 with 1080p60 Pro controls, Web Companion hardened with PIN/QR tokens + disk streaming + WebSockets, and 10s LAN failover."
+        title: "Privacy Shield & Security Governance (v3.1.0)",
+        subtitle: "Honors macOS ConcealedType & sensitive Android app exclusions, Mirroring Privacy Blackout/Blur, 60s clipboard auto-expire, LAN-Only Strict Mode, and tamper-evident local audit logs."
+    ),
+    WhatsNewFeatureItem(
+        symbol: "key.fill",
+        title: "Smart 60s OTP Auto-Fill, Browser Tab Handoff & Offline Queue (v3.1.0)",
+        subtitle: "Instant 2FA OTP banners with 1-click copy/paste, seamless Mac ↔ Android browser tab handoff, and SHA-256 verified offline queueing for files, notes, and links."
+    ),
+    WhatsNewFeatureItem(
+        symbol: "folder.badge.gearshape",
+        title: "Zero-ADB Wireless File Browser & Protocol V2 Actions (v3.1.0)",
+        subtitle: "Browse Android storage over mTLS 1.3 without Developer Options, dual-SIM SMS/call controls, guided Focus Shortcuts installer, and compact 31-byte BLE proximity beacons."
+    ),
+    WhatsNewFeatureItem(
+        symbol: "stethoscope",
+        title: "Diagnostics, Permission Health & Extension Circuit-Breaker (v3.1.0)",
+        subtitle: "Live transport/mTLS/RTT telemetry, guided permission health checks, 1-click redacted diagnostic bundles, and automatic safe fallbacks if a Camera/Audio/FileProvider extension crashes."
+    ),
+    WhatsNewFeatureItem(
+        symbol: "rectangle.inset.filled.and.person.filled",
+        title: "Zero-ADB Pro Mirroring: 60/120 FPS, Audio & Drag-Drop",
+        subtitle: "Hardware H.264 MediaProjection streaming over mTLS 1.3 (port 47925) decoded via VideoToolbox with Accessibility touch/keyboard control, internal audio sync, and Finder drag-and-drop."
     ),
     WhatsNewFeatureItem(
         symbol: "cursorarrow.motionlines",
@@ -44,18 +59,13 @@ private let v2Features: [WhatsNewFeatureItem] = [
     ),
     WhatsNewFeatureItem(
         symbol: "hifispeaker.and.homepodmini.fill",
-        title: "Reverse Audio Streaming: Mac → Phone (v2.5.0)",
+        title: "Reverse Audio Streaming: Mac → Phone",
         subtitle: "Native ScreenCaptureKit audio-only capture streamed in low-latency Opus/PCM to Android speaker or Bluetooth headsets."
     ),
     WhatsNewFeatureItem(
         symbol: "mic.badge.plus",
-        title: "Native Virtual Mic HAL Driver — No BlackHole (v2.5.0)",
+        title: "Native Virtual Mic HAL Driver — No BlackHole",
         subtitle: "Self-contained DroidLinkAudio.driver CoreAudio plug-in with lock-free shared memory IPC and one-click installer."
-    ),
-    WhatsNewFeatureItem(
-        symbol: "lock.shield.fill",
-        title: "BLE Proximity Auto-Lock & Biometric Auto-Unlock (v2.5.0)",
-        subtitle: "Kalman-filtered RSSI auto-lock with grace timer plus opt-in biometric-gated Keychain unlock."
     ),
     WhatsNewFeatureItem(
         symbol: "qrcode.viewfinder",
@@ -63,39 +73,14 @@ private let v2Features: [WhatsNewFeatureItem] = [
         subtitle: "Compact dl2:// QR code with ECDSA P-256 certificate pinning and zero cloud accounts."
     ),
     WhatsNewFeatureItem(
-        symbol: "arrow.triangle.2.circlepath",
-        title: "Dual-Engine Auto-Reconnect",
-        subtitle: "Automatic USB ADB (47931/47932) + Wi-Fi 5GHz (47921/47922) failover with 2s→4s→8s recovery."
-    ),
-    WhatsNewFeatureItem(
         symbol: "bell.badge.fill",
-        title: "Notification & SMS/Call Sync",
-        subtitle: "Live Android notification mirroring, inline SMS threads & replies, and incoming call banners."
+        title: "Notification & Dual-SIM SMS/Call Sync",
+        subtitle: "Live Android notification mirroring with Protocol V2 inline replies, SMS threads, and call controls."
     ),
     WhatsNewFeatureItem(
         symbol: "doc.on.clipboard.fill",
         title: "Universal Clipboard History",
         subtitle: "Encrypted bidirectional clipboard sync with multi-item searchable history across Mac and Android."
-    ),
-    WhatsNewFeatureItem(
-        symbol: "folder.fill",
-        title: "High-Speed TCP File & Folder Sync",
-        subtitle: "Chunked SHA-256 verified AirDrop-style file/folder transfers plus Wi-Fi Auto Photo Backup."
-    ),
-    WhatsNewFeatureItem(
-        symbol: "play.tv.fill",
-        title: "Slide & Media Remote",
-        subtitle: "Control Keynote/PowerPoint slides, Now Playing tracks, and Mac system volume from Android."
-    ),
-    WhatsNewFeatureItem(
-        symbol: "video.fill",
-        title: "Virtual Camera & Mic Bridge",
-        subtitle: "Stream Android hardware H.264 video and low-latency PCM mic audio directly to macOS."
-    ),
-    WhatsNewFeatureItem(
-        symbol: "iphone.radiowaves.left.and.right",
-        title: "Find My Phone",
-        subtitle: "Ring your phone at maximum volume with lockscreen alert & LED strobe even in silent mode."
     ),
     WhatsNewFeatureItem(
         symbol: "globe",
@@ -122,7 +107,7 @@ public struct WhatsNewModalView: View {
                     .background(cobalt.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("What's New in DroidLink v3.0.0")
+                    Text("What's New in DroidLink v3.1.0")
                         .font(.title2.bold())
                     Text("Zero-Cloud Continuity Ecosystem • Mutual-TLS 1.3")
                         .font(.subheadline)
@@ -136,7 +121,7 @@ public struct WhatsNewModalView: View {
 
             ScrollView {
                 LazyVStack(spacing: 10) {
-                    ForEach(v2Features) { item in
+                    ForEach(v31Features) { item in
                         HStack(alignment: .top, spacing: 12) {
                             Image(systemName: item.symbol)
                                 .font(.system(size: 16, weight: .semibold))
@@ -172,7 +157,7 @@ public struct WhatsNewModalView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer()
-                Button("Continue to DroidLink v3.0.0") {
+                Button("Continue to DroidLink v3.1.0") {
                     onDismiss()
                 }
                 .buttonStyle(.borderedProminent)
@@ -198,7 +183,7 @@ public struct LicenseAndCreditsView: View {
                 Text("License & Credits")
                     .font(.headline)
             }
-            Text("DroidLink v3.0.0 — Created by Vaibhav Tripathi. Source-Available Dual License: Free for personal & non-commercial use with attribution; commercial use requires a royalty license.")
+            Text("DroidLink v3.1.0 — Created by Vaibhav Tripathi. Source-Available Dual License: Free for personal & non-commercial use with attribution; commercial use requires a royalty license.")
                 .font(.subheadline)
                 .foregroundStyle(.primary)
             Text("Attribution: \"Built with DroidLink by Vaibhav Tripathi\" (Personal/Non-Commercial) • \"Powered by DroidLink — Created by Vaibhav Tripathi\" (Commercial).")

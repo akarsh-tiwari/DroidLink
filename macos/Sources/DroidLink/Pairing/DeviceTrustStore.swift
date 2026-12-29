@@ -54,6 +54,8 @@ public final class DeviceTrustStore: ObservableObject {
     private let keychainService = "com.droidlink.macos.certpins"
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
+    private weak var linkedKeychain: DroidLinkKeychain?
+    private var isSyncingFromKeychain = false
 
     public init(directory: URL? = nil) {
         let baseDir: URL
@@ -76,6 +78,45 @@ public final class DeviceTrustStore: ObservableObject {
         self.decoder = dec
 
         loadFromDisk()
+    }
+
+    /// `[FIX-2]` Links `DeviceTrustStore` and `DroidLinkKeychain` so pairing, updates, and revocations
+    /// stay atomically synchronized across both stores with zero drift.
+    public func attachKeychainSync(_ keychain: DroidLinkKeychain) {
+        linkedKeychain = keychain
+        syncFromKeychain(keychain)
+        keychain.onTrustStoreMutated = { [weak self, weak keychain] in
+            Task { @MainActor [weak self, weak keychain] in
+                guard let self, let keychain else { return }
+                self.syncFromKeychain(keychain)
+            }
+        }
+    }
+
+    public func syncFromKeychain(_ keychain: DroidLinkKeychain) {
+        guard !isSyncingFromKeychain else { return }
+        isSyncingFromKeychain = true
+        defer { isSyncingFromKeychain = false }
+
+        let kcRecords = keychain.asPairedDeviceRecords()
+        var mergedById: [String: PairedDeviceRecord] = [:]
+        for existing in pairedDevices {
+            mergedById[existing.deviceId] = existing
+        }
+        let kcIds = Set(kcRecords.map(\.deviceId))
+        // Preserve certPem from existing v2 records while honoring keychain as source of truth for active trust
+        var next: [PairedDeviceRecord] = []
+        for var rec in kcRecords {
+            if let existing = mergedById[rec.deviceId], !existing.certPem.isEmpty {
+                rec.certPem = existing.certPem
+            }
+            next.append(rec)
+        }
+        for stale in pairedDevices where !kcIds.contains(stale.deviceId) {
+            deleteKeychainFingerprint(for: stale.deviceId)
+        }
+        pairedDevices = next
+        persistToDisk()
     }
 
     public func device(for deviceId: String) -> PairedDeviceRecord? {
@@ -135,6 +176,9 @@ public final class DeviceTrustStore: ObservableObject {
 
         writeKeychainFingerprint(normalizedRecord.certFingerprint, for: normalizedRecord.deviceId)
         persistToDisk()
+        if !isSyncingFromKeychain {
+            linkedKeychain?.syncTrustedDevices(from: pairedDevices)
+        }
     }
 
     public func updateEndpoint(
@@ -152,12 +196,18 @@ public final class DeviceTrustStore: ObservableObject {
         if let filePort { pairedDevices[idx].filePort = filePort }
         if connectedNow { pairedDevices[idx].lastConnectedAt = Date() }
         persistToDisk()
+        if !isSyncingFromKeychain {
+            linkedKeychain?.syncTrustedDevices(from: pairedDevices)
+        }
     }
 
     public func unpair(deviceId: String) {
         pairedDevices.removeAll { $0.deviceId == deviceId }
         deleteKeychainFingerprint(for: deviceId)
         persistToDisk()
+        if !isSyncingFromKeychain {
+            linkedKeychain?.syncTrustedDevices(from: pairedDevices)
+        }
     }
 
     public static func sha256Fingerprint(derData: Data) -> String {

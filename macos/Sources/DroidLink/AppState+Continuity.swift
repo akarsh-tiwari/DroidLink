@@ -1,11 +1,67 @@
 import AppKit
+import DroidLinkCore
 import Foundation
 import SwiftUI
 
 extension AppState {
 
     func startContinuityEcosystem() {
-        notificationManager.configure()
+        // [FIX-6] Single UNUserNotificationCenterDelegate owned by NotificationSyncModule;
+        // NotificationSyncManager registers categories without clobbering the delegate.
+        notificationManager.configure(claimDelegate: false)
+        notificationSyncV2.onUnhandledNotificationResponse = { [weak self] actionId, userInfo, userText in
+            self?.notificationManager.handleLegacyCategoryResponse(
+                actionIdentifier: actionId,
+                userInfo: userInfo,
+                userText: userText
+            )
+        }
+
+        // [FIX-2] Synchronize DeviceTrustStore <-> DroidLinkKeychain bidirectionally.
+        trustStore.attachKeychainSync(keychain)
+        trustedDevices = keychain.loadTrustedDevices()
+
+        // [FEAT-18] Wire Privacy Shield into Clipboard, Mirror, Session, and Transfer engines.
+        clipboardManager.privacyShield = privacyShield
+        let shield = privacyShield
+        let lanOnlyProvider: @Sendable () -> Bool = {
+            shield.isLanOnlyStrictModeActive
+        }
+        sessionManager.lanOnlyStrictModeProvider = lanOnlyProvider
+        transferEngine.lanOnlyStrictModeProvider = lanOnlyProvider
+        parallelChunkedTransfer.lanOnlyStrictModeProvider = lanOnlyProvider
+        privacyShield.onMirrorBlackoutChanged = { [weak self] blackout, blur in
+            self?.zeroAdbMirror.applyPrivacyShield(blackout: blackout, blur: blur)
+        }
+        zeroAdbMirror.onPrivacyBlackoutToggle = { [weak self] enabled in
+            guard let self else { return }
+            self.privacyShield.setMirrorPrivacyBlackout(
+                enabled: enabled,
+                deviceId: self.activeContinuityDevice?.deviceId
+            )
+        }
+
+        // [FEAT-12] Bind Smart Eco Power Engine policy changes to Session heartbeat & BLE duty-cycling.
+        ecoPower.onPolicyChanged = { [weak self] state, policy in
+            guard let self else { return }
+            self.sessionManager.updateHeartbeatInterval(ms: policy.heartbeatIntervalMs)
+            self.bleProximityEngine.applyEcoPolicy(policy)
+            self.diagnosticsHealth.recordEvent("Eco Power -> \(state.rawValue) (hb=\(policy.heartbeatIntervalMs)ms)")
+        }
+
+        // [FEAT-19] Bind ContinuityV3Manager & OfflineQueueCoordinator delivery handlers.
+        continuityV3.offlineQueue = offlineQueue
+        continuityV3.isConnectedProvider = { [weak self] in
+            self?.continuityConnected ?? false
+        }
+        wireOfflineQueueHandlers()
+
+        // [FIX-3] Wire Zero-ADB Wireless VFS browser into FileBrowser.shared.
+        wireWirelessFileBrowser()
+
+        // [FEAT-17] & [FEAT-22] Wire live permission probes and telemetry context for Diagnostics & Circuit-Breaker.
+        wireDiagnosticsAndHealthProviders()
+
         wireContinuityCallbacks()
 
         transferEngine.startServer()
@@ -75,16 +131,157 @@ extension AppState {
         }
         processQueuedShareExtensionJobs()
 
-        // Dual-Engine Automatic Reconnect State Machine (2s -> 4s -> 8s adaptive probe + Bonjour + UDP beacon).
-        reconnectTimer?.invalidate()
-        let timer = Timer(timeInterval: 2.0, repeats: true) { _ in
-            Task { @MainActor in
-                await AppState.shared.autoReconnectTick()
+        // [OPT-2] Replace 2-second polling loop with zero-CPU event-driven IOKit USB + NWPathMonitor.
+        usbMonitor.onUsbTopologyChanged = { [weak self] attached in
+            Task { @MainActor [weak self] in
+                await self?.handleUsbTopologyChanged(attached: attached)
             }
         }
-        timer.tolerance = 0.4
-        RunLoop.main.add(timer, forMode: .common)
-        reconnectTimer = timer
+        usbMonitor.start()
+
+        networkPathMonitor.onNetworkPathChanged = { [weak self] snapshot in
+            Task { @MainActor [weak self] in
+                self?.handleNetworkPathChanged(snapshot)
+            }
+        }
+        networkPathMonitor.start()
+
+        // Trigger initial 15s burst discovery and schedule one-shot reconnect probe only if trusted peers exist.
+        discovery.triggerBurstDiscovery(reason: "launch")
+        if !trustedDevices.isEmpty {
+            scheduleEventDrivenReconnectProbeIfNeeded(immediate: true)
+        }
+    }
+
+    private func wireOfflineQueueHandlers() {
+        offlineQueue.onDeliverFile = { [weak self] fileURL, _, entry in
+            guard let self, self.continuityConnected else {
+                throw NSError(domain: "DroidLink.OfflineQueue", code: 10, userInfo: [NSLocalizedDescriptionKey: "Peer disconnected"])
+            }
+            self.sendFilesViaContinuity([fileURL])
+            return entry.sha256Hex
+        }
+        offlineQueue.onDeliverLink = { [weak self] link, peerDeviceId, entry in
+            guard let self, self.continuityConnected else {
+                throw NSError(domain: "DroidLink.OfflineQueue", code: 11, userInfo: [NSLocalizedDescriptionKey: "Peer disconnected"])
+            }
+            _ = self.continuityV3.sendBrowserTabHandoff(
+                url: link.url,
+                title: link.title,
+                browserName: link.browserName,
+                openImmediately: true,
+                toDeviceId: peerDeviceId
+            )
+            return entry.sha256Hex
+        }
+        offlineQueue.onDeliverNote = { [weak self] note, _, entry in
+            guard let self, self.continuityConnected else {
+                throw NSError(domain: "DroidLink.OfflineQueue", code: 12, userInfo: [NSLocalizedDescriptionKey: "Peer disconnected"])
+            }
+            _ = self.quickNotes.upsertNote(
+                noteId: note.noteId,
+                title: note.title,
+                bodyMarkdown: note.bodyMarkdown
+            )
+            return entry.sha256Hex
+        }
+        offlineQueue.onDeliverClipboard = { [weak self] text, _, entry in
+            guard let self, self.continuityConnected else {
+                throw NSError(domain: "DroidLink.OfflineQueue", code: 13, userInfo: [NSLocalizedDescriptionKey: "Peer disconnected"])
+            }
+            self.sendTextToAndroid(text)
+            return entry.sha256Hex
+        }
+    }
+
+    private func wireWirelessFileBrowser() {
+        FileBrowser.shared.isContinuityConnectedProvider = { [weak self] in
+            self?.continuityConnected ?? false
+        }
+        FileBrowser.shared.wirelessListFolder = { [weak self] folder in
+            guard let self else { return nil }
+            return await self.requestWirelessVfsListing(for: folder)
+        }
+        FileBrowser.shared.wirelessSendFiles = { [weak self] urls in
+            self?.sendFilesViaContinuity(urls)
+        }
+        FileBrowser.shared.wirelessPullFiles = { [weak self] items, _ in
+            guard let self, self.continuityConnected else { return 0 }
+            let targetId = self.activeContinuityDevice?.deviceId
+            var requested = 0
+            for item in items {
+                let payload = FsRangePullPayload(path: item.path, offsetBytes: 0, lengthBytes: 262_144)
+                try? await self.v2TransportRouter.send(type: .fsRangePull, payload: payload, toDeviceId: targetId)
+                requested += 1
+            }
+            return requested
+        }
+    }
+
+    private func wireDiagnosticsAndHealthProviders() {
+        diagnosticsHealth.cameraExtensionStatusProvider = { [weak self] in
+            guard let self else { return .unavailable }
+            switch self.cameraExtensionManager.status {
+            case .active: return .granted
+            case .failed: return .degraded
+            default: return .needsSetup
+            }
+        }
+        diagnosticsHealth.audioDriverStatusProvider = { [weak self] in
+            guard let self else { return .unavailable }
+            switch self.virtualMicDriverManager.status {
+            case .active: return .granted
+            case .failed: return .degraded
+            default: return .needsSetup
+            }
+        }
+        diagnosticsHealth.fileProviderStatusProvider = { [weak self] in
+            guard let self else { return .unavailable }
+            return self.continuityConnected ? .granted : .needsSetup
+        }
+        diagnosticsHealth.focusShortcutsStatusProvider = { [weak self] in
+            guard let self else { return .unavailable }
+            switch self.systemSyncV2.refreshFocusShortcutStatus() {
+            case .ready: return .granted
+            case .missing: return .needsSetup
+            case .unavailable: return .unavailable
+            case .unknown: return .needsSetup
+            }
+        }
+        diagnosticsHealth.telemetryContextProvider = { [weak self] in
+            guard let self else {
+                return (0, EcoPowerState.activeSession.rawValue, EcoPowerProfile.balancedAuto.rawValue, false, 0, false, true)
+            }
+            return (
+                self.trustedDevices.count,
+                self.ecoPower.currentState.rawValue,
+                self.ecoPower.selectedProfile.rawValue,
+                self.bleProximityEnabled && (self.bleProximityEngine.isScanningActive || self.bleProximityEngine.isAdvertisingActive),
+                self.offlineQueue.pendingCount,
+                self.privacyShield.lanOnlyStrictMode,
+                self.privacyShield.auditChainValid
+            )
+        }
+    }
+
+    func requestWirelessVfsListing(for folder: PhoneFolder) async -> FolderListing? {
+        guard continuityConnected else { return nil }
+        let requestId = UUID().uuidString
+        let targetDeviceId = activeContinuityDevice?.deviceId
+        let payload = FsListPayload(requestId: requestId, path: folder.path, includeHidden: false, limit: 250)
+
+        return await withCheckedContinuation { continuation in
+            pendingVfsListRequests[requestId] = continuation
+            Task {
+                try? await self.v2TransportRouter.send(type: .fsList, payload: payload, toDeviceId: targetDeviceId)
+            }
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(8))
+                if let timedOut = self?.pendingVfsListRequests.removeValue(forKey: requestId) {
+                    timedOut.resume(returning: nil)
+                }
+            }
+        }
     }
 
     private func wireContinuityCallbacks() {
@@ -195,9 +392,33 @@ extension AppState {
                 s.continuityStatusError = nil
                 s.reconnectBackoffSteps = 0
                 s.nextReconnectProbeAt = .distantPast
+                // [OPT-2] Pause reconnect timer completely while connected so macOS App Nap activates cleanly!
+                s.cancelReconnectTimer()
+                // [OPT-4] Switch discovery to quiet connected standby (stops UDP broadcast floods).
+                s.discovery.setConnectedStandby(true)
+                // [OPT-5] Enable gated pasteboard monitoring only while connected.
+                s.clipboardManager.isConnected = true
+                // [FEAT-12] Notify Smart Eco Power Engine of live peer reachability.
+                s.ecoPower.updatePeerReachable(true)
+                // [FEAT-17] Update live transport telemetry.
+                s.diagnosticsHealth.updateLiveTelemetry(
+                    transportMode: s.transportBadgeText,
+                    rttMs: s.continuityLatencyMs.map(Double.init),
+                    mtlsLabel: "mTLS 1.3 Pinned (\(device.name))"
+                )
+                s.diagnosticsHealth.recordEvent("Connected via \(transport.rawValue)")
+                s.privacyShield.recordAudit(
+                    category: "session_connect",
+                    summary: "Authenticated mTLS 1.3 session via \(transport.rawValue)",
+                    peerDeviceId: device.deviceId
+                )
                 s.trustedDevices = s.keychain.loadTrustedDevices()
                 s.updateShareExtensionSnapshot()
                 s.processQueuedShareExtensionJobs()
+                // [FEAT-19] Flush offline queued files, notes & browser links automatically on reconnect.
+                Task { @MainActor in
+                    _ = await s.offlineQueue.flushQueue(forPeer: device.deviceId)
+                }
             }
         }
         cb.onDisconnected = {
@@ -213,10 +434,25 @@ extension AppState {
                 s.nextReconnectProbeAt = Date().addingTimeInterval(1.5)
                 s.negotiatedProtocolVersion = 1
                 s.negotiatedCapabilities = []
+                // Fail any pending VFS directory listings cleanly on disconnect.
+                for (_, cont) in s.pendingVfsListRequests {
+                    cont.resume(returning: nil)
+                }
+                s.pendingVfsListRequests.removeAll()
+                // [OPT-5] Halt pasteboard polling immediately when disconnected.
+                s.clipboardManager.isConnected = false
+                // [FEAT-12] Notify Eco Power Engine peer is unreachable.
+                s.ecoPower.updatePeerReachable(false)
+                s.diagnosticsHealth.updateLiveTelemetry(transportMode: "disconnected", rttMs: nil)
+                s.diagnosticsHealth.recordEvent("Disconnected from peer")
                 s.parallelChunkedTransfer.onNetworkDropped()
                 s.reverseAudioStreamer.stopStreaming(notifyPeer: false)
-                s.discovery.broadcastPresenceNow()
+                // [OPT-4] Exit connected standby and trigger a bounded 15s burst discovery.
+                s.discovery.setConnectedStandby(false)
+                s.discovery.triggerBurstDiscovery(reason: "disconnect")
                 s.updateShareExtensionSnapshot()
+                // [OPT-2] Schedule event-driven one-shot backoff reconnect only while disconnected.
+                s.scheduleEventDrivenReconnectProbeIfNeeded(immediate: false)
             }
         }
         cb.onPairingPrompt = { prompt in
@@ -231,7 +467,14 @@ extension AppState {
             }
         }
         cb.onLatencyMs = { rtt in
-            MainActor.assumeIsolated { AppState.shared.continuityLatencyMs = rtt }
+            MainActor.assumeIsolated {
+                let s = AppState.shared
+                s.continuityLatencyMs = rtt
+                s.diagnosticsHealth.updateLiveTelemetry(
+                    transportMode: s.transportBadgeText,
+                    rttMs: Double(rtt)
+                )
+            }
         }
         cb.onBattery = { payload in
             MainActor.assumeIsolated {
@@ -405,6 +648,20 @@ extension AppState {
                 if s.scheduledBackup.handledTypes.contains(envelope.type) {
                     await s.scheduledBackup.handle(envelope: envelope)
                 }
+                if s.ecoPower.handledTypes.contains(envelope.type) {
+                    await s.ecoPower.handle(envelope: envelope)
+                }
+                if s.privacyShield.handledTypes.contains(envelope.type) {
+                    await s.privacyShield.handle(envelope: envelope)
+                }
+                if s.diagnosticsHealth.handledTypes.contains(envelope.type) {
+                    await s.diagnosticsHealth.handle(envelope: envelope)
+                }
+                if envelope.type == .fsListResponse,
+                   let vfsResp = try? envelope.decodePayload(FsListResponsePayload.self),
+                   let cont = s.pendingVfsListRequests.removeValue(forKey: vfsResp.requestId) {
+                    cont.resume(returning: FolderListing.from(vfsResponse: vfsResp))
+                }
             }
         }
         sessionManager.callbacks = cb
@@ -447,28 +704,34 @@ extension AppState {
     // MARK: Compact QR Pairing, Zero-QR Nearby Pairing & Clean Re-Pairing
 
     func refreshPairingQR() {
-        let ip = MacNetwork.localLANIPv4Addresses().first ?? "192.168.1.2"
+        let lanIPs = MacNetwork.localLANIPv4Addresses()
+        let ip = lanIPs.first ?? "192.168.1.2"
         localMacLANIP = ip
         do {
             let identity = try keychain.ensureIdentity()
             let token = sessionManager.rotateQRToken()
             droidLinkPairingPIN = sessionManager.currentPairingPIN
-            // Keep QR payload ultra-compact (~85 chars) for large modules & instant sub-second camera focus!
-            let shortId = String(keychain.localDeviceId.prefix(8))
-            let compactName = String(QuickShareReceiver.macName().prefix(18))
-            let shortFp = String(identity.fingerprint.prefix(16))
-            let uri = DroidLinkPairingURI(
-                deviceId: shortId,
-                deviceName: compactName,
-                ip: ip,
-                controlPort: continuityPort,
-                transferPort: transferEngine.port,
-                certFingerprint: shortFp,
-                token: token
-            )
-            droidLinkPairingURI = uri.uriString
+            // [FIX-2] Prefer canonical `dl2://` compact QR URI carrying full 64-hex SHA-256 fingerprint.
+            if let compactDl2 = try? sessionManager.buildCompactQRURI(hosts: lanIPs.isEmpty ? [ip] : lanIPs) {
+                droidLinkPairingURI = compactDl2
+            } else {
+                let shortId = String(keychain.localDeviceId.prefix(8))
+                let compactName = String(QuickShareReceiver.macName().prefix(18))
+                let shortFp = String(identity.fingerprint.prefix(16))
+                let uri = DroidLinkPairingURI(
+                    deviceId: shortId,
+                    deviceName: compactName,
+                    ip: ip,
+                    controlPort: continuityPort,
+                    transferPort: transferEngine.port,
+                    certFingerprint: shortFp,
+                    token: token
+                )
+                droidLinkPairingURI = uri.uriString
+            }
             continuityStatusError = nil
             syncDiscoveryPresence()
+            discovery.triggerBurstDiscovery(reason: "pairing_refresh")
         } catch {
             continuityStatusError = "Mac TLS Identity Error: \(error.localizedDescription)"
         }
@@ -517,6 +780,8 @@ extension AppState {
 
     func revokeTrustedDevice(_ device: TrustedAndroidDevice) {
         sessionManager.revokeAndDisconnect(deviceId: device.deviceId)
+        trustStore.unpair(deviceId: device.deviceId)
+        privacyShield.recordSessionRevocation(deviceId: device.deviceId, reason: "User revoked trust")
         trustedDevices = keychain.loadTrustedDevices()
     }
 
@@ -524,18 +789,54 @@ extension AppState {
     func resetAndRePairAll() {
         if let active = activeContinuityDevice {
             sessionManager.revokeAndDisconnect(deviceId: active.deviceId)
+            privacyShield.recordSessionRevocation(deviceId: active.deviceId, reason: "Reset all trusted devices")
         }
         sessionManager.resetAllTrustAndRestart()
         trustedDevices = []
         continuityStatusError = nil
         reconnectBackoffSteps = 0
         nextReconnectProbeAt = .distantPast
+        cancelReconnectTimer()
         refreshPairingQR()
-        discovery.broadcastPresenceNow()
+        discovery.triggerBurstDiscovery(reason: "trust_reset")
         flashHandoffFeedback("Trust reset — ready to pair")
     }
 
-    // MARK: Dual-Engine USB + Cached-IP + Bonjour/UDP Automatic Reconnect (2s -> 4s -> 8s)
+    // MARK: Event-Driven USB Direct + NWPathMonitor Reconnect (Zero 2s Polling, [OPT-2])
+
+    func cancelReconnectTimer() {
+        reconnectTimer?.invalidate()
+        reconnectTimer = nil
+    }
+
+    func handleUsbTopologyChanged(attached: Bool) async {
+        diagnosticsHealth.recordEvent("IOKit USB topology changed (attached=\(attached))")
+        if attached {
+            // Immediate Wired USB Direct Mode attempt on `:47931` (`DroidLinkPorts.usbWsPort`).
+            if !trustedDevices.isEmpty, continuityTransport != .usb {
+                sessionManager.connectToUsbDirect()
+            }
+        }
+        // Optional ADB forward sync only when user has ADB installed and USB topology actually changed.
+        if let adb {
+            devices = await adb.devices()
+            await syncUSBContinuityTunnelIfNeeded()
+        }
+    }
+
+    func handleNetworkPathChanged(_ snapshot: MacNetworkPathMonitor.Snapshot) {
+        macRouterIP = MacNetwork.wifiRouterIP()
+        if let primary = snapshot.localIPv4s.first {
+            localMacLANIP = primary
+        }
+        multiNetwork.refreshLocalInterfaces(publishToPeer: continuityConnected)
+        refreshPairingQR()
+        guard snapshot.isSatisfied, !continuityConnected else { return }
+        reconnectBackoffSteps = 0
+        nextReconnectProbeAt = .distantPast
+        discovery.triggerBurstDiscovery(reason: "network_change")
+        scheduleEventDrivenReconnectProbeIfNeeded(immediate: true)
+    }
 
     func syncUSBContinuityTunnelIfNeeded() async {
         guard let adb else { return }
@@ -555,9 +856,8 @@ extension AppState {
                     forwardedUSBSerial = usb.serial
                 }
             }
-            // Prefer USB over Wi-Fi whenever USB is ready and we have at least one trusted device!
             if !trustedDevices.isEmpty, continuityTransport != .usb {
-                sessionManager.connectToUSB()
+                sessionManager.connectToUsbDirect()
             }
         } else if let stale = forwardedUSBSerial {
             forwardedUSBSerial = nil
@@ -566,14 +866,40 @@ extension AppState {
         }
     }
 
-    private func autoReconnectTick() async {
-        if let adb {
-            devices = await adb.devices()
-            await syncUSBContinuityTunnelIfNeeded()
-        }
-        macRouterIP = MacNetwork.wifiRouterIP()
+    /// Event-driven one-shot exponential backoff reconnect (`2s -> 4s -> 8s -> 16s -> 30s`).
+    /// Never runs while connected so macOS App Nap activates cleanly (`[OPT-2]`).
+    func scheduleEventDrivenReconnectProbeIfNeeded(immediate: Bool) {
+        cancelReconnectTimer()
         guard autoReconnectEnabled, !continuityConnected else { return }
+        trustedDevices = keychain.loadTrustedDevices()
+        guard !trustedDevices.isEmpty else {
+            if continuityPhase != .handshaking { continuityPhase = .disconnected }
+            return
+        }
 
+        if immediate {
+            executeSingleReconnectProbe()
+            return
+        }
+
+        let intervals: [TimeInterval] = [2.0, 4.0, 8.0, 16.0, 30.0]
+        let delay = intervals[min(reconnectBackoffSteps, intervals.count - 1)]
+        reconnectBackoffSteps = min(reconnectBackoffSteps + 1, intervals.count - 1)
+        nextReconnectProbeAt = Date().addingTimeInterval(delay)
+
+        let timer = Timer(timeInterval: delay, repeats: false) { _ in
+            Task { @MainActor in
+                AppState.shared.executeSingleReconnectProbe()
+            }
+        }
+        timer.tolerance = min(5.0, delay * 0.25)
+        RunLoop.main.add(timer, forMode: .common)
+        reconnectTimer = timer
+    }
+
+    private func executeSingleReconnectProbe() {
+        cancelReconnectTimer()
+        guard autoReconnectEnabled, !continuityConnected else { return }
         trustedDevices = keychain.loadTrustedDevices()
         guard !trustedDevices.isEmpty else {
             if continuityPhase != .handshaking { continuityPhase = .disconnected }
@@ -584,36 +910,40 @@ extension AppState {
             continuityPhase = .probing
         }
 
-        // 1. Always prefer USB tunnel immediately if cable is attached
+        // 1. Prefer Wired USB Direct immediately if active
         if forwardedUSBSerial != nil {
-            sessionManager.connectToUSB()
+            sessionManager.connectToUsbDirect()
+            scheduleEventDrivenReconnectProbeIfNeeded(immediate: false)
             return
         }
 
-        // 2. Check Bonjour / UDP beacon discovered trusted peers immediately
-        if tryAutoConnectDiscoveredTrustedPeer(userInitiated: false) { return }
+        // 2. Check Bonjour / UDP discovered trusted peers immediately
+        if tryAutoConnectDiscoveredTrustedPeer(userInitiated: false) {
+            scheduleEventDrivenReconnectProbeIfNeeded(immediate: false)
+            return
+        }
 
-        // 3. Cached IP + Hotspot probe on 2s -> 4s -> 8s exponential schedule
-        let now = Date()
-        guard now >= nextReconnectProbeAt else { return }
-
-        let intervals: [TimeInterval] = [2.0, 4.0, 8.0]
-        let delay = intervals[min(reconnectBackoffSteps, intervals.count - 1)]
-        reconnectBackoffSteps = min(reconnectBackoffSteps + 1, intervals.count - 1)
-        nextReconnectProbeAt = now.addingTimeInterval(delay)
-
-        discovery.broadcastPresenceNow()
-
+        // 3. Probe cached private LAN IP + Hotspot router (honoring LAN-Only Strict Mode)
         var probedHosts = Set<String>()
         for trusted in trustedDevices {
-            if let ip = trusted.lastKnownIP, Validation.isPrivateLANIPv4(ip), !probedHosts.contains(ip) {
+            if let ip = trusted.lastKnownIP,
+               Validation.isPrivateLANIPv4(ip),
+               privacyShield.isHostAllowed(ip),
+               !probedHosts.contains(ip) {
                 probedHosts.insert(ip)
                 sessionManager.connectToPeer(host: ip, port: trusted.controlPort, initiatePairing: false, userInitiated: false)
             }
         }
-        if let router = macRouterIP, lastWasHotspot, Validation.isPrivateLANIPv4(router), !probedHosts.contains(router) {
+        if let router = macRouterIP,
+           lastWasHotspot,
+           Validation.isPrivateLANIPv4(router),
+           privacyShield.isHostAllowed(router),
+           !probedHosts.contains(router) {
             sessionManager.connectToPeer(host: router, port: Int(DroidLinkProtocol.defaultControlPort), initiatePairing: false, userInitiated: false)
         }
+
+        // Schedule next one-shot probe with exponential backoff (cancelled immediately on connect).
+        scheduleEventDrivenReconnectProbeIfNeeded(immediate: false)
     }
 
     @discardableResult
@@ -696,6 +1026,20 @@ extension AppState {
             FileBrowser.shared.transfers.send(valid, into: .downloads, using: adb, serial: phone.serial)
             flashHandoffFeedback("Sending via ADB to Downloads…")
             return
+        }
+
+        // [FEAT-19] Queue regular files into the persistent Offline Queue when paired & disconnected!
+        if let primaryTrusted = trustedDevices.first {
+            var queuedCount = 0
+            for url in valid {
+                if (try? offlineQueue.enqueueFile(url: url, peerDeviceId: primaryTrusted.deviceId)) != nil {
+                    queuedCount += 1
+                }
+            }
+            if queuedCount > 0 {
+                flashHandoffFeedback("Queued \(queuedCount) item\(queuedCount == 1 ? "" : "s") for delivery on reconnect")
+                return
+            }
         }
 
         show(.phoneNotFound())
@@ -816,39 +1160,85 @@ extension AppState {
     }
 
     func sendURLToAndroid(_ rawURL: String, title: String? = nil) {
-        guard let safe = Validation.safeWebURL(rawURL), continuityConnected else { return }
-        sessionManager.send(type: .urlShare, payload: UrlSharePayload(url: safe.absoluteString, title: title))
+        guard let safe = Validation.safeWebURL(rawURL) else { return }
+        if continuityConnected {
+            _ = continuityV3.sendBrowserTabHandoff(
+                url: safe.absoluteString,
+                title: title,
+                openImmediately: true,
+                toDeviceId: activeContinuityDevice?.deviceId
+            )
+            return
+        }
+        // [FEAT-19] Persist browser URL into offline queue when disconnected with a paired phone.
+        if let peerId = trustedDevices.first?.deviceId {
+            _ = try? offlineQueue.enqueueBrowserLink(
+                url: safe.absoluteString,
+                title: title ?? safe.host ?? "Web Link",
+                peerDeviceId: peerId
+            )
+            flashHandoffFeedback("Queued link for delivery on reconnect")
+        }
     }
 
     func sendTextToAndroid(_ text: String, title: String? = nil) {
-        guard !text.isEmpty, continuityConnected else { return }
-        sessionManager.send(type: .textShare, payload: TextSharePayload(text: text, title: title))
+        guard !text.isEmpty else { return }
+        if continuityConnected {
+            sessionManager.send(type: .textShare, payload: TextSharePayload(text: text, title: title))
+            return
+        }
+        if let peerId = trustedDevices.first?.deviceId {
+            _ = try? offlineQueue.enqueueClipboardText(text, peerDeviceId: peerId)
+            flashHandoffFeedback("Queued text for delivery on reconnect")
+        }
     }
 
+    /// `[FIX-6]` Route inline notification replies over Protocol V2 (`NotificationSyncModule`).
     func replyToNotification(notifKey: String, text: String) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !clean.isEmpty, continuityConnected else { return }
-        sessionManager.send(type: .notificationReply, payload: V1NotificationReplyPayload(notifKey: notifKey, replyText: clean))
+        notificationSyncV2.sendInlineReply(
+            deviceId: activeContinuityDevice?.deviceId,
+            notificationKey: notifKey,
+            replyText: clean
+        )
     }
 
+    /// `[FIX-6]` Route notification dismissal over Protocol V2 (`NotificationSyncModule`).
     func dismissNotification(notifKey: String) {
         mirroredNotifications.removeAll { $0.notifKey == notifKey }
         notificationManager.removeAndroidNotification(notifKey: notifKey)
         guard continuityConnected else { return }
-        sessionManager.send(type: .notificationDismiss, payload: V1NotificationDismissPayload(notifKey: notifKey))
+        notificationSyncV2.dismissNotification(
+            deviceId: activeContinuityDevice?.deviceId,
+            notificationKey: notifKey
+        )
     }
 
+    /// `[FIX-6]` Route call answer/decline controls over Protocol V2 (`SmsAndCallModule`).
     func performCallAction(callId: String, action: CallActionPayload.Action) {
         guard continuityConnected else { return }
-        sessionManager.send(type: .callAction, payload: CallActionPayload(callId: callId, action: action))
+        let command: CallControlCommand = (action == .answer) ? .answer : .decline(rejectSms: nil)
+        smsAndCallV2.performCallControl(
+            deviceId: activeContinuityDevice?.deviceId,
+            callId: callId,
+            command: command
+        )
         if action == .reject, activeCall?.callId == callId {
             activeCall = nil
         }
     }
 
-    func sendSmsReply(_ reply: SmsReplyPayload) {
-        guard !reply.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, continuityConnected else { return }
-        sessionManager.send(type: .smsReply, payload: reply)
+    /// `[FIX-6]` Route SMS replies over Protocol V2 (`SmsAndCallModule`) with dual-SIM `simSlot` support.
+    func sendSmsReply(_ reply: SmsReplyPayload, simSlot: Int? = nil) {
+        let clean = reply.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty, continuityConnected else { return }
+        smsAndCallV2.sendSms(
+            deviceId: activeContinuityDevice?.deviceId,
+            address: reply.recipientNumber,
+            body: clean,
+            simSlot: simSlot ?? smsAndCallV2.selectedSimSlot
+        )
     }
 
     private func upsertTransferJob(_ job: ContinuityTransferJob) {

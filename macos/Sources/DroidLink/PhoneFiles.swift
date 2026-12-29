@@ -1,6 +1,7 @@
+import DroidLinkCore
 import Foundation
 
-/// One file or folder on the phone, as reported by `adb ls`.
+/// One file or folder on the phone, as reported by `adb ls` or DroidLink Wireless VFS (`fs_list_response`).
 struct PhoneFile: Equatable {
     enum Kind { case file, folder, other }
 
@@ -12,6 +13,17 @@ struct PhoneFile: Equatable {
     var isFolder: Bool { kind == .folder }
     /// Shown in the Files window: real files and folders, without hidden "dot" files.
     var isListed: Bool { kind != .other && !name.hasPrefix(".") }
+
+    /// Converts a DroidLink Protocol V2/V3 wireless VFS entry (`VfsEntryItem`) into a `PhoneFile`.
+    static func from(vfsEntry: VfsEntryItem) -> PhoneFile? {
+        guard Validation.isSafeFileName(vfsEntry.name) else { return nil }
+        return PhoneFile(
+            name: vfsEntry.name,
+            kind: vfsEntry.isDirectory ? .folder : .file,
+            size: max(0, vfsEntry.sizeBytes),
+            modified: Date(timeIntervalSince1970: TimeInterval(vfsEntry.modifiedMs) / 1000.0)
+        )
+    }
 }
 
 /// A folder inside the phone's shared storage, e.g. DCIM › Camera.
@@ -44,12 +56,21 @@ struct PhoneFolder: Equatable {
     ]
 }
 
-/// What `adb ls` found in a folder.
+/// What `adb ls` or wireless mTLS `fs_list_response` found in a folder.
 enum FolderListing {
     /// `folderSeen` is false when the phone sent nothing at all: the folder is empty,
     /// missing, or the phone doesn't allow reading it.
     case files([PhoneFile], folderSeen: Bool)
     case failed(String)
+
+    /// Converts a Protocol V2/V3 `FsListResponsePayload` into a `FolderListing`.
+    static func from(vfsResponse: FsListResponsePayload) -> FolderListing {
+        if let err = vfsResponse.errorMessage, !err.isEmpty {
+            return .failed(err)
+        }
+        let mapped = vfsResponse.entries.compactMap { PhoneFile.from(vfsEntry: $0) }
+        return .files(mapped, folderSeen: true)
+    }
 }
 
 /// File commands. Like everything else in ADB, each one is an arguments array (no

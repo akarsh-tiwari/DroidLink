@@ -160,6 +160,17 @@ public struct ZeroAdbMirrorWindowView: View {
                 .controlSize(.mini)
                 .help("Rotate mirror display 90° clockwise")
 
+                // Privacy Shield Blackout Toggle
+                Button {
+                    receiver.togglePrivacyBlackout()
+                } label: {
+                    Image(systemName: receiver.privacyBlackoutActive ? "eye.slash.fill" : "eye.fill")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+                .tint(receiver.privacyBlackoutActive ? .orange : .secondary)
+                .help("Toggle Mirroring Privacy Shield blackout overlay")
+
                 if let onSwitchToScrcpy {
                     Button("ADB") { onSwitchToScrcpy() }
                         .buttonStyle(.bordered)
@@ -196,11 +207,13 @@ public struct ZeroAdbMirrorWindowView: View {
                             videoGravity: scaleMode.videoGravity
                         )
                         .frame(width: displayRect.width, height: displayRect.height)
+                        .blur(radius: receiver.privacyBlurActive && !receiver.privacyBlackoutActive ? 24 : 0)
+                        .opacity(receiver.privacyBlackoutActive ? 0.0 : 1.0)
                         .rotationEffect(.degrees(Double(manualRotationSteps * 90)))
                         .position(x: displayRect.midX, y: displayRect.midY)
 
                         // Pointer, Drag, Scroll, and Keyboard capture aligned to displayRect
-                        if receiver.hasReceivedVideoFrame {
+                        if receiver.hasReceivedVideoFrame && !receiver.privacyBlackoutActive {
                             MirrorInteractiveOverlay(
                                 rotationQuarterTurns: manualRotationSteps,
                                 onTap: { norm in
@@ -234,6 +247,33 @@ public struct ZeroAdbMirrorWindowView: View {
                             .position(x: displayRect.midX, y: displayRect.midY)
                         }
                     }
+                }
+
+                // Privacy Shield Blackout / Blur Protection Overlay
+                if receiver.privacyBlackoutActive || receiver.privacyBlurActive {
+                    VStack(spacing: 10) {
+                        Image(systemName: receiver.privacyBlackoutActive ? "lock.shield.fill" : "eye.slash.circle.fill")
+                            .font(.system(size: 34))
+                            .foregroundStyle(.orange)
+                        Text(receiver.privacyBlackoutActive ? "Privacy Blackout Active" : "Sensitive Content Blurred")
+                            .font(.headline)
+                            .foregroundStyle(.white)
+                        Text("Protected by DroidLink Privacy Shield. Sensitive screen content is concealed locally.")
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.78))
+                            .multilineTextAlignment(.center)
+                            .frame(maxWidth: 280)
+                        if receiver.privacyBlackoutActive {
+                            Button("Resume Mirror View") {
+                                receiver.togglePrivacyBlackout()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.orange)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(20)
+                    .background(Color.black.opacity(receiver.privacyBlackoutActive ? 0.92 : 0.65), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
 
                 if !receiver.hasReceivedVideoFrame {

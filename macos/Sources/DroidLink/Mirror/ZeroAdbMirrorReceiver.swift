@@ -41,6 +41,10 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
     @Published public private(set) var accessibilityReady: Bool = false
     @Published public private(set) var statusMessage: String = "Ready — Zero-ADB Pro mTLS 1.3"
     @Published public private(set) var peerDeviceId: String?
+    /// `[FEAT-18]` Privacy Shield blackout/blur state for sensitive screen mirroring sessions.
+    @Published public var privacyBlackoutActive: Bool = false
+    @Published public var privacyBlurActive: Bool = false
+    public var onPrivacyBlackoutToggle: ((Bool) -> Void)?
 
     public let handledTypes: Set<MessageType> = [.mirrorStatus, .mirrorStop]
 
@@ -74,6 +78,20 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
         displayLayerLock.lock()
         displayLayer = layer
         displayLayerLock.unlock()
+    }
+
+    /// Toggles Mirroring Privacy Shield blackout overlay and notifies `PrivacyShieldManager`.
+    public func togglePrivacyBlackout() {
+        let next = !privacyBlackoutActive
+        privacyBlackoutActive = next
+        privacyBlurActive = next
+        onPrivacyBlackoutToggle?(next)
+    }
+
+    /// Applies Privacy Shield blackout/blur state pushed by `PrivacyShieldManager` or peer.
+    public func applyPrivacyShield(blackout: Bool, blur: Bool) {
+        privacyBlackoutActive = blackout
+        privacyBlurActive = blur
     }
 
     public func startMirrorSession(

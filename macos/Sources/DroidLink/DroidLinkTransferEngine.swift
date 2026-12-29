@@ -94,6 +94,8 @@ final class DroidLinkTransferEngine: @unchecked Sendable {
     var sendControlDecision: ((TransferDecisionPayload) -> Void)?
     var sendControlCancel: ((TransferCancelPayload) -> Void)?
     var sendControlComplete: ((TransferCompletePayload) -> Void)?
+    /// `[FEAT-18]` When true, reject non-private-LAN / non-loopback transfer targets.
+    var lanOnlyStrictModeProvider: (@Sendable () -> Bool)?
 
     private let queue = DispatchQueue(label: "com.droidlink.transfers.tls", qos: .userInitiated)
     private let keychain: DroidLinkKeychain
@@ -124,6 +126,7 @@ final class DroidLinkTransferEngine: @unchecked Sendable {
             params.includePeerToPeer = true
             params.allowLocalEndpointReuse = true
 
+            // [FIX-2] Strictly bind dedicated transfer port (:47922), separate from control (:47921) & chunked (:47926).
             let preferredPort = NWEndpoint.Port(rawValue: DroidLinkProtocol.defaultTransferPort) ?? .any
             let created = (try? NWListener(using: params, on: preferredPort)) ?? (try? NWListener(using: params))
             guard let listener = created else { return }
@@ -331,13 +334,21 @@ final class DroidLinkTransferEngine: @unchecked Sendable {
 
     private func streamOutboundFiles(session: OutboundSession, candidates: [(host: String, port: Int)]) {
         DispatchQueue.global(qos: .userInitiated).async { [self] in
-            let validCandidates = candidates.filter {
-                Validation.isLoopbackOrPrivateLANIPv4($0.host) && Validation.isValidPort($0.port)
+            let lanOnlyStrict = self.lanOnlyStrictModeProvider?() ?? false
+            let validCandidates = candidates.filter { candidate in
+                guard Validation.isValidPort(candidate.port) else { return false }
+                if lanOnlyStrict {
+                    return candidate.host == "127.0.0.1" || Validation.isPrivateLANIPv4(candidate.host)
+                }
+                return Validation.isLoopbackOrPrivateLANIPv4(candidate.host)
             }
             guard !validCandidates.isEmpty,
                   let identityInfo = try? keychain.ensureIdentity(),
                   let secIdentity = sec_identity_create(identityInfo.secIdentity) else {
-                failOutbound(sessionId: session.offer.sessionId, reason: "No valid local Wi-Fi transfer address for Android")
+                let msg = lanOnlyStrict
+                    ? "Blocked by LAN-Only Strict Mode — no local LAN or USB transfer address available"
+                    : "No valid local Wi-Fi transfer address for Android"
+                failOutbound(sessionId: session.offer.sessionId, reason: msg)
                 return
             }
 

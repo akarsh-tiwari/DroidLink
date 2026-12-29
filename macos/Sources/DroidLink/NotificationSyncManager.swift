@@ -4,6 +4,9 @@ import UserNotifications
 
 /// Bridges Android notifications, incoming/missed calls, SMS messages, and low-battery warnings
 /// into native macOS `UserNotifications` (`UNUserNotificationCenter`) with inline replies and actions.
+///
+/// `[FIX-6]`: Consolidates notification actions onto Protocol V2 envelopes (via `NotificationSyncModule`
+/// and `SmsAndCallModule`) and avoids clobbering `NotificationSyncModule`'s `UNUserNotificationCenterDelegate`.
 final class NotificationSyncManager: NSObject, UNUserNotificationCenterDelegate, @unchecked Sendable {
 
     enum CategoryID {
@@ -37,9 +40,13 @@ final class NotificationSyncManager: NSObject, UNUserNotificationCenterDelegate,
         return UNUserNotificationCenter.current()
     }
 
-    func configure() {
+    /// Configures notification categories. Pass `claimDelegate: false` when `NotificationSyncModule` (V2)
+    /// owns `UNUserNotificationCenter.current().delegate` so both modules never fight over delegate ownership.
+    func configure(claimDelegate: Bool = true) {
         guard let center = notificationCenterIfBundled else { return }
-        center.delegate = self
+        if claimDelegate && center.delegate == nil {
+            center.delegate = self
+        }
         registerCategories(on: center)
         center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, _ in
             self?.authorized = granted
@@ -104,7 +111,13 @@ final class NotificationSyncManager: NSObject, UNUserNotificationCenterDelegate,
             options: []
         )
 
-        center.setNotificationCategories([catReply, catStd, catCall, catSms])
+        center.getNotificationCategories { existing in
+            var merged = Dictionary(uniqueKeysWithValues: existing.map { ($0.identifier, $0) })
+            for category in [catReply, catStd, catCall, catSms] {
+                merged[category.identifier] = category
+            }
+            center.setNotificationCategories(Set(merged.values))
+        }
     }
 
     // MARK: Posting Notifications on Mac
@@ -189,6 +202,49 @@ final class NotificationSyncManager: NSObject, UNUserNotificationCenterDelegate,
         center.add(UNNotificationRequest(identifier: "droidlink.lowbattery", content: content, trigger: nil))
     }
 
+    /// Dispatches a `UNNotificationResponse` through the configured Protocol V2 callbacks.
+    /// Shared with `NotificationSyncModule` so a single `UNUserNotificationCenterDelegate` handles all categories.
+    func handleLegacyCategoryResponse(actionIdentifier: String, userInfo: [AnyHashable: Any], userText: String?) {
+        switch actionIdentifier {
+        case ActionID.inlineReply:
+            if let text = userText,
+               let key = userInfo["notifKey"] as? String,
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                DispatchQueue.main.async { self.onReplyNotification?(key, text) }
+            }
+
+        case ActionID.dismissRemote, UNNotificationDismissActionIdentifier:
+            if let key = userInfo["notifKey"] as? String, !key.isEmpty {
+                DispatchQueue.main.async { self.onDismissNotification?(key) }
+            }
+
+        case ActionID.answerCall:
+            if let callId = userInfo["callId"] as? String {
+                DispatchQueue.main.async { self.onCallAction?(callId, .answer) }
+            }
+
+        case ActionID.rejectCall:
+            if let callId = userInfo["callId"] as? String {
+                DispatchQueue.main.async { self.onCallAction?(callId, .reject) }
+            }
+
+        case ActionID.replySms:
+            if let text = userText,
+               let msgId = userInfo["messageId"] as? String,
+               let num = userInfo["senderNumber"] as? String {
+                let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty {
+                    let notifKey = (userInfo["notifKey"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+                    let reply = SmsReplyPayload(messageId: msgId, recipientNumber: num, body: clean, notifKey: notifKey)
+                    DispatchQueue.main.async { self.onSmsReply?(reply) }
+                }
+            }
+
+        default:
+            break
+        }
+    }
+
     // MARK: UNUserNotificationCenterDelegate
 
     func userNotificationCenter(
@@ -204,45 +260,12 @@ final class NotificationSyncManager: NSObject, UNUserNotificationCenterDelegate,
         didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping () -> Void
     ) {
-        let info = response.notification.request.content.userInfo
-        switch response.actionIdentifier {
-        case ActionID.inlineReply:
-            if let textResp = response as? UNTextInputNotificationResponse,
-               let key = info["notifKey"] as? String,
-               !textResp.userText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                DispatchQueue.main.async { self.onReplyNotification?(key, textResp.userText) }
-            }
-
-        case ActionID.dismissRemote, UNNotificationDismissActionIdentifier:
-            if let key = info["notifKey"] as? String, !key.isEmpty {
-                DispatchQueue.main.async { self.onDismissNotification?(key) }
-            }
-
-        case ActionID.answerCall:
-            if let callId = info["callId"] as? String {
-                DispatchQueue.main.async { self.onCallAction?(callId, .answer) }
-            }
-
-        case ActionID.rejectCall:
-            if let callId = info["callId"] as? String {
-                DispatchQueue.main.async { self.onCallAction?(callId, .reject) }
-            }
-
-        case ActionID.replySms:
-            if let textResp = response as? UNTextInputNotificationResponse,
-               let msgId = info["messageId"] as? String,
-               let num = info["senderNumber"] as? String {
-                let text = textResp.userText.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !text.isEmpty {
-                    let notifKey = (info["notifKey"] as? String).flatMap { $0.isEmpty ? nil : $0 }
-                    let reply = SmsReplyPayload(messageId: msgId, recipientNumber: num, body: text, notifKey: notifKey)
-                    DispatchQueue.main.async { self.onSmsReply?(reply) }
-                }
-            }
-
-        default:
-            break
-        }
+        let userText = (response as? UNTextInputNotificationResponse)?.userText
+        handleLegacyCategoryResponse(
+            actionIdentifier: response.actionIdentifier,
+            userInfo: response.notification.request.content.userInfo,
+            userText: userText
+        )
         completionHandler()
     }
 }

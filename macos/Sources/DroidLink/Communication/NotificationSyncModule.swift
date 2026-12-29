@@ -13,11 +13,17 @@ public struct MirroredNotificationRecord: Identifiable, Equatable, Sendable {
 /// Mirrors Android notifications to macOS Notification Center with app name, app icon attachment,
 /// rich Notification.Action buttons (inline reply, Mark as Read, Archive, Delete, custom actions),
 /// two-way dismissal, and bidirectional per-app notification filtering.
+///
+/// `[FIX-6]`: Acts as the unified `UNUserNotificationCenterDelegate` for Protocol V2 notifications,
+/// incoming calls, and SMS inline replies so there is zero delegate contention.
 @MainActor
 public final class NotificationSyncModule: NSObject, ObservableObject, DroidLinkFeatureModule, UNUserNotificationCenterDelegate {
     @Published public private(set) var activeNotifications: [MirroredNotificationRecord] = []
     @Published public private(set) var installedAppsByDevice: [String: [InstalledAppInfo]] = [:]
     @Published public private(set) var filterRulesByPackage: [String: NotificationFilterRule] = [:]
+
+    /// `[FIX-6]` Unified fallback handler for non-V2-keyed notification center responses (calls, SMS, legacy banners).
+    public var onUnhandledNotificationResponse: ((String, [AnyHashable: Any], String?) -> Void)?
 
     public let handledTypes: Set<MessageType> = [
         .notificationPost,
@@ -182,10 +188,10 @@ public final class NotificationSyncModule: NSObject, ObservableObject, DroidLink
         }
     }
 
-    // MARK: - Outgoing Mac -> Android Actions
+    // MARK: - Outgoing Mac -> Android Actions (Protocol V2)
 
     public func sendInlineReply(
-        deviceId: String,
+        deviceId: String?,
         notificationKey: String,
         actionId: String? = nil,
         replyText: String
@@ -206,8 +212,12 @@ public final class NotificationSyncModule: NSObject, ObservableObject, DroidLink
         }
     }
 
-    public func dismissNotification(deviceId: String, notificationKey: String, packageName: String? = nil) {
-        removeLocalNotification(deviceId: deviceId, key: notificationKey)
+    public func dismissNotification(deviceId: String?, notificationKey: String, packageName: String? = nil) {
+        if let deviceId {
+            removeLocalNotification(deviceId: deviceId, key: notificationKey)
+        } else {
+            activeNotifications.removeAll { $0.payload.key == notificationKey }
+        }
         Task {
             try? await router?.send(
                 type: .notificationDismiss,
@@ -217,7 +227,7 @@ public final class NotificationSyncModule: NSObject, ObservableObject, DroidLink
         }
     }
 
-    public func triggerNotificationAction(deviceId: String, notificationKey: String, actionId: String) {
+    public func triggerNotificationAction(deviceId: String?, notificationKey: String, actionId: String) {
         Task {
             try? await router?.send(
                 type: .notificationAction,
@@ -453,23 +463,34 @@ public final class NotificationSyncModule: NSObject, ObservableObject, DroidLink
         didReceive response: UNNotificationResponse
     ) async {
         let info = response.notification.request.content.userInfo
+        let actionId = response.actionIdentifier
+        let userText = (response as? UNTextInputNotificationResponse)?.userText
+
         guard let deviceId = info["deviceId"] as? String,
               let key = info["notificationKey"] as? String else {
+            // Forward incoming call / SMS / legacy banner actions cleanly to the unified bridge
+            let boxedInfo = info.reduce(into: [String: String]()) { acc, entry in
+                if let k = entry.key as? String, let v = entry.value as? String {
+                    acc[k] = v
+                }
+            }
+            await MainActor.run {
+                self.onUnhandledNotificationResponse?(actionId, boxedInfo, userText)
+            }
             return
         }
         let packageName = info["packageName"] as? String
         let replyActionId = (info["replyActionId"] as? String).flatMap { $0.isEmpty ? nil : $0 }
 
         await MainActor.run {
-            let actionId = response.actionIdentifier
             if actionId.hasPrefix(Self.dynamicActionPrefix) {
                 let rawId = String(actionId.dropFirst(Self.dynamicActionPrefix.count))
-                if let textResp = response as? UNTextInputNotificationResponse {
+                if let text = userText {
                     self.sendInlineReply(
                         deviceId: deviceId,
                         notificationKey: key,
                         actionId: rawId,
-                        replyText: textResp.userText
+                        replyText: text
                     )
                 } else {
                     self.triggerNotificationAction(
@@ -483,12 +504,12 @@ public final class NotificationSyncModule: NSObject, ObservableObject, DroidLink
 
             switch actionId {
             case Self.actionReply:
-                if let textResp = response as? UNTextInputNotificationResponse {
+                if let text = userText {
                     self.sendInlineReply(
                         deviceId: deviceId,
                         notificationKey: key,
                         actionId: replyActionId,
-                        replyText: textResp.userText
+                        replyText: text
                     )
                 }
             case Self.actionDismiss, UNNotificationDismissActionIdentifier:

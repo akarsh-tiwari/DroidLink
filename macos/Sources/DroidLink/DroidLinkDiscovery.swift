@@ -1,9 +1,14 @@
+// Built with DroidLink by Vaibhav Tripathi.
+
+#if os(macOS)
+import AppKit
+#endif
 import Darwin
 import Foundation
 import Network
 
 /// Discovered DroidLink peer over Bonjour (`_droidlink._tcp`) or Zero-QR UDP Subnet Beacon (`47923`).
-struct DiscoveredDroidLinkPeer: Equatable, Identifiable {
+struct DiscoveredDroidLinkPeer: Equatable, Identifiable, Sendable {
     var deviceId: String
     var name: String
     var platform: String
@@ -18,68 +23,288 @@ struct DiscoveredDroidLinkPeer: Equatable, Identifiable {
     var id: String { deviceId }
 }
 
-/// Dual-engine local discovery combining Bonjour (`NWBrowser` `_droidlink._tcp`) with a lightweight
-/// UDP Subnet Beacon (`255.255.255.255:47923`) so nearby unpaired & paired Android devices appear instantly
-/// for 1-tap Zero-QR pairing even on mobile hotspots or multicast-filtering routers.
+/// Dual-engine local discovery combining Bonjour (`NWBrowser` `_droidlink._tcp`) with an energy-disciplined
+/// UDP Subnet Beacon (`255.255.255.255:47923`) (`[OPT-4]`):
+/// - Runs 15-second burst UDP broadcasts on launch, pairing, disconnect, or network change, then stops automatically.
+/// - Enters quiet standby whenever connected to a peer (zero UDP broadcast floods).
+/// - Completely pauses Bonjour + UDP sockets on macOS display/system sleep and resumes cleanly on wake.
 final class DroidLinkDiscovery: @unchecked Sendable {
+
+    static let defaultBurstDurationSeconds: TimeInterval = 15.0
+    static let burstBeaconIntervalSeconds: TimeInterval = 2.5
 
     var onPeersChanged: (([DiscoveredDroidLinkPeer]) -> Void)?
 
-    private let queue = DispatchQueue(label: "com.droidlink.discovery", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.droidlink.discovery", qos: .utility)
+    private let stateLock = NSLock()
     private var browser: NWBrowser?
     private let localDeviceId: String
+    private let enableNetworkIO: Bool
+    private let burstDurationSeconds: TimeInterval
 
     private var bonjourPeers: [String: DiscoveredDroidLinkPeer] = [:]
     private var udpPeers: [String: (peer: DiscoveredDroidLinkPeer, seenAt: Date)] = [:]
 
     private var udpSocketFD: Int32 = -1
     private var udpReadSource: DispatchSourceRead?
-    private var beaconTimer: DispatchSourceTimer?
+    private var burstBeaconTimer: DispatchSourceTimer?
+    private var burstStopTimer: DispatchSourceTimer?
+    private var workspaceObservers: [NSObjectProtocol] = []
+
+    private var _isStarted: Bool = false
+    private var _isBurstActive: Bool = false
+    private var _isPausedForSleep: Bool = false
+    private var _isConnectedStandby: Bool = false
+    private var _burstTriggerCount: Int = 0
+    private var _lastBurstReason: String = ""
 
     private var advertisedControlPort: Int = Int(DroidLinkProtocol.defaultControlPort)
     private var advertisedTransferPort: Int = Int(DroidLinkProtocol.defaultTransferPort)
     private var localShortFingerprint: String = ""
 
-    init(localDeviceId: String) {
+    init(
+        localDeviceId: String,
+        observeSystemEvents: Bool = true,
+        enableNetworkIO: Bool = true,
+        burstDurationSeconds: TimeInterval = DroidLinkDiscovery.defaultBurstDurationSeconds
+    ) {
         self.localDeviceId = localDeviceId
+        self.enableNetworkIO = enableNetworkIO
+        self.burstDurationSeconds = max(0.05, burstDurationSeconds)
+        if observeSystemEvents {
+            installSleepObservers()
+        }
     }
+
+    deinit {
+        #if os(macOS)
+        let nc = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers {
+            nc.removeObserver(obs)
+        }
+        #endif
+        workspaceObservers.removeAll()
+        burstBeaconTimer?.cancel()
+        burstStopTimer?.cancel()
+        browser?.cancel()
+        if let src = udpReadSource {
+            src.cancel()
+        } else if udpSocketFD >= 0 {
+            Darwin.close(udpSocketFD)
+        }
+    }
+
+    // MARK: - Observable Power & Burst State (Thread-Safe)
+
+    var isBurstActive: Bool {
+        stateLock.withLock { _isBurstActive }
+    }
+
+    var isPausedForSleep: Bool {
+        stateLock.withLock { _isPausedForSleep }
+    }
+
+    var isConnectedStandby: Bool {
+        stateLock.withLock { _isConnectedStandby }
+    }
+
+    var burstTriggerCount: Int {
+        stateLock.withLock { _burstTriggerCount }
+    }
+
+    var lastBurstReason: String {
+        stateLock.withLock { _lastBurstReason }
+    }
+
+    // MARK: - Public Lifecycle & Burst Controls
 
     func updateLocalPresence(controlPort: Int, transferPort: Int, shortFingerprint: String) {
         queue.async { [self] in
             self.advertisedControlPort = controlPort
             self.advertisedTransferPort = transferPort
             self.localShortFingerprint = String(shortFingerprint.prefix(16)).uppercased()
-            self.sendUDPBeaconLocked()
+            let canEmit = stateLock.withLock { _isStarted && !_isPausedForSleep && !_isConnectedStandby }
+            if canEmit {
+                self.sendUDPBeaconLocked()
+            }
         }
     }
 
-    func broadcastPresenceNow() {
+    /// Triggers a bounded 15-second burst discovery (e.g. launch, pairing UI opened, disconnect, network change).
+    func triggerBurstDiscovery(reason: String = "manual") {
         queue.async { [self] in
-            self.sendUDPBeaconLocked()
+            self.triggerBurstDiscoveryLocked(reason: reason)
+        }
+    }
+
+    /// Backward-compatible helper that fires a bounded discovery burst instead of continuous polling.
+    func broadcastPresenceNow() {
+        triggerBurstDiscovery(reason: "presence_refresh")
+    }
+
+    /// Switches discovery into quiet standby when connected to a peer, or triggers a 15s burst on disconnect.
+    func setConnectedStandby(_ connected: Bool) {
+        queue.sync { [self] in
+            let previous = stateLock.withLock { () -> Bool in
+                let old = _isConnectedStandby
+                _isConnectedStandby = connected
+                return old
+            }
+            if connected {
+                stopBurstTimersLocked()
+            } else if previous && stateLock.withLock({ _isStarted && !_isPausedForSleep }) {
+                triggerBurstDiscoveryLocked(reason: "peer_disconnected")
+            }
+        }
+    }
+
+    /// Completely pauses Bonjour & UDP discovery while macOS display or system is asleep (`[OPT-4]`).
+    func setSystemOrDisplaySleeping(_ sleeping: Bool) {
+        queue.sync { [self] in
+            let changed = stateLock.withLock { () -> Bool in
+                guard _isPausedForSleep != sleeping else { return false }
+                _isPausedForSleep = sleeping
+                return true
+            }
+            guard changed else { return }
+
+            if sleeping {
+                stopBurstTimersLocked()
+                browser?.cancel()
+                browser = nil
+                stopUDPListenerLocked()
+            } else if stateLock.withLock({ _isStarted }) {
+                if enableNetworkIO {
+                    startBonjourLocked()
+                    startUDPListenerLocked()
+                }
+                if !stateLock.withLock({ _isConnectedStandby }) {
+                    triggerBurstDiscoveryLocked(reason: "display_wake")
+                }
+            }
         }
     }
 
     func start() {
-        queue.async { [self] in
-            startBonjourLocked()
-            startUDPBeaconLocked()
+        queue.sync { [self] in
+            stateLock.withLock { _isStarted = true }
+            guard !stateLock.withLock({ _isPausedForSleep }) else { return }
+            if enableNetworkIO {
+                startBonjourLocked()
+                startUDPListenerLocked()
+            }
+            if !stateLock.withLock({ _isConnectedStandby }) {
+                triggerBurstDiscoveryLocked(reason: "launch")
+            }
         }
     }
 
     func stop() {
-        queue.async { [self] in
+        queue.sync { [self] in
+            stateLock.withLock {
+                _isStarted = false
+                _isBurstActive = false
+            }
+            stopBurstTimersLocked()
             browser?.cancel()
             browser = nil
-            stopUDPBeaconLocked()
+            stopUDPListenerLocked()
             bonjourPeers.removeAll()
             udpPeers.removeAll()
         }
     }
 
-    // MARK: Engine 1 — Bonjour / mDNS (`_droidlink._tcp`)
+    // MARK: - Burst Timer Management (15s Bounded Burst, Zero Idle Wakeups)
+
+    private func triggerBurstDiscoveryLocked(reason: String) {
+        let allowed = stateLock.withLock { _isStarted && !_isPausedForSleep && !_isConnectedStandby }
+        guard allowed else {
+            stopBurstTimersLocked()
+            return
+        }
+
+        stopBurstTimersLocked()
+        stateLock.withLock {
+            _isBurstActive = true
+            _burstTriggerCount += 1
+            _lastBurstReason = reason
+        }
+
+        if enableNetworkIO {
+            if browser == nil { startBonjourLocked() }
+            if udpSocketFD < 0 { startUDPListenerLocked() }
+            sendUDPBeaconLocked()
+            pruneStaleUDPPeersLocked()
+        }
+
+        let beacon = DispatchSource.makeTimerSource(queue: queue)
+        beacon.schedule(
+            deadline: .now() + Self.burstBeaconIntervalSeconds,
+            repeating: Self.burstBeaconIntervalSeconds,
+            leeway: .milliseconds(500)
+        )
+        beacon.setEventHandler { [weak self] in
+            guard let self else { return }
+            let active = self.stateLock.withLock { self._isStarted && !self._isPausedForSleep && !self._isConnectedStandby && self._isBurstActive }
+            guard active else {
+                self.stopBurstTimersLocked()
+                return
+            }
+            if self.enableNetworkIO {
+                self.sendUDPBeaconLocked()
+                self.pruneStaleUDPPeersLocked()
+            }
+        }
+        beacon.resume()
+        burstBeaconTimer = beacon
+
+        let stopper = DispatchSource.makeTimerSource(queue: queue)
+        stopper.schedule(deadline: .now() + burstDurationSeconds, leeway: .milliseconds(250))
+        stopper.setEventHandler { [weak self] in
+            self?.stopBurstTimersLocked()
+        }
+        stopper.resume()
+        burstStopTimer = stopper
+    }
+
+    private func stopBurstTimersLocked() {
+        burstBeaconTimer?.cancel()
+        burstBeaconTimer = nil
+        burstStopTimer?.cancel()
+        burstStopTimer = nil
+        stateLock.withLock { _isBurstActive = false }
+    }
+
+    private func installSleepObservers() {
+        #if os(macOS)
+        let nc = NSWorkspace.shared.notificationCenter
+        let sleepNames: [NSNotification.Name] = [
+            NSWorkspace.willSleepNotification,
+            NSWorkspace.screensDidSleepNotification
+        ]
+        for name in sleepNames {
+            let obs = nc.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                self?.setSystemOrDisplaySleeping(true)
+            }
+            workspaceObservers.append(obs)
+        }
+        let wakeNames: [NSNotification.Name] = [
+            NSWorkspace.didWakeNotification,
+            NSWorkspace.screensDidWakeNotification
+        ]
+        for name in wakeNames {
+            let obs = nc.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                self?.setSystemOrDisplaySleeping(false)
+            }
+            workspaceObservers.append(obs)
+        }
+        #endif
+    }
+
+    // MARK: - Engine 1 — Bonjour / mDNS (`_droidlink._tcp`)
 
     private func startBonjourLocked() {
-        guard browser == nil else { return }
+        guard enableNetworkIO, browser == nil, !stateLock.withLock({ _isPausedForSleep }) else { return }
         let params = NWParameters()
         params.includePeerToPeer = true
         let descriptor = NWBrowser.Descriptor.bonjourWithTXTRecord(
@@ -103,7 +328,9 @@ final class DroidLinkDiscovery: @unchecked Sendable {
         browser?.cancel()
         browser = nil
         queue.asyncAfter(deadline: .now() + 3) { [weak self] in
-            self?.startBonjourLocked()
+            guard let self else { return }
+            guard self.stateLock.withLock({ self._isStarted && !self._isPausedForSleep }) else { return }
+            self.startBonjourLocked()
         }
     }
 
@@ -114,7 +341,7 @@ final class DroidLinkDiscovery: @unchecked Sendable {
             let dict = Self.parseTXT(txt)
             guard let id = dict["id"], Validation.isSafeIdentifier(id), id != localDeviceId else { continue }
             let plat = dict["plat"] ?? "android"
-            guard plat == "android" else { continue }
+            guard plat == "android" || plat == "ios" else { continue }
             let name = QuickShareInbound.cleanLabel(dict["name"] ?? "Android Phone", fallback: "Android Phone")
             let model = QuickShareInbound.cleanLabel(dict["model"] ?? "Android", fallback: "Android")
             let wsPort = dict["ws"].flatMap(Int.init) ?? Int(DroidLinkProtocol.defaultControlPort)
@@ -141,10 +368,10 @@ final class DroidLinkDiscovery: @unchecked Sendable {
         emitMergedPeersLocked()
     }
 
-    // MARK: Engine 2 — UDP Subnet Beacon (`0.0.0.0:47923`)
+    // MARK: - Engine 2 — UDP Subnet Listener (`0.0.0.0:47923`)
 
-    private func startUDPBeaconLocked() {
-        guard udpSocketFD < 0 else { return }
+    private func startUDPListenerLocked() {
+        guard enableNetworkIO, udpSocketFD < 0, !stateLock.withLock({ _isPausedForSleep }) else { return }
         let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         guard fd >= 0 else { return }
 
@@ -184,21 +411,9 @@ final class DroidLinkDiscovery: @unchecked Sendable {
         }
         source.resume()
         udpReadSource = source
-
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 0.3, repeating: 3.0)
-        timer.setEventHandler { [weak self] in
-            guard let self else { return }
-            self.sendUDPBeaconLocked()
-            self.pruneStaleUDPPeersLocked()
-        }
-        timer.resume()
-        beaconTimer = timer
     }
 
-    private func stopUDPBeaconLocked() {
-        beaconTimer?.cancel()
-        beaconTimer = nil
+    private func stopUDPListenerLocked() {
         if let src = udpReadSource {
             udpReadSource = nil
             udpSocketFD = -1
@@ -210,7 +425,9 @@ final class DroidLinkDiscovery: @unchecked Sendable {
     }
 
     private func sendUDPBeaconLocked() {
-        guard udpSocketFD >= 0,
+        guard enableNetworkIO,
+              udpSocketFD >= 0,
+              !stateLock.withLock({ _isPausedForSleep || _isConnectedStandby }),
               let localIP = MacNetwork.localLANIPv4Addresses().first,
               Validation.isPrivateLANIPv4(localIP) else { return }
 
@@ -272,7 +489,7 @@ final class DroidLinkDiscovery: @unchecked Sendable {
             let packet = Data(buf.prefix(count))
             guard let beacon = try? JSONDecoder().decode(DroidLinkUDPBeacon.self, from: packet),
                   beacon.t == "dl_beacon",
-                  beacon.plat == "android",
+                  beacon.plat == "android" || beacon.plat == "ios",
                   Validation.isSafeIdentifier(beacon.id),
                   beacon.id != localDeviceId,
                   Validation.isValidPort(beacon.ws),
@@ -289,7 +506,7 @@ final class DroidLinkDiscovery: @unchecked Sendable {
             let peer = DiscoveredDroidLinkPeer(
                 deviceId: beacon.id,
                 name: QuickShareInbound.cleanLabel(beacon.name, fallback: "Android Phone"),
-                platform: "android",
+                platform: beacon.plat,
                 model: QuickShareInbound.cleanLabel(beacon.model, fallback: "Android"),
                 hostIP: validIP,
                 controlPort: beacon.ws,

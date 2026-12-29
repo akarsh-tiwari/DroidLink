@@ -1,31 +1,44 @@
 // Built with DroidLink by Vaibhav Tripathi.
 
 import AppKit
+import ApplicationServices
 import Combine
+import CoreGraphics
+import DroidLinkCore
 import Foundation
 import IOKit.pwr_mgt
 import UserNotifications
 
-/// macOS DroidLink v3.0.0 Continuity & Productivity Coordinator:
+/// macOS DroidLink v3.1.0 Continuity & Productivity Coordinator (`[FEAT-19]`):
 /// - Cross-Device Handoff (Browser URL & Text Draft continuation)
+/// - Dedicated Browser Tab Handoff (`browser_tab_handoff` / `browser_tab_ack`) with offline queueing
+/// - Smart OTP Auto-Fill State (60s auto-expiring banner, concealed/transient pasteboard copy, 1-click Cmd+V paste)
 /// - Strictly Allowlisted Mac Quick Actions (Lock, Sleep, Native IOKit Caffeine, Screenshot, Mute, Dark Mode)
-/// - Ephemeral 2FA / OTP Code Receiver (90s auto-expiring, concealed pasteboard copy)
 /// - Bidirectional Shared Focus / Pomodoro Timer
 @MainActor
 public final class ContinuityV3Manager: ObservableObject, DroidLinkFeatureModule {
+    public static let defaultOtpExpirySeconds: Int = 60
+
     public let handledTypes: Set<MessageType> = [
         .handoffActivity,
         .handoffResume,
         .macActionExec,
         .otpCodeBridge,
+        .otpAutofillRequest,
+        .otpAutofillResult,
+        .browserTabHandoff,
+        .browserTabAck,
         .focusTimerSync
     ]
 
     @Published public private(set) var incomingHandoff: HandoffActivityPayload?
+    @Published public private(set) var incomingBrowserTab: BrowserTabHandoffPayload?
+    @Published public private(set) var lastBrowserTabAck: BrowserTabAckPayload?
     @Published public private(set) var activeOtp: OtpCodeBridgePayload?
     @Published public private(set) var otpSecondsRemaining: Int = 0
     @Published public private(set) var caffeineActive: Bool = false
     @Published public private(set) var lastActionStatus: String?
+    @Published public var autoOpenBrowserTabs: Bool = true
     @Published public private(set) var focusTimer: FocusTimerSyncPayload = FocusTimerSyncPayload(
         sessionId: "idle",
         label: "Deep Focus",
@@ -38,23 +51,37 @@ public final class ContinuityV3Manager: ObservableObject, DroidLinkFeatureModule
 
     public var onCapturedScreenshot: ((URL, String?) -> Void)?
     public var onAutoDndToggle: ((Bool) -> Void)?
+    /// Injectable URL opener so unit tests can verify browser tab handoff without launching Safari/Chrome.
+    public var urlOpener: (URL) -> Bool = { url in
+        NSWorkspace.shared.open(url)
+    }
+    /// Injectable pasteboard writer & Cmd+V synthesizer for deterministic testing.
+    public var pasteKeystrokeSynthesizer: (() -> Bool)?
+
+    public weak var offlineQueue: OfflineQueueCoordinator?
+    public var isConnectedProvider: () -> Bool = { true }
 
     private weak var router: DroidLinkTransportRouter?
+    private let hasValidBundle: Bool
     private nonisolated(unsafe) var caffeineAssertionId: IOPMAssertionID = 0
-    private var focusTickTimer: Timer?
-    private var otpExpiryTimer: Timer?
+    private nonisolated(unsafe) var focusTickTimer: Timer?
+    private nonisolated(unsafe) var otpExpiryTimer: Timer?
+    private var activeOtpDeadline: Date?
 
     public init(router: DroidLinkTransportRouter) {
         self.router = router
+        self.hasValidBundle = Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app"
     }
 
     deinit {
+        focusTickTimer?.invalidate()
+        otpExpiryTimer?.invalidate()
         if caffeineAssertionId != 0 {
             IOPMAssertionRelease(caffeineAssertionId)
         }
     }
 
-    // MARK: - Cross-Device Handoff
+    // MARK: - Cross-Device Handoff & Browser Tab Handoff (`[FEAT-19]`)
 
     public func broadcastHandoffUrl(_ urlString: String, title: String? = nil, toDeviceId: String? = nil) {
         let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -83,6 +110,78 @@ public final class ContinuityV3Manager: ObservableObject, DroidLinkFeatureModule
         }
     }
 
+    /// `[FEAT-19]` Sends a browser tab URL to Android immediately when connected, or queues it in
+    /// `OfflineQueueCoordinator` for automatic delivery upon reconnect.
+    @discardableResult
+    public func sendBrowserTabHandoff(
+        url urlString: String,
+        title: String? = nil,
+        browserName: String = "Safari",
+        openImmediately: Bool = true,
+        toDeviceId: String? = nil
+    ) -> Bool {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: trimmed),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return false
+        }
+
+        let resolvedTitle = (title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? title!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : (url.host?.replacingOccurrences(of: "www.", with: "") ?? "Browser Tab")
+
+        if !isConnectedProvider(), let offlineQueue {
+            _ = try? offlineQueue.enqueueBrowserLink(
+                url: trimmed,
+                title: resolvedTitle,
+                browserName: browserName,
+                peerDeviceId: toDeviceId ?? "default_peer"
+            )
+            lastActionStatus = "Queued browser tab for reconnect: \(resolvedTitle)"
+            return true
+        }
+
+        let payload = BrowserTabHandoffPayload(
+            url: trimmed,
+            title: resolvedTitle,
+            browserName: browserName,
+            sourcePlatform: "macos",
+            openImmediately: openImmediately
+        )
+        Task { [weak router] in
+            try? await router?.send(type: .browserTabHandoff, payload: payload, toDeviceId: toDeviceId)
+        }
+        lastActionStatus = "Sent tab “\(resolvedTitle)” to Android"
+        return true
+    }
+
+    @discardableResult
+    public func openIncomingBrowserTab() -> Bool {
+        guard let tab = incomingBrowserTab else { return false }
+        incomingBrowserTab = nil
+        guard let url = URL(string: tab.url.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return false
+        }
+        let opened = urlOpener(url)
+        let ack = BrowserTabAckPayload(
+            handoffId: tab.handoffId,
+            opened: opened,
+            targetBrowser: "Default macOS Browser",
+            errorMessage: opened ? nil : "Failed to open URL"
+        )
+        Task { [weak router] in
+            try? await router?.send(type: .browserTabAck, payload: ack, toDeviceId: nil)
+        }
+        return opened
+    }
+
+    public func dismissIncomingBrowserTab() {
+        incomingBrowserTab = nil
+    }
+
     public func resumeIncomingHandoff() {
         guard let activity = incomingHandoff else { return }
         let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
@@ -93,7 +192,7 @@ public final class ContinuityV3Manager: ObservableObject, DroidLinkFeatureModule
            let url = URL(string: urlStr),
            let scheme = url.scheme?.lowercased(),
            scheme == "http" || scheme == "https" {
-            NSWorkspace.shared.open(url)
+            _ = urlOpener(url)
         } else if let snippet = activity.textSnippet, !snippet.isEmpty {
             let pb = NSPasteboard.general
             pb.clearContents()
@@ -110,27 +209,89 @@ public final class ContinuityV3Manager: ObservableObject, DroidLinkFeatureModule
         incomingHandoff = nil
     }
 
-    // MARK: - Ephemeral 2FA OTP Copy (Concealed & Transient)
+    // MARK: - Smart OTP Auto-Fill State (60s Auto-Expire + Concealed Copy + 1-Click Paste)
+
+    public func requestOtpAutofill(domain: String? = nil, appName: String? = nil, toDeviceId: String? = nil) {
+        let req = OtpAutofillRequestPayload(
+            domain: domain,
+            appName: appName,
+            maxAgeSeconds: Self.defaultOtpExpirySeconds
+        )
+        Task { [weak router] in
+            try? await router?.send(type: .otpAutofillRequest, payload: req, toDeviceId: toDeviceId)
+        }
+    }
 
     public func copyActiveOtpToPasteboard() {
         guard let otp = activeOtp else { return }
+        writeConcealedOtpToPasteboard(otp.code)
+        lastActionStatus = "Copied 2FA code from \(otp.sender)"
+        clearActiveOtp()
+    }
+
+    /// `[FEAT-19]` 1-click Copy + Paste into the currently focused macOS text field (uses Accessibility `CGEvent` Cmd+V when granted).
+    @discardableResult
+    public func pasteActiveOtp() -> Bool {
+        guard let otp = activeOtp else { return false }
+        writeConcealedOtpToPasteboard(otp.code)
+        let pasted: Bool
+        if let pasteKeystrokeSynthesizer {
+            pasted = pasteKeystrokeSynthesizer()
+        } else {
+            pasted = Self.synthesizeCommandVPaste()
+        }
+        lastActionStatus = pasted
+            ? "Auto-filled 2FA code from \(otp.sender)"
+            : "Copied 2FA code from \(otp.sender) (press ⌘V to paste)"
+        clearActiveOtp()
+        return pasted
+    }
+
+    private func writeConcealedOtpToPasteboard(_ code: String) {
         let pb = NSPasteboard.general
         pb.clearContents()
         let item = NSPasteboardItem()
-        item.setString(otp.code, forType: .string)
-        // Mark transient & concealed so clipboard history managers do not persist 2FA codes
+        item.setString(code, forType: .string)
+        // Mark transient & concealed so clipboard history managers & DroidLink clipboard sync do not leak 2FA codes
         item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
         item.setData(Data(), forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
         pb.writeObjects([item])
-        lastActionStatus = "Copied 2FA code from \(otp.sender)"
-        clearActiveOtp()
+    }
+
+    private static func synthesizeCommandVPaste() -> Bool {
+        guard AXIsProcessTrusted() else { return false }
+        guard let src = CGEventSource(stateID: .hidSystemState),
+              let vDown = CGEvent(keyboardEventSource: src, virtualKey: 0x09, keyDown: true),
+              let vUp = CGEvent(keyboardEventSource: src, virtualKey: 0x09, keyDown: false) else {
+            return false
+        }
+        vDown.flags = .maskCommand
+        vUp.flags = .maskCommand
+        vDown.post(tap: .cghidEventTap)
+        vUp.post(tap: .cghidEventTap)
+        return true
     }
 
     public func clearActiveOtp() {
         otpExpiryTimer?.invalidate()
         otpExpiryTimer = nil
+        activeOtpDeadline = nil
         activeOtp = nil
         otpSecondsRemaining = 0
+    }
+
+    /// Evaluates OTP expiration against an explicit timestamp (used by the 1s timer and deterministic tests).
+    public func evaluateOtpExpiration(now: Date = Date()) {
+        guard activeOtp != nil, let deadline = activeOtpDeadline else {
+            clearActiveOtp()
+            return
+        }
+        let remSec = Int(ceil(deadline.timeIntervalSince(now)))
+        if remSec <= 0 {
+            clearActiveOtp()
+        } else {
+            otpSecondsRemaining = remSec
+        }
     }
 
     // MARK: - Shared Focus / Pomodoro Timer
@@ -200,6 +361,53 @@ public final class ContinuityV3Manager: ObservableObject, DroidLinkFeatureModule
             let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
             guard otp.expiresAtMs > nowMs else { return }
             presentEphemeralOtp(otp)
+
+        case .otpAutofillResult:
+            guard let result = try? envelope.decodePayload(OtpAutofillResultPayload.self) else { return }
+            guard !result.code.isEmpty else { return }
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            guard result.expiresAtMs > nowMs else { return }
+            let bridged = OtpCodeBridgePayload(
+                otpId: result.otpId,
+                code: result.code,
+                sender: result.sender,
+                appName: result.domainHint ?? "Smart OTP Auto-Fill",
+                expiresAtMs: result.expiresAtMs
+            )
+            presentEphemeralOtp(bridged)
+
+        case .browserTabHandoff:
+            guard let tab = try? envelope.decodePayload(BrowserTabHandoffPayload.self) else { return }
+            guard let url = URL(string: tab.url.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  let scheme = url.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else {
+                let rej = BrowserTabAckPayload(
+                    handoffId: tab.handoffId,
+                    opened: false,
+                    targetBrowser: nil,
+                    errorMessage: "Only http/https URLs are permitted"
+                )
+                try? await router?.send(type: .browserTabAck, payload: rej, toDeviceId: envelope.deviceId)
+                return
+            }
+            if tab.openImmediately && autoOpenBrowserTabs {
+                let opened = urlOpener(url)
+                let ack = BrowserTabAckPayload(
+                    handoffId: tab.handoffId,
+                    opened: opened,
+                    targetBrowser: "Default macOS Browser",
+                    errorMessage: opened ? nil : "Unable to open URL"
+                )
+                lastActionStatus = opened ? "Opened tab: \(tab.title)" : "Failed to open tab"
+                try? await router?.send(type: .browserTabAck, payload: ack, toDeviceId: envelope.deviceId)
+            } else {
+                incomingBrowserTab = tab
+            }
+
+        case .browserTabAck:
+            if let ack = try? envelope.decodePayload(BrowserTabAckPayload.self) {
+                lastBrowserTabAck = ack
+            }
 
         case .macActionExec:
             guard let req = try? envelope.decodePayload(MacActionExecPayload.self) else { return }
@@ -304,7 +512,7 @@ public final class ContinuityV3Manager: ObservableObject, DroidLinkFeatureModule
                let url = URL(string: arg),
                let scheme = url.scheme?.lowercased(),
                scheme == "http" || scheme == "https" {
-                NSWorkspace.shared.open(url)
+                _ = urlOpener(url)
                 return MacActionResultPayload(
                     actionId: req.actionId,
                     actionKind: req.actionKind,
@@ -352,35 +560,30 @@ public final class ContinuityV3Manager: ObservableObject, DroidLinkFeatureModule
     }
 
     private func presentEphemeralOtp(_ otp: OtpCodeBridgePayload) {
+        let now = Date()
+        let wireDeadline = Date(timeIntervalSince1970: TimeInterval(otp.expiresAtMs) / 1000.0)
+        // [FEAT-19] Cap active OTP banner lifetime to 60 seconds max for privacy hygiene.
+        let cappedDeadline = min(wireDeadline, now.addingTimeInterval(TimeInterval(Self.defaultOtpExpirySeconds)))
         activeOtp = otp
-        updateOtpCountdown()
+        activeOtpDeadline = cappedDeadline
+        evaluateOtpExpiration(now: now)
 
         otpExpiryTimer?.invalidate()
-        otpExpiryTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.updateOtpCountdown()
+                self?.evaluateOtpExpiration()
             }
         }
+        timer.tolerance = 0.25
+        otpExpiryTimer = timer
 
-        let content = UNMutableNotificationContent()
-        content.title = "2FA Code from \(otp.sender)"
-        content.body = "Verification code \(otp.code) ready in DroidLink (expires in 90s)."
-        content.sound = .default
-        let request = UNNotificationRequest(identifier: "droidlink.otp.\(otp.otpId)", content: content, trigger: nil)
-        UNUserNotificationCenter.current().add(request)
-    }
-
-    private func updateOtpCountdown() {
-        guard let otp = activeOtp else {
-            clearActiveOtp()
-            return
-        }
-        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-        let remSec = Int((otp.expiresAtMs - nowMs) / 1000)
-        if remSec <= 0 {
-            clearActiveOtp()
-        } else {
-            otpSecondsRemaining = remSec
+        if hasValidBundle {
+            let content = UNMutableNotificationContent()
+            content.title = "2FA Code from \(otp.sender)"
+            content.body = "Verification code \(otp.code) ready in DroidLink (auto-expires in \(otpSecondsRemaining)s)."
+            content.sound = .default
+            let request = UNNotificationRequest(identifier: "droidlink.otp.\(otp.otpId)", content: content, trigger: nil)
+            UNUserNotificationCenter.current().add(request)
         }
     }
 
@@ -393,7 +596,7 @@ public final class ContinuityV3Manager: ObservableObject, DroidLinkFeatureModule
         focusTickTimer?.invalidate()
         focusTickTimer = nil
         if state.isRunning && state.remainingSeconds > 0 {
-            focusTickTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self, self.focusTimer.isRunning else { return }
                     let nextRem = max(0, self.focusTimer.remainingSeconds - 1)
@@ -421,6 +624,8 @@ public final class ContinuityV3Manager: ObservableObject, DroidLinkFeatureModule
                     }
                 }
             }
+            timer.tolerance = 0.25
+            focusTickTimer = timer
         }
 
         if broadcast {

@@ -1,4 +1,5 @@
 import CryptoKit
+import DroidLinkCore
 import Foundation
 import Network
 import Security
@@ -59,6 +60,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
     }
 
     var callbacks = Callbacks()
+    var lanOnlyStrictModeProvider: (@Sendable () -> Bool)?
     private(set) var negotiatedCapabilities: NegotiatedSessionCapabilities = .v1Fallback
 
     private let queue = DispatchQueue(label: "com.droidlink.session", qos: .userInitiated)
@@ -70,12 +72,47 @@ final class DroidLinkSessionManager: @unchecked Sendable {
     private var activeQRToken: String = PairingQRCode.randomString(16, from: "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
     private var activePairingPIN: String = PairingQRCode.randomString(6, from: "0123456789")
     private var heartbeatTimer: DispatchSourceTimer?
+    private var heartbeatIntervalSeconds: TimeInterval = 8.0
     private var transferPort: Int = Int(DroidLinkProtocol.defaultTransferPort)
     private var listeningPort: UInt16 = DroidLinkProtocol.defaultControlPort
     private var dialingHosts: Set<String> = []
 
     init(keychain: DroidLinkKeychain = .shared) {
         self.keychain = keychain
+    }
+
+    /// Builds a Protocol V2/V3 `dl2://` compact QR pairing URI carrying the full 64-hex SHA-256 DER fingerprint.
+    func buildCompactQRURI(hosts: [String]) throws -> String {
+        let identity = try keychain.ensureIdentity()
+        let token = currentQRToken
+        let port = queue.sync { Int(listeningPort) }
+        let sanitizedHosts = hosts.filter { Validation.isPrivateLANIPv4($0) }
+        let payload = CompactQRPayload(
+            v: DroidLinkPorts.protocolVersion,
+            id: keychain.localDeviceId,
+            n: String(QuickShareReceiver.macName().prefix(24)),
+            h: sanitizedHosts.isEmpty ? ["192.168.1.2"] : Array(sanitizedHosts.prefix(4)),
+            p: port,
+            fp: identity.fingerprint,
+            t: token
+        )
+        return try payload.encodeURI()
+    }
+
+    /// Adjusts heartbeat keep-alive cadence dynamically from `EcoPowerCoordinator` (`[FEAT-12]`).
+    func updateHeartbeatInterval(ms: Int) {
+        let clampedSeconds = max(5.0, min(180.0, Double(ms) / 1000.0))
+        queue.async { [self] in
+            guard abs(self.heartbeatIntervalSeconds - clampedSeconds) >= 0.5 else { return }
+            self.heartbeatIntervalSeconds = clampedSeconds
+            if self.activeConnection?.isOpen == true {
+                self.startHeartbeatIfConnected()
+            }
+        }
+    }
+
+    var isHeartbeatTimerRunning: Bool {
+        queue.sync { heartbeatTimer != nil }
     }
 
     var currentQRToken: String {
@@ -133,7 +170,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             self.listener = listener
             updateBonjourTXT()
             listener.start(queue: queue)
-            startHeartbeat()
+            // Heartbeat timer stays paused while disconnected so macOS App Nap activates cleanly ([OPT-2]).
         }
     }
 
@@ -181,6 +218,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
 
     func disconnectActive() {
         queue.async { [self] in
+            stopHeartbeat()
             activeConnection?.close()
             activeConnection = nil
             DispatchQueue.main.async { self.callbacks.onDisconnected() }
@@ -191,6 +229,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         queue.async { [self] in
             if activeConnection?.trustedDevice?.deviceId == deviceId {
                 sendEnvelope(type: .pairRevoke, payload: EmptyPayload(), on: activeConnection)
+                stopHeartbeat()
                 activeConnection?.close()
                 activeConnection = nil
                 DispatchQueue.main.async { self.callbacks.onDisconnected() }
@@ -206,13 +245,18 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         }
     }
 
-    // MARK: Outbound Dialing (USB Tunnel preferred over Wi-Fi)
+    // MARK: Outbound Dialing (Wired USB Direct preferred over Wi-Fi)
 
     func connectToUSB(localPort: Int = DroidLinkProtocol.usbForwardedControlPort) {
         queue.async { [self] in
             if let active = activeConnection, active.transport == .usb, active.isOpen { return }
             dial(host: "127.0.0.1", port: localPort, transport: .usb, initiatePairing: false, userInitiated: false)
         }
+    }
+
+    /// Event-driven Wired USB Direct Mode dialer targeting `:47931` (`DroidLinkPorts.usbWsPort`).
+    func connectToUsbDirect() {
+        connectToUSB(localPort: Int(DroidLinkPorts.usbWsPort))
     }
 
     func connectToPeer(host: String, port: Int, initiatePairing: Bool = false, userInitiated: Bool = false) {
@@ -354,9 +398,17 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         let certBox = PeerCertBox()
         let remoteHost = Self.extractHostString(nwConn.endpoint)
         let transport: ContinuityTransportKind = (remoteHost == "127.0.0.1" || remoteHost == "::1") ? .usb : .wifi
-        if transport == .wifi, !LocalPeer.isLocal(nwConn.endpoint, ownIPv6Prefixes: LocalPeer.ownIPv6Prefixes()) {
-            nwConn.cancel()
-            return
+        let lanOnlyStrict = lanOnlyStrictModeProvider?() ?? false
+        if transport == .wifi {
+            if lanOnlyStrict {
+                guard let remoteHost, Validation.isPrivateLANIPv4(remoteHost) else {
+                    nwConn.cancel()
+                    return
+                }
+            } else if !LocalPeer.isLocal(nwConn.endpoint, ownIPv6Prefixes: LocalPeer.ownIPv6Prefixes()) {
+                nwConn.cancel()
+                return
+            }
         }
         let wrapper = PeerConnection(nwConnection: nwConn, certBox: certBox, transport: transport,
                                      isOutbound: false, initiatePairing: false, userInitiated: false,
@@ -630,6 +682,16 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         }
         conn.peerCertFingerprint = actualPeerFp
 
+        // Consolidated Protocol V2/V3 control-plane handshake (`auth_hello` / `auth_ack`) alongside legacy v1 (`[FIX-2]`)
+        if header.type == DroidLinkCore.MessageType.authHello.rawValue {
+            handleV2AuthHello(data, actualPeerFp: actualPeerFp, on: conn)
+            return
+        }
+        if header.type == DroidLinkCore.MessageType.authAck.rawValue {
+            handleV2AuthAck(data, actualPeerFp: actualPeerFp, on: conn)
+            return
+        }
+
         let knownType = DroidLinkProtocol.MessageType(rawValue: header.type)
         switch knownType {
         case .hello:
@@ -654,9 +716,10 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             if conn.transport != .usb, let ip = conn.explicitHost, Validation.isPrivateLANIPv4(ip) {
                 updated.lastKnownIP = ip
             }
+            let localCaps = Array(Set(DroidLinkProtocol.Capability.defaultMacCapabilities + DroidLinkCapabilities.defaultFullV3))
             let negotiated = ProtocolNegotiator.negotiate(
-                localVersion: DroidLinkProtocol.version,
-                localCapabilities: DroidLinkProtocol.Capability.defaultMacCapabilities,
+                localVersion: DroidLinkPorts.protocolMaxVersion,
+                localCapabilities: localCaps,
                 remoteVersion: env.payload.protocolVersion,
                 remoteCapabilities: env.payload.capabilities
             )
@@ -698,9 +761,10 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             if conn.transport == .wifi, let ip = conn.explicitHost, Validation.isPrivateLANIPv4(ip) {
                 updated.lastKnownIP = ip
             }
+            let localCaps = Array(Set(DroidLinkProtocol.Capability.defaultMacCapabilities + DroidLinkCapabilities.defaultFullV3))
             let negotiated = ProtocolNegotiator.negotiate(
-                localVersion: DroidLinkProtocol.version,
-                localCapabilities: DroidLinkProtocol.Capability.defaultMacCapabilities,
+                localVersion: DroidLinkPorts.protocolMaxVersion,
+                localCapabilities: localCaps,
                 remoteVersion: env.payload.protocolVersion,
                 remoteCapabilities: env.payload.capabilities
             )
@@ -711,36 +775,62 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             promoteToActive(conn, device: updated)
 
         case .pairRequest:
-            guard let env = try? JSONDecoder().decode(DroidLinkEnvelope<V1PairRequestPayload>.self, from: data),
-                  env.payload.certFingerprint.uppercased() == actualPeerFp else {
+            if let env = try? JSONDecoder().decode(DroidLinkEnvelope<V1PairRequestPayload>.self, from: data),
+               env.payload.certFingerprint.uppercased() == actualPeerFp {
+                handlePairRequest(env, actualPeerFp: actualPeerFp, on: conn)
+            } else if let rawV2 = try? ProtocolCodec.decoder.decode(RawWireEnvelope.self, from: data),
+                      let v2Req = try? ProtocolCodec.decodePayload(rawV2.payload, as: PairRequestPayload.self),
+                      DroidLinkCrypto.normalizeFingerprint(v2Req.certFingerprint) == actualPeerFp {
+                handleV2PairRequest(deviceId: rawV2.deviceId, payload: v2Req, actualPeerFp: actualPeerFp, on: conn)
+            } else {
                 conn.close()
-                return
             }
-            handlePairRequest(env, actualPeerFp: actualPeerFp, on: conn)
 
         case .pairResponse:
-            guard let env = try? JSONDecoder().decode(DroidLinkEnvelope<V1PairResponsePayload>.self, from: data),
-                  env.payload.certFingerprint.uppercased() == actualPeerFp else {
-                conn.close()
-                return
-            }
-            if env.payload.accepted {
-                let trusted = TrustedAndroidDevice(
-                    deviceId: env.deviceId,
-                    name: QuickShareInbound.cleanLabel(env.payload.deviceName, fallback: "Android Phone"),
-                    model: QuickShareInbound.cleanLabel(env.payload.model, fallback: "Android"),
-                    certFingerprint: actualPeerFp,
-                    lastKnownIP: conn.transport == .wifi ? conn.explicitHost : nil,
-                    controlPort: Int(DroidLinkProtocol.defaultControlPort),
-                    transferPort: env.payload.transferPort,
-                    pairedAt: Date(),
-                    lastSeenAt: Date()
-                )
-                keychain.saveTrustedDevice(trusted)
-                promoteToActive(conn, device: trusted)
+            if let env = try? JSONDecoder().decode(DroidLinkEnvelope<V1PairResponsePayload>.self, from: data),
+               env.payload.certFingerprint.uppercased() == actualPeerFp {
+                if env.payload.accepted {
+                    let trusted = TrustedAndroidDevice(
+                        deviceId: env.deviceId,
+                        name: QuickShareInbound.cleanLabel(env.payload.deviceName, fallback: "Android Phone"),
+                        model: QuickShareInbound.cleanLabel(env.payload.model, fallback: "Android"),
+                        certFingerprint: actualPeerFp,
+                        lastKnownIP: conn.transport == .wifi ? conn.explicitHost : nil,
+                        controlPort: Int(DroidLinkProtocol.defaultControlPort),
+                        transferPort: env.payload.transferPort,
+                        pairedAt: Date(),
+                        lastSeenAt: Date()
+                    )
+                    keychain.saveTrustedDevice(trusted)
+                    promoteToActive(conn, device: trusted)
+                } else {
+                    let reason = env.payload.reason ?? "Android declined pairing"
+                    DispatchQueue.main.async { self.callbacks.onPairingFailed(reason) }
+                    conn.close()
+                }
+            } else if let rawV2 = try? ProtocolCodec.decoder.decode(RawWireEnvelope.self, from: data),
+                      let v2Resp = try? ProtocolCodec.decodePayload(rawV2.payload, as: PairResponsePayload.self),
+                      DroidLinkCrypto.normalizeFingerprint(v2Resp.certFingerprint) == actualPeerFp {
+                if v2Resp.accepted {
+                    let trusted = TrustedAndroidDevice(
+                        deviceId: v2Resp.deviceId.isEmpty ? rawV2.deviceId : v2Resp.deviceId,
+                        name: QuickShareInbound.cleanLabel(v2Resp.deviceName, fallback: "Android Phone"),
+                        model: QuickShareInbound.cleanLabel(v2Resp.deviceModel, fallback: "Android"),
+                        certFingerprint: actualPeerFp,
+                        lastKnownIP: conn.transport == .wifi ? conn.explicitHost : nil,
+                        controlPort: v2Resp.wsPort,
+                        transferPort: v2Resp.filePort,
+                        pairedAt: Date(),
+                        lastSeenAt: Date()
+                    )
+                    keychain.saveTrustedDevice(trusted)
+                    promoteToActive(conn, device: trusted)
+                } else {
+                    let reason = v2Resp.reason ?? "Android declined pairing"
+                    DispatchQueue.main.async { self.callbacks.onPairingFailed(reason) }
+                    conn.close()
+                }
             } else {
-                let reason = env.payload.reason ?? "Android declined pairing"
-                DispatchQueue.main.async { self.callbacks.onPairingFailed(reason) }
                 conn.close()
             }
 
@@ -755,6 +845,181 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                 DispatchQueue.main.async { self.callbacks.onV2Envelope(data) }
             }
         }
+    }
+
+    private func handleV2AuthHello(_ data: Data, actualPeerFp: String, on conn: PeerConnection) {
+        guard let rawV2 = try? ProtocolCodec.decoder.decode(RawWireEnvelope.self, from: data),
+              let hello = try? ProtocolCodec.decodePayload(rawV2.payload, as: AuthHelloPayload.self),
+              DroidLinkCrypto.normalizeFingerprint(hello.certFingerprint) == actualPeerFp else {
+            conn.close()
+            return
+        }
+        guard let trusted = keychain.isTrusted(fingerprint: actualPeerFp) else {
+            let rejectAck = AuthAckPayload(
+                protocolVersion: DroidLinkPorts.protocolVersion,
+                minProtocolVersion: 1,
+                maxProtocolVersion: DroidLinkPorts.protocolMaxVersion,
+                authenticated: false,
+                deviceId: keychain.localDeviceId,
+                deviceName: QuickShareReceiver.macName(),
+                platform: DroidLinkPlatform.macos.rawValue,
+                reason: "Device not paired or trust revoked",
+                requiresRepair: true,
+                negotiatedCapabilities: []
+            )
+            if let encoded = try? ProtocolCodec.encode(type: .authAck, deviceId: keychain.localDeviceId, targetDeviceId: rawV2.deviceId, payload: rejectAck) {
+                sendWebSocketFrame(opcode: 0x01, payload: encoded, on: conn)
+            }
+            queue.asyncAfter(deadline: .now() + 0.25) { [weak conn] in conn?.close() }
+            return
+        }
+
+        var updated = trusted
+        updated.deviceId = hello.deviceId.isEmpty ? rawV2.deviceId : hello.deviceId
+        updated.name = QuickShareInbound.cleanLabel(hello.deviceName, fallback: trusted.name)
+        updated.model = QuickShareInbound.cleanLabel(hello.deviceModel, fallback: trusted.model)
+        updated.lastSeenAt = Date()
+        if conn.transport != .usb, let ip = conn.explicitHost, Validation.isPrivateLANIPv4(ip) {
+            updated.lastKnownIP = ip
+        }
+
+        let localCaps = Array(Set(DroidLinkProtocol.Capability.defaultMacCapabilities + DroidLinkCapabilities.defaultFullV3))
+        let remoteMaxVer = max(hello.protocolVersion, hello.maxProtocolVersion ?? hello.protocolVersion)
+        let negotiated = ProtocolNegotiator.negotiate(
+            localVersion: DroidLinkPorts.protocolMaxVersion,
+            localCapabilities: localCaps,
+            remoteVersion: remoteMaxVer,
+            remoteCapabilities: hello.capabilities
+        )
+        conn.negotiatedCapabilities = negotiated
+        self.negotiatedCapabilities = negotiated
+        DispatchQueue.main.async { self.callbacks.onCapabilitiesNegotiated(negotiated) }
+        keychain.saveTrustedDevice(updated)
+        promoteToActive(conn, device: updated)
+
+        let ack = AuthAckPayload(
+            protocolVersion: negotiated.protocolVersion,
+            minProtocolVersion: 1,
+            maxProtocolVersion: DroidLinkPorts.protocolMaxVersion,
+            authenticated: true,
+            deviceId: keychain.localDeviceId,
+            deviceName: QuickShareReceiver.macName(),
+            platform: DroidLinkPlatform.macos.rawValue,
+            requiresRepair: false,
+            negotiatedCapabilities: Array(negotiated.capabilities).sorted()
+        )
+        if let encoded = try? ProtocolCodec.encode(type: .authAck, deviceId: keychain.localDeviceId, targetDeviceId: updated.deviceId, payload: ack) {
+            sendWebSocketFrame(opcode: 0x01, payload: encoded, on: conn)
+        }
+    }
+
+    private func handleV2AuthAck(_ data: Data, actualPeerFp: String, on conn: PeerConnection) {
+        guard let rawV2 = try? ProtocolCodec.decoder.decode(RawWireEnvelope.self, from: data),
+              let ack = try? ProtocolCodec.decodePayload(rawV2.payload, as: AuthAckPayload.self) else {
+            conn.close()
+            return
+        }
+        guard ack.authenticated, let trusted = keychain.isTrusted(fingerprint: actualPeerFp) else {
+            if ack.requiresRepair {
+                DispatchQueue.main.async {
+                    self.callbacks.onPairingFailed(ack.reason ?? "Peer requires re-pairing.")
+                }
+            }
+            conn.close()
+            return
+        }
+        var updated = trusted
+        updated.name = QuickShareInbound.cleanLabel(ack.deviceName, fallback: trusted.name)
+        updated.lastSeenAt = Date()
+        if conn.transport != .usb, let ip = conn.explicitHost, Validation.isPrivateLANIPv4(ip) {
+            updated.lastKnownIP = ip
+        }
+        let localCaps = Array(Set(DroidLinkProtocol.Capability.defaultMacCapabilities + DroidLinkCapabilities.defaultFullV3))
+        let remoteMaxVer = max(ack.protocolVersion, ack.maxProtocolVersion ?? ack.protocolVersion)
+        let negotiated = ProtocolNegotiator.negotiate(
+            localVersion: DroidLinkPorts.protocolMaxVersion,
+            localCapabilities: localCaps,
+            remoteVersion: remoteMaxVer,
+            remoteCapabilities: ack.negotiatedCapabilities
+        )
+        conn.negotiatedCapabilities = negotiated
+        self.negotiatedCapabilities = negotiated
+        DispatchQueue.main.async { self.callbacks.onCapabilitiesNegotiated(negotiated) }
+        keychain.saveTrustedDevice(updated)
+        promoteToActive(conn, device: updated)
+    }
+
+    private func handleV2PairRequest(deviceId: String, payload: PairRequestPayload, actualPeerFp: String, on conn: PeerConnection) {
+        let tokenMatches = !payload.pairingToken.isEmpty &&
+            (payload.pairingToken == activeQRToken || payload.pairingToken == activePairingPIN)
+        let expectedQRProof = DroidLinkProtocol.qrPairingProof(
+            token: activeQRToken,
+            clientFingerprint: actualPeerFp,
+            serverFingerprint: conn.localFingerprint
+        )
+        let expectedPINProof = DroidLinkProtocol.qrPairingProof(
+            token: activePairingPIN,
+            clientFingerprint: actualPeerFp,
+            serverFingerprint: conn.localFingerprint
+        )
+        let proofMatches = payload.pairingToken.uppercased() == expectedQRProof || payload.pairingToken.uppercased() == expectedPINProof
+
+        let completeDecision: (Bool) -> Void = { [weak self, weak conn] accepted in
+            guard let self, let conn, conn.isOpen else { return }
+            let resp = PairResponsePayload(
+                accepted: accepted,
+                deviceId: self.keychain.localDeviceId,
+                deviceName: QuickShareReceiver.macName(),
+                deviceModel: MacNetwork.computerModel(),
+                platform: DroidLinkPlatform.macos.rawValue,
+                certFingerprint: conn.localFingerprint,
+                certPem: "",
+                wsPort: Int(self.listeningPort),
+                filePort: self.transferPort,
+                reason: accepted ? nil : "Declined on Mac"
+            )
+            if let encoded = try? ProtocolCodec.encode(type: .pairResponse, deviceId: self.keychain.localDeviceId, targetDeviceId: deviceId, payload: resp) {
+                self.sendWebSocketFrame(opcode: 0x01, payload: encoded, on: conn)
+            }
+            if accepted {
+                self.activeQRToken = PairingQRCode.randomString(16, from: "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789")
+                self.activePairingPIN = PairingQRCode.randomString(6, from: "0123456789")
+                let trusted = TrustedAndroidDevice(
+                    deviceId: payload.deviceId.isEmpty ? deviceId : payload.deviceId,
+                    name: QuickShareInbound.cleanLabel(payload.deviceName, fallback: "Android Phone"),
+                    model: QuickShareInbound.cleanLabel(payload.deviceModel, fallback: "Android"),
+                    certFingerprint: actualPeerFp,
+                    lastKnownIP: conn.transport == .wifi ? conn.explicitHost : nil,
+                    controlPort: payload.wsPort,
+                    transferPort: payload.filePort,
+                    pairedAt: Date(),
+                    lastSeenAt: Date()
+                )
+                self.keychain.saveTrustedDevice(trusted)
+                self.promoteToActive(conn, device: trusted)
+            } else {
+                conn.close()
+            }
+        }
+
+        if tokenMatches || proofMatches || keychain.isTrusted(fingerprint: actualPeerFp) != nil {
+            completeDecision(true)
+            return
+        }
+
+        let reqId = UUID()
+        let sas = DroidLinkProtocol.sasCode(fingerprintA: actualPeerFp, fingerprintB: conn.localFingerprint)
+        let prompt = PendingPairingRequest(
+            id: reqId,
+            deviceId: payload.deviceId.isEmpty ? deviceId : payload.deviceId,
+            deviceName: QuickShareInbound.cleanLabel(payload.deviceName, fallback: "Android Phone"),
+            model: QuickShareInbound.cleanLabel(payload.deviceModel, fallback: "Android"),
+            certFingerprint: actualPeerFp,
+            sasCode: sas
+        )
+        conn.awaitingUserPairingPrompt = true
+        pendingPairingAnswers[reqId] = completeDecision
+        DispatchQueue.main.async { self.callbacks.onPairingPrompt(prompt) }
     }
 
     private func handlePairRequest(_ env: DroidLinkEnvelope<V1PairRequestPayload>, actualPeerFp: String, on conn: PeerConnection) {
@@ -924,6 +1189,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             existing.close()
         }
         activeConnection = conn
+        startHeartbeatIfConnected()
         let peerHost = conn.transport == .usb ? "127.0.0.1" : (conn.explicitHost ?? device.lastKnownIP ?? "")
         DispatchQueue.main.async {
             self.callbacks.onPhaseChanged(.connected)
@@ -937,6 +1203,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         pendingConnections.removeValue(forKey: conn.id)
         if activeConnection === conn {
             activeConnection = nil
+            stopHeartbeat()
             negotiatedCapabilities = .v1Fallback
             DispatchQueue.main.async {
                 self.callbacks.onPhaseChanged(.disconnected)
@@ -954,6 +1221,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
     }
 
     private func sendHello(on conn: PeerConnection, isAck: Bool) {
+        let localCaps = Array(Set(DroidLinkProtocol.Capability.defaultMacCapabilities + DroidLinkCapabilities.defaultFullV3))
         let payload = HelloPayload(
             deviceName: QuickShareReceiver.macName(),
             platform: "macos",
@@ -962,8 +1230,8 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             controlPort: Int(listeningPort),
             transferPort: transferPort,
             certFingerprint: conn.localFingerprint,
-            capabilities: DroidLinkProtocol.Capability.defaultMacCapabilities,
-            protocolVersion: DroidLinkProtocol.version
+            capabilities: localCaps,
+            protocolVersion: DroidLinkPorts.protocolMaxVersion
         )
         sendEnvelope(type: isAck ? .helloAck : .hello, payload: payload, on: conn)
     }
@@ -1004,13 +1272,21 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         )
     }
 
-    private func startHeartbeat() {
+    private func startHeartbeatIfConnected() {
         heartbeatTimer?.cancel()
+        heartbeatTimer = nil
+        guard activeConnection?.isOpen == true else { return }
+        let interval = heartbeatIntervalSeconds
+        let leewayMs = max(500, Int(interval * 250))
         let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now() + 8, repeating: 8)
+        timer.schedule(deadline: .now() + interval, repeating: interval, leeway: .milliseconds(leewayMs))
         timer.setEventHandler { [weak self] in
-            guard let self, let active = self.activeConnection, active.isOpen else { return }
-            if Date().timeIntervalSince(active.lastSeenAt) > 25 {
+            guard let self, let active = self.activeConnection, active.isOpen else {
+                self?.stopHeartbeat()
+                return
+            }
+            let staleTimeout = max(25.0, self.heartbeatIntervalSeconds * 3.1)
+            if Date().timeIntervalSince(active.lastSeenAt) > staleTimeout {
                 active.close()
                 return
             }
@@ -1019,6 +1295,11 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         }
         timer.resume()
         heartbeatTimer = timer
+    }
+
+    private func stopHeartbeat() {
+        heartbeatTimer?.cancel()
+        heartbeatTimer = nil
     }
 
     // MARK: TLS Stream Configuration

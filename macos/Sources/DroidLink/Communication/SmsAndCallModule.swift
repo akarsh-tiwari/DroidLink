@@ -8,8 +8,17 @@ public struct PendingSmsStatus: Equatable, Sendable {
     public let errorMessage: String?
 }
 
-/// Manages multi-device SMS/MMS conversations, sending SMS replies from Mac,
-/// paginated Android Call History sync, dialing/answering/declining/ending/muting calls,
+/// `[FIX-6]` Canonical Protocol V2 call state control actions.
+public enum CallControlCommand: Equatable, Sendable {
+    case answer
+    case decline(rejectSms: String? = nil)
+    case end
+    case mute(Bool)
+}
+
+/// Manages multi-device SMS/MMS conversations with dual-SIM slot selection (`[FIX-6]`),
+/// sending SMS replies from Mac over Protocol V2 (`sms_send`), paginated Android Call History sync,
+/// dialing/answering/declining/ending/muting calls via Protocol V2 (`call_answer`/`call_decline`/`call_end`/`call_mute`),
 /// and displaying missed call alerts.
 @MainActor
 public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
@@ -23,6 +32,8 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
     @Published public private(set) var callLogPermissionGrantedByDevice: [String: Bool] = [:]
     @Published public private(set) var lastDialResult: CallDialResultPayload?
     @Published public var confirmBeforeDial: Bool = false
+    /// Dual-SIM slot preference (`nil` = default SIM, `0` = SIM 1, `1` = SIM 2).
+    @Published public var selectedSimSlot: Int? = nil
 
     public let handledTypes: Set<MessageType> = [
         .smsThreadsResponse,
@@ -47,7 +58,7 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
         self.router = router
     }
 
-    // MARK: - SMS Actions
+    // MARK: - SMS Actions (Protocol V2 with Dual-SIM `simSlot`)
 
     public func refreshThreads(deviceId: String? = nil, limit: Int = 40, offset: Int = 0) {
         Task {
@@ -70,7 +81,7 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
     }
 
     public func sendSms(
-        deviceId: String,
+        deviceId: String?,
         address: String,
         body: String,
         threadId: String? = nil,
@@ -79,6 +90,7 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         let requestId = UUID().uuidString
+        let effectiveSimSlot = simSlot ?? selectedSimSlot
         lastSendResult = PendingSmsStatus(requestId: requestId, success: nil, errorMessage: nil)
 
         Task {
@@ -89,14 +101,14 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
                     address: address,
                     body: trimmed,
                     threadId: threadId,
-                    simSlot: simSlot
+                    simSlot: effectiveSimSlot
                 ),
                 toDeviceId: deviceId
             )
         }
     }
 
-    // MARK: - Call History & Dialer Actions
+    // MARK: - Call History & Dialer Actions (Protocol V2 with Dual-SIM `simSlot`)
 
     public func requestCallHistory(deviceId: String? = nil, limit: Int = 40, offset: Int = 0) {
         Task {
@@ -117,16 +129,30 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
         let cleaned = phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return }
         let isConfirmed = confirmed ?? !confirmBeforeDial
+        let effectiveSimSlot = simSlot ?? selectedSimSlot
         Task {
             try? await router?.send(
                 type: .callDial,
-                payload: CallDialPayload(phoneNumber: cleaned, simSlot: simSlot, confirmed: isConfirmed),
+                payload: CallDialPayload(phoneNumber: cleaned, simSlot: effectiveSimSlot, confirmed: isConfirmed),
                 toDeviceId: deviceId
             )
         }
     }
 
-    public func answerCall(deviceId: String, callId: String? = nil) {
+    public func performCallControl(deviceId: String?, callId: String?, command: CallControlCommand) {
+        switch command {
+        case .answer:
+            answerCall(deviceId: deviceId, callId: callId)
+        case .decline(let rejectSms):
+            declineCall(deviceId: deviceId, callId: callId, rejectSms: rejectSms)
+        case .end:
+            endCall(deviceId: deviceId, callId: callId)
+        case .mute(let muted):
+            setCallMuted(deviceId: deviceId, muted: muted)
+        }
+    }
+
+    public func answerCall(deviceId: String?, callId: String? = nil) {
         Task {
             try? await router?.send(
                 type: .callAnswer,
@@ -136,7 +162,7 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
         }
     }
 
-    public func declineCall(deviceId: String, callId: String? = nil, rejectSms: String? = nil) {
+    public func declineCall(deviceId: String?, callId: String? = nil, rejectSms: String? = nil) {
         Task {
             try? await router?.send(
                 type: .callDecline,
@@ -146,7 +172,7 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
         }
     }
 
-    public func endCall(deviceId: String, callId: String? = nil) {
+    public func endCall(deviceId: String?, callId: String? = nil) {
         Task {
             try? await router?.send(
                 type: .callEnd,
@@ -156,7 +182,7 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
         }
     }
 
-    public func setCallMuted(deviceId: String, muted: Bool) {
+    public func setCallMuted(deviceId: String?, muted: Bool) {
         Task {
             try? await router?.send(
                 type: .callMute,
@@ -210,7 +236,13 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
             postMacAlert(
                 id: "sms_\(msg.messageId)",
                 title: msg.contactName ?? msg.address,
-                body: msg.body
+                body: msg.body,
+                categoryIdentifier: NotificationSyncManager.CategoryID.smsMessage,
+                userInfo: [
+                    "messageId": msg.messageId,
+                    "senderNumber": msg.address,
+                    "threadId": msg.threadId
+                ]
             )
 
         case .callState:
@@ -223,7 +255,9 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
                     postMacAlert(
                         id: "call_\(call.callId)",
                         title: "Incoming Call",
-                        body: call.contactName.map { "\($0) (\(call.phoneNumber))" } ?? call.phoneNumber
+                        body: call.contactName.map { "\($0) (\(call.phoneNumber))" } ?? call.phoneNumber,
+                        categoryIdentifier: NotificationSyncManager.CategoryID.incomingCall,
+                        userInfo: ["callId": call.callId]
                     )
                 }
             }
@@ -265,18 +299,30 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
         "\(deviceId)::\(threadId)"
     }
 
-    private func postMacAlert(id: String, title: String, body: String) {
+    private func postMacAlert(
+        id: String,
+        title: String,
+        body: String,
+        categoryIdentifier: String? = nil,
+        userInfo: [AnyHashable: Any] = [:]
+    ) {
         guard hasValidBundle else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
+        if let categoryIdentifier {
+            content.categoryIdentifier = categoryIdentifier
+        }
+        if !userInfo.isEmpty {
+            content.userInfo = userInfo
+        }
         let req = UNNotificationRequest(identifier: id, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)
     }
 }
 
-// MARK: - SwiftUI Views (SMS Inbox + Dialer + Active Call Banner)
+// MARK: - SwiftUI Views (SMS Inbox + Dual-SIM Selector + Dialer + Active Call Banner)
 
 public struct IncomingCallBannerView: View {
     @ObservedObject private var module: SmsAndCallModule
@@ -368,13 +414,22 @@ public struct SmsAndCallView: View {
         VStack(spacing: 10) {
             IncomingCallBannerView(module: module, deviceId: deviceId)
 
-            // Quick Dial Bar
+            // Quick Dial Bar + Dual-SIM Selector
             HStack(spacing: 8) {
                 TextField("Dial phone number…", text: $dialNumber)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit {
                         module.dial(deviceId: deviceId, phoneNumber: dialNumber)
                     }
+
+                Picker("SIM", selection: $module.selectedSimSlot) {
+                    Text("Default SIM").tag(Optional<Int>.none)
+                    Text("SIM 1").tag(Optional<Int>.some(0))
+                    Text("SIM 2").tag(Optional<Int>.some(1))
+                }
+                .pickerStyle(.menu)
+                .frame(width: 112)
+
                 Button("Call") {
                     module.dial(deviceId: deviceId, phoneNumber: dialNumber)
                 }
@@ -506,7 +561,13 @@ public struct SmsAndCallView: View {
         guard let address = thread.addresses.first else { return }
         let body = draftSms.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
-        module.sendSms(deviceId: deviceId, address: address, body: body, threadId: thread.threadId)
+        module.sendSms(
+            deviceId: deviceId,
+            address: address,
+            body: body,
+            threadId: thread.threadId,
+            simSlot: module.selectedSimSlot
+        )
         draftSms = ""
     }
 }

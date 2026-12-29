@@ -1,3 +1,5 @@
+// Built with DroidLink by Vaibhav Tripathi.
+
 import AppKit
 import CoreBluetooth
 import CryptoKit
@@ -20,12 +22,54 @@ public enum ProximityOverlayState: Equatable, Sendable {
     case completed(peerName: String, message: String)
 }
 
+/// Thread-safe per-peer BLE RSSI sample coalescer running on `bleQueue` before hopping to `@MainActor` (`[OPT-5]`).
+/// Limits CoreBluetooth duplicate RSSI callbacks to at most 2 Hz (`0.5s` minimum interval) per peer.
+public final class BleRssiCoalescer: @unchecked Sendable {
+    public static let defaultMinIntervalSeconds: TimeInterval = 0.5 // Max 2 Hz per peer
+
+    private let lock = NSLock()
+    private let minIntervalSeconds: TimeInterval
+    private var lastAcceptedByPeer: [String: TimeInterval] = [:]
+
+    public init(minIntervalSeconds: TimeInterval = BleRssiCoalescer.defaultMinIntervalSeconds) {
+        self.minIntervalSeconds = max(0.05, minIntervalSeconds)
+    }
+
+    public func shouldAccept(peerKey: String, now: TimeInterval) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if let last = lastAcceptedByPeer[peerKey], (now - last) < minIntervalSeconds {
+            return false
+        }
+        lastAcceptedByPeer[peerKey] = now
+        return true
+    }
+
+    public func reset() {
+        lock.lock()
+        lastAcceptedByPeer.removeAll()
+        lock.unlock()
+    }
+}
+
 /// CoreBluetooth Central + Peripheral proximity engine powering AirDrop-style "Chipkao-Transfer" on macOS.
+/// - `[FIX-1]`: Advertises compact `"DL:<22-char Base64URL>"` beacons fitting cleanly within 31-byte BLE packets,
+///   parses BOTH `ServiceData` and `LocalName` (`DL:` and legacy `DL2:`), and rotates/matches across ALL paired peers
+///   using `DroidLinkCore`'s 15-minute `DroidLinkBleSpec` & `MultiPeerBleRotationScheduler`.
+/// - `[OPT-5]`: Coalesces CoreBluetooth duplicate RSSI samples on `bleQueue` (max 2 Hz per peer) before hopping to
+///   `@MainActor`, stops scanning/advertising on display sleep or zero paired peers, and stops `pruneTimer`
+///   whenever the tracked peer map is empty.
 @MainActor
 public final class BleProximityEngine: NSObject, ObservableObject, DroidLinkFeatureModule {
+    public static let multiPeerCycleIntervalSeconds: TimeInterval = 30.0
+
     @Published public private(set) var overlayState: ProximityOverlayState = .hidden
     @Published public private(set) var isBleRunning: Bool = false
+    @Published public private(set) var isScanningActive: Bool = false
+    @Published public private(set) var isAdvertisingActive: Bool = false
+    @Published public private(set) var isDisplayAwake: Bool = true
     @Published public private(set) var lastObservedRssiDbm: Int?
+    @Published public private(set) var lastAdvertisedLocalName: String?
 
     public let handledTypes: Set<MessageType> = [
         .proximityHandoffIntent,
@@ -37,25 +81,51 @@ public final class BleProximityEngine: NSObject, ObservableObject, DroidLinkFeat
     /// Optional hook forwarding verified peer RSSI samples to Phase 2 `ProximityAutoLockManager`.
     public var onVerifiedPeerRssi: ((_ peerDeviceId: String, _ rssiDbm: Int, _ nowMs: Int64) -> Void)?
 
+    public var isPruneTimerActive: Bool { pruneTimer != nil }
+    public var activeTrackedPeerCount: Int { trackedPeerLastSeen.count }
+    public var pairedPeerCount: Int { pairedPeers.count }
+
     private weak var router: DroidLinkTransportRouter?
     private let keychain: DroidLinkKeychain
     private let rssiFilter = ProximityRssiFilter()
-    private let bleQueue = DispatchQueue(label: "com.droidlink.macos.ble", qos: .userInitiated)
+    private let rssiCoalescer = BleRssiCoalescer()
+    private let bleQueue = DispatchQueue(label: "com.droidlink.macos.ble", qos: .utility)
+
     private var centralManager: CBCentralManager?
     private var peripheralManager: CBPeripheralManager?
-    private var rotationTimer: Timer?
-    private var pruneTimer: Timer?
+    private var rotationScheduler: MultiPeerBleRotationScheduler?
+    private var pairedPeers: [BlePairedPeer] = []
+    private var trackedPeerLastSeen: [String: TimeInterval] = [:]
+    private var ecoBleScanEnabled: Bool = true
+
+    private nonisolated(unsafe) var rotationTimer: Timer?
+    private nonisolated(unsafe) var pruneTimer: Timer?
+    private nonisolated(unsafe) var workspaceObservers: [NSObjectProtocol] = []
     private var activePayloadSummaryProvider: () -> String
 
     public init(
         keychain: DroidLinkKeychain = .shared,
         router: DroidLinkTransportRouter? = nil,
+        observeSystemEvents: Bool = true,
         activePayloadSummaryProvider: @escaping () -> String = { "Active Clipboard / Selected File" }
     ) {
         self.keychain = keychain
         self.router = router
         self.activePayloadSummaryProvider = activePayloadSummaryProvider
         super.init()
+        reloadPairedPeersFromKeychain()
+        if observeSystemEvents {
+            installSleepObservers()
+        }
+    }
+
+    deinit {
+        rotationTimer?.invalidate()
+        pruneTimer?.invalidate()
+        let nc = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers {
+            nc.removeObserver(obs)
+        }
     }
 
     public func attach(router: DroidLinkTransportRouter) {
@@ -63,90 +133,160 @@ public final class BleProximityEngine: NSObject, ObservableObject, DroidLinkFeat
     }
 
     public func start() {
-        guard centralManager == nil else { return }
-        centralManager = CBCentralManager(delegate: self, queue: bleQueue, options: [CBCentralManagerOptionShowPowerAlertKey: false])
-        peripheralManager = CBPeripheralManager(delegate: self, queue: bleQueue, options: [CBPeripheralManagerOptionShowPowerAlertKey: false])
+        reloadPairedPeersFromKeychain()
         isBleRunning = true
 
-        rotationTimer?.invalidate()
-        rotationTimer = Timer.scheduledTimer(withTimeInterval: TimeInterval(DroidLinkBleSpec.rotationWindowSeconds), repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.restartAdvertising() }
+        guard shouldRadioBeActive else {
+            stopActiveRadiosLocked()
+            return
         }
 
-        pruneTimer?.invalidate()
-        pruneTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                let expired = self.rssiFilter.pruneStale(now: Date().timeIntervalSince1970)
-                if case .nearbyReady(_, let peerId, _, _, _, _, let incoming) = self.overlayState,
-                   !incoming, expired.contains(peerId) {
-                    self.overlayState = .hidden
-                    ChipkaoOverlayPanelController.shared.hide()
-                }
-            }
+        if centralManager == nil {
+            centralManager = CBCentralManager(delegate: self, queue: bleQueue, options: [CBCentralManagerOptionShowPowerAlertKey: false])
         }
+        if peripheralManager == nil {
+            peripheralManager = CBPeripheralManager(delegate: self, queue: bleQueue, options: [CBCentralManagerOptionShowPowerAlertKey: false])
+        }
+
+        scheduleRotationTimer()
+        updateRadioActivityForCurrentState()
+        // NOTE ([OPT-5]): Do NOT start `pruneTimer` here while trackedPeerLastSeen is empty.
+        // It starts lazily only when the first tracked peer sample arrives.
     }
 
     public func stop() {
         rotationTimer?.invalidate()
         rotationTimer = nil
-        pruneTimer?.invalidate()
-        pruneTimer = nil
-        centralManager?.stopScan()
-        peripheralManager?.stopAdvertising()
+        stopPruneTimer()
+        stopActiveRadiosLocked()
         centralManager = nil
         peripheralManager = nil
         isBleRunning = false
+        trackedPeerLastSeen.removeAll()
         rssiFilter.reset()
+        rssiCoalescer.reset()
         overlayState = .hidden
         ChipkaoOverlayPanelController.shared.hide()
     }
 
-    private func restartAdvertising() {
-        guard let peripheral = peripheralManager, peripheral.state == .poweredOn,
-              let localFp = (try? keychain.ensureIdentity())?.fingerprint,
-              let primaryPhone = keychain.loadTrustedDevices().first else { return }
+    /// Reloads all paired peers from the Keychain/TrustStore so multi-peer rotation & scanning stay synced.
+    public func refreshPairedPeers() {
+        reloadPairedPeersFromKeychain()
+        if isBleRunning {
+            if shouldRadioBeActive {
+                if centralManager == nil {
+                    centralManager = CBCentralManager(delegate: self, queue: bleQueue, options: [CBCentralManagerOptionShowPowerAlertKey: false])
+                }
+                if peripheralManager == nil {
+                    peripheralManager = CBPeripheralManager(delegate: self, queue: bleQueue, options: [CBCentralManagerOptionShowPowerAlertKey: false])
+                }
+                scheduleRotationTimer()
+                updateRadioActivityForCurrentState()
+            } else {
+                rotationTimer?.invalidate()
+                rotationTimer = nil
+                stopActiveRadiosLocked()
+            }
+        }
+    }
 
-        let payload = DroidLinkBleSpec.generateEphemeralPayload(
-            localFingerprint: localFp,
-            peerFingerprint: primaryPhone.certFingerprint
-        )
-        peripheral.stopAdvertising()
-        // CoreBluetooth advertises the custom service UUID plus the rotating ephemeral token in local name / service data.
-        let advData: [String: Any] = [
-            CBAdvertisementDataServiceUUIDsKey: [DroidLinkBleSpec.serviceUUID],
-            CBAdvertisementDataLocalNameKey: "DL2:\(DroidLinkBleSpec.hexString(payload))"
-        ]
-        peripheral.startAdvertising(advData)
+    /// Updates display/system sleep state (`[OPT-5]`) — stops scanning & advertising on sleep.
+    public func setDisplayAwake(_ awake: Bool) {
+        guard isDisplayAwake != awake else { return }
+        isDisplayAwake = awake
+        if !awake {
+            rotationTimer?.invalidate()
+            rotationTimer = nil
+            stopActiveRadiosLocked()
+        } else if isBleRunning {
+            refreshPairedPeers()
+        }
+    }
+
+    /// Synchronizes BLE duty-cycle with Smart Eco Power Engine (`[FEAT-12]`).
+    public func applyEcoPolicy(_ policy: EcoPowerPolicy) {
+        let shouldEnable = policy.bleScanIntervalMs > 0
+        guard ecoBleScanEnabled != shouldEnable else { return }
+        ecoBleScanEnabled = shouldEnable
+        if isBleRunning {
+            if shouldRadioBeActive {
+                scheduleRotationTimer()
+                updateRadioActivityForCurrentState()
+            } else {
+                rotationTimer?.invalidate()
+                rotationTimer = nil
+                stopActiveRadiosLocked()
+            }
+        }
+    }
+
+    /// Exposes the CoreBluetooth advertisement dictionary for the next peer slot (`[FIX-1]`),
+    /// using compact `"DL:<22-char Base64URL>"` local name fitting within 31-byte BLE packets.
+    public func nextScheduledAdvertisement(
+        epochSeconds: Int64 = Int64(Date().timeIntervalSince1970)
+    ) -> (peer: BlePairedPeer, advertisementData: [String: Any], compactLocalName: String)? {
+        reloadPairedPeersFromKeychain()
+        guard let scheduled = rotationScheduler?.nextAdvertisement(epochSeconds: epochSeconds) else {
+            return nil
+        }
+        let advData = DroidLinkBleSpec.buildAdvertisementData(payload: scheduled.payload)
+        lastAdvertisedLocalName = scheduled.compactLocalName
+        return (scheduled.peer, advData, scheduled.compactLocalName)
+    }
+
+    /// Testable coalescing gate (max 2 Hz per peer) matching `bleQueue` CoreBluetooth callback behavior (`[OPT-5]`).
+    public func shouldAcceptCoalescedSample(peerKey: String, now: TimeInterval) -> Bool {
+        rssiCoalescer.shouldAccept(peerKey: peerKey, now: now)
+    }
+
+    /// Processes either raw `ServiceData` or `LocalName` (`"DL:<22-char>"` or legacy `"DL2:<32-hex>"`)
+    /// and matches across ALL paired peers (`[FIX-1]`).
+    public func processDiscoveredAdvertisement(
+        serviceData: Data?,
+        localName: String?,
+        rssiDbm: Int,
+        now: TimeInterval = Date().timeIntervalSince1970
+    ) {
+        guard let payload = DroidLinkBleSpec.extractPayload(serviceData: serviceData, localName: localName) else {
+            return
+        }
+        processDiscoveredPayload(payload, rssiDbm: rssiDbm, now: now)
     }
 
     public func processDiscoveredPayload(_ serviceData: Data, rssiDbm: Int, now: TimeInterval = Date().timeIntervalSince1970) {
         guard let localFp = (try? keychain.ensureIdentity())?.fingerprint else { return }
-        let paired = keychain.loadTrustedDevices()
-        guard let matched = paired.first(where: { phone in
-            DroidLinkBleSpec.verifyEphemeralPayload(
-                serviceData,
-                localFingerprint: localFp,
-                candidatePeerFingerprint: phone.certFingerprint,
-                nowEpochSeconds: Int64(now)
-            )
-        }) else { return }
+        reloadPairedPeersFromKeychain()
+        guard !pairedPeers.isEmpty else { return }
+
+        guard let matched = DroidLinkBleSpec.matchPayload(
+            serviceData,
+            localFingerprint: localFp,
+            pairedPeers: pairedPeers,
+            nowEpochSeconds: Int64(now)
+        ) else { return }
+
+        let peerId = matched.peer.peerId
+        let peerName = matched.peer.displayName ?? keychain.trustedDevice(byId: peerId)?.name ?? "Android Phone"
 
         lastObservedRssiDbm = rssiDbm
-        onVerifiedPeerRssi?(matched.deviceId, rssiDbm, Int64(now * 1000.0))
-        let snap = rssiFilter.onSample(peerId: matched.deviceId, rssiDbm: rssiDbm, timestamp: now)
+        onVerifiedPeerRssi?(peerId, rssiDbm, Int64(now * 1000.0))
+
+        trackedPeerLastSeen[peerId] = now
+        startPruneTimerIfNeeded()
+
+        let snap = rssiFilter.onSample(peerId: peerId, rssiDbm: rssiDbm, timestamp: now)
         if snap.isTriggered {
             let summary = activePayloadSummaryProvider()
             let handoffId: String
-            if case .nearbyReady(let existingId, let existingPeer, _, _, _, _, _) = overlayState, existingPeer == matched.deviceId {
+            if case .nearbyReady(let existingId, let existingPeer, _, _, _, _, _) = overlayState, existingPeer == peerId {
                 handoffId = existingId
             } else {
                 handoffId = UUID().uuidString
             }
             overlayState = .nearbyReady(
                 handoffId: handoffId,
-                peerDeviceId: matched.deviceId,
-                peerName: matched.name,
+                peerDeviceId: peerId,
+                peerName: peerName,
                 smoothedRssiDbm: Int(snap.smoothedRssi),
                 ephemeralTokenHex: DroidLinkBleSpec.hexString(serviceData),
                 payloadTitle: summary,
@@ -154,10 +294,33 @@ public final class BleProximityEngine: NSObject, ObservableObject, DroidLinkFeat
             )
             ChipkaoOverlayPanelController.shared.present(engine: self)
         } else if case .nearbyReady(_, let existingPeer, _, _, _, _, let incoming) = overlayState,
-                  !incoming, existingPeer == matched.deviceId {
+                  !incoming, existingPeer == peerId {
             overlayState = .hidden
             ChipkaoOverlayPanelController.shared.hide()
         }
+    }
+
+    /// Deterministically runs a single stale-peer prune cycle and stops `pruneTimer` as soon as the tracked peer map empties (`[OPT-5]`).
+    @discardableResult
+    public func pruneStalePeersNow(now: TimeInterval = Date().timeIntervalSince1970) -> [String] {
+        let expiredTriggered = rssiFilter.pruneStale(now: now)
+        var expiredAll = Set(expiredTriggered)
+        for (peerId, lastSeen) in trackedPeerLastSeen where (now - lastSeen) >= DroidLinkBleSpec.staleTimeoutSeconds {
+            expiredAll.insert(peerId)
+        }
+        for id in expiredAll {
+            trackedPeerLastSeen.removeValue(forKey: id)
+        }
+        if !expiredAll.isEmpty,
+           case .nearbyReady(_, let peerId, _, _, _, _, let incoming) = overlayState,
+           !incoming, expiredAll.contains(peerId) {
+            overlayState = .hidden
+            ChipkaoOverlayPanelController.shared.hide()
+        }
+        if trackedPeerLastSeen.isEmpty {
+            stopPruneTimer()
+        }
+        return Array(expiredAll)
     }
 
     public func confirmHandoff() {
@@ -187,6 +350,8 @@ public final class BleProximityEngine: NSObject, ObservableObject, DroidLinkFeat
                 onConfirmWifiHandoff?(peerId, payloadTitle)
             }
             rssiFilter.dismiss(peerId: peerId, now: Date().timeIntervalSince1970)
+            trackedPeerLastSeen.removeValue(forKey: peerId)
+            if trackedPeerLastSeen.isEmpty { stopPruneTimer() }
             overlayState = .completed(peerName: peerName, message: "Sent \(payloadTitle) over mTLS Wi-Fi")
             try? await Task.sleep(nanoseconds: 2_200_000_000)
             if case .completed = overlayState {
@@ -199,6 +364,8 @@ public final class BleProximityEngine: NSObject, ObservableObject, DroidLinkFeat
     public func dismissOverlay() {
         if case .nearbyReady(let handoffId, let peerId, _, _, _, _, let incoming) = overlayState {
             rssiFilter.dismiss(peerId: peerId, now: Date().timeIntervalSince1970)
+            trackedPeerLastSeen.removeValue(forKey: peerId)
+            if trackedPeerLastSeen.isEmpty { stopPruneTimer() }
             if incoming {
                 Task {
                     try? await router?.send(
@@ -240,15 +407,132 @@ public final class BleProximityEngine: NSObject, ObservableObject, DroidLinkFeat
             break
         }
     }
-}
 
-extension BleProximityEngine: CBCentralManagerDelegate, CBPeripheralManagerDelegate {
-    nonisolated public func centralManagerDidUpdateState(_ central: CBCentralManager) {
-        if central.state == .poweredOn {
+    // MARK: - Internal Radio, Timer & Peer Management
+
+    private var shouldRadioBeActive: Bool {
+        isBleRunning && isDisplayAwake && !pairedPeers.isEmpty && ecoBleScanEnabled
+    }
+
+    private func reloadPairedPeersFromKeychain() {
+        let trusted = keychain.loadTrustedDevices()
+        let mapped = trusted.map {
+            BlePairedPeer(peerId: $0.deviceId, certFingerprint: $0.certFingerprint, displayName: $0.name)
+        }
+        pairedPeers = mapped
+        if let localFp = (try? keychain.ensureIdentity())?.fingerprint {
+            if let scheduler = rotationScheduler {
+                scheduler.updatePairedPeers(mapped)
+            } else {
+                rotationScheduler = MultiPeerBleRotationScheduler(localFingerprint: localFp, pairedPeers: mapped)
+            }
+        }
+    }
+
+    private func scheduleRotationTimer() {
+        rotationTimer?.invalidate()
+        rotationTimer = nil
+        guard shouldRadioBeActive else { return }
+
+        // Rotate every 30s when multiple peers are paired so every peer receives a beacon slot,
+        // or strictly once per 15-minute (900s) rotation window for a single paired peer.
+        let interval: TimeInterval = pairedPeers.count > 1
+            ? Self.multiPeerCycleIntervalSeconds
+            : TimeInterval(DroidLinkBleSpec.rotationWindowSeconds)
+        let t = Timer(timeInterval: interval, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.restartAdvertising()
+            }
+        }
+        t.tolerance = min(15.0, interval * 0.1)
+        RunLoop.main.add(t, forMode: .common)
+        rotationTimer = t
+    }
+
+    private func startPruneTimerIfNeeded() {
+        guard pruneTimer == nil, !trackedPeerLastSeen.isEmpty else { return }
+        let t = Timer(timeInterval: 1.5, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = self.pruneStalePeersNow(now: Date().timeIntervalSince1970)
+            }
+        }
+        t.tolerance = 0.5
+        RunLoop.main.add(t, forMode: .common)
+        pruneTimer = t
+    }
+
+    private func stopPruneTimer() {
+        pruneTimer?.invalidate()
+        pruneTimer = nil
+    }
+
+    private func updateRadioActivityForCurrentState() {
+        guard shouldRadioBeActive else {
+            stopActiveRadiosLocked()
+            return
+        }
+        if let central = centralManager, central.state == .poweredOn, !isScanningActive {
             central.scanForPeripherals(
                 withServices: [DroidLinkBleSpec.serviceUUID],
                 options: [CBCentralManagerScanOptionAllowDuplicatesKey: true]
             )
+            isScanningActive = true
+        }
+        restartAdvertising()
+    }
+
+    private func stopActiveRadiosLocked() {
+        centralManager?.stopScan()
+        peripheralManager?.stopAdvertising()
+        isScanningActive = false
+        isAdvertisingActive = false
+    }
+
+    private func restartAdvertising() {
+        guard shouldRadioBeActive,
+              let peripheral = peripheralManager, peripheral.state == .poweredOn,
+              let next = nextScheduledAdvertisement() else {
+            peripheralManager?.stopAdvertising()
+            isAdvertisingActive = false
+            return
+        }
+        peripheral.stopAdvertising()
+        peripheral.startAdvertising(next.advertisementData)
+        isAdvertisingActive = true
+    }
+
+    private func installSleepObservers() {
+        let nc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification] {
+            let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.setDisplayAwake(false)
+                }
+            }
+            workspaceObservers.append(obs)
+        }
+        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification] {
+            let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.setDisplayAwake(true)
+                }
+            }
+            workspaceObservers.append(obs)
+        }
+    }
+}
+
+extension BleProximityEngine: CBCentralManagerDelegate, CBPeripheralManagerDelegate {
+    nonisolated public func centralManagerDidUpdateState(_ central: CBCentralManager) {
+        let state = central.state
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if state == .poweredOn {
+                self.updateRadioActivityForCurrentState()
+            } else {
+                self.isScanningActive = false
+            }
         }
     }
 
@@ -261,39 +545,31 @@ extension BleProximityEngine: CBCentralManagerDelegate, CBPeripheralManagerDeleg
         let rssiInt = RSSI.intValue
         guard rssiInt != 127 else { return }
 
-        var extracted: Data?
-        if let serviceData = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data],
-           let raw = serviceData[DroidLinkBleSpec.serviceUUID] {
-            extracted = raw
-        } else if let name = advertisementData[CBAdvertisementDataLocalNameKey] as? String,
-                  name.hasPrefix("DL2:") {
-            extracted = Self.hexToData(String(name.dropFirst(4)))
-        }
-        guard let payload = extracted, payload.count == DroidLinkBleSpec.payloadLengthBytes else { return }
-        Task { @MainActor in
-            self.processDiscoveredPayload(payload, rssiDbm: rssiInt)
+        // `[OPT-5]`: Coalesce CoreBluetooth duplicate RSSI samples on `bleQueue` (max 2 Hz per peer)
+        // BEFORE decoding or hopping onto `@MainActor`.
+        let now = Date().timeIntervalSince1970
+        let peerKey = peripheral.identifier.uuidString
+        guard rssiCoalescer.shouldAccept(peerKey: peerKey, now: now) else { return }
+
+        // `[FIX-1]`: Parse BOTH `ServiceData` and `LocalName` (`"DL:<22-char>"` & legacy `"DL2:<32-hex>"`).
+        guard let payload = DroidLinkBleSpec.extractPayload(fromAdvertisementData: advertisementData),
+              payload.count == DroidLinkBleSpec.payloadLengthBytes else { return }
+
+        Task { @MainActor [weak self] in
+            self?.processDiscoveredPayload(payload, rssiDbm: rssiInt, now: now)
         }
     }
 
     nonisolated public func peripheralManagerDidUpdateState(_ peripheral: CBPeripheralManager) {
-        if peripheral.state == .poweredOn {
-            Task { @MainActor in
+        let state = peripheral.state
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if state == .poweredOn {
                 self.restartAdvertising()
+            } else {
+                self.isAdvertisingActive = false
             }
         }
-    }
-
-    private nonisolated static func hexToData(_ hex: String) -> Data? {
-        guard hex.count % 2 == 0 else { return nil }
-        var data = Data(capacity: hex.count / 2)
-        var idx = hex.startIndex
-        while idx < hex.endIndex {
-            let next = hex.index(idx, offsetBy: 2)
-            guard let byte = UInt8(hex[idx..<next], radix: 16) else { return nil }
-            data.append(byte)
-            idx = next
-        }
-        return data
     }
 }
 

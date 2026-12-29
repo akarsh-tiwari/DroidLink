@@ -40,6 +40,8 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
     private var inboundFinalURLs: [String: URL] = [:]
     private let fileWriteLock = NSLock()
     private let downloadsDirectory: URL
+    /// `[FEAT-18]` When true, reject non-LAN / non-loopback chunk transfer hosts (e.g. Tailscale/WireGuard CGNAT).
+    public var lanOnlyStrictModeProvider: (@Sendable () -> Bool)?
 
     public init(
         store: TransferHistoryStore = TransferHistoryStore(),
@@ -297,7 +299,18 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
         }
 
         let failureReasonBox = LockedFirstFailureReason()
-        let hostsSnapshot = candidateHosts
+        let strictLanOnly = lanOnlyStrictModeProvider?() ?? false
+        let hostsSnapshot = candidateHosts.filter { host in
+            if !strictLanOnly { return true }
+            return host == "127.0.0.1" || host == "::1" || Validation.isPrivateLANIPv4(host)
+        }
+        if hostsSnapshot.isEmpty {
+            progress.record.status = .failed
+            progress.record.errorMessage = "Blocked by LAN-Only Strict Mode"
+            store.upsertRecord(progress.record)
+            reloadHistory()
+            return
+        }
 
         await withTaskGroup(of: Bool.self) { group in
             for _ in 0..<streamCount {
@@ -305,14 +318,20 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
                     guard let self else { return false }
                     var activeConn: NWConnection?
                     for hostCandidate in hostsSnapshot {
-                        let tls = DroidLinkSessionManager.makeTLSParameters(secIdentity: secIdentity, peerCertBox: nil, isServer: false)
+                        let certBox = PeerCertBox()
+                        let tls = DroidLinkSessionManager.makeTLSParameters(secIdentity: secIdentity, peerCertBox: certBox, isServer: false)
                         let tcp = NWProtocolTCP.Options()
                         tcp.noDelay = true
                         let timeoutSec: Double = (hostCandidate == "127.0.0.1" && hostsSnapshot.count > 1) ? 2.5 : 10.0
                         let attempt = NWConnection(to: .hostPort(host: NWEndpoint.Host(hostCandidate), port: nwPort), using: NWParameters(tls: tls, tcp: tcp))
                         if await Self.awaitConnectionReady(attempt, timeoutSeconds: timeoutSec) {
-                            activeConn = attempt
-                            break
+                            // [FIX-2] Enforce pinned certificate trust on outbound parallel chunk streams
+                            let peerFp = DroidLinkSessionManager.extractPeerFingerprintFromMetadata(attempt) ?? certBox.fingerprint
+                            if let peerFp, self.keychain.isTrusted(fingerprint: peerFp) != nil {
+                                activeConn = attempt
+                                break
+                            }
+                            failureReasonBox.setIfNil("Peer certificate trust verification failed on chunk stream")
                         }
                         attempt.cancel()
                     }
@@ -521,6 +540,12 @@ public final class ParallelChunkedTransferEngine: ObservableObject, DroidLinkFea
                 return
             }
             defer { conn.cancel() }
+
+            // [FIX-2] Enforce mutual-TLS pinned peer certificate verification on inbound chunk streams!
+            guard let peerFp = DroidLinkSessionManager.extractPeerFingerprintFromMetadata(conn),
+                  self.keychain.isTrusted(fingerprint: peerFp) != nil else {
+                return
+            }
 
             while true {
                 guard let magic = await Self.receiveExact(conn: conn, length: 4),

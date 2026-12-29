@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 import IOKit.ps
@@ -29,10 +30,41 @@ public enum DndSyncDirection: String, CaseIterable, Identifiable, Codable, Senda
     }
 }
 
+/// `[FIX-4]` Explicit verification status for the two macOS Focus Shortcuts required for Phone → Mac DND sync.
+public enum FocusShortcutSetupStatus: Equatable, Sendable {
+    case unknown
+    case ready
+    case missing(missingNames: [String])
+    case unavailable
+
+    public var isReady: Bool {
+        if case .ready = self { return true }
+        return false
+    }
+
+    public var summaryText: String {
+        switch self {
+        case .unknown:
+            return "Focus Shortcuts not verified yet"
+        case .ready:
+            return "Focus Shortcuts installed & ready"
+        case .missing(let names):
+            return "Missing Shortcuts: \(names.joined(separator: ", "))"
+        case .unavailable:
+            return "macOS Shortcuts CLI unavailable"
+        }
+    }
+}
+
 /// Tracks live Android battery, storage breakdown (StatFs + Photos/Media estimate), low-battery
-/// critical alerts (throttled once per discharge cycle), and bidirectional DND / Focus Mode sync.
+/// critical alerts (throttled once per discharge cycle), and bidirectional DND / Focus Mode sync
+/// with verified macOS Focus Shortcut detection & 1-click guided installer (`[FIX-4]`).
 @MainActor
 public final class SystemSyncModule: ObservableObject, DroidLinkFeatureModule {
+    public static let focusOnShortcutName = "DroidLink Focus On"
+    public static let focusOffShortcutName = "DroidLink Focus Off"
+    public static let requiredShortcutNames: [String] = [focusOnShortcutName, focusOffShortcutName]
+
     @Published public private(set) var phoneBatteryByDevice: [String: BatteryStatusPayload] = [:]
     @Published public private(set) var phoneDndByDevice: [String: DndStatePayload] = [:]
     @Published public private(set) var storageStatusByDevice: [String: StorageStatusPayload] = [:]
@@ -41,6 +73,8 @@ public final class SystemSyncModule: ObservableObject, DroidLinkFeatureModule {
     @Published public var macDndEnabled: Bool = false
     @Published public var dndSyncDirection: DndSyncDirection = .bidirectional
     @Published public var lowBatteryThresholdPercent: Int = 15
+    @Published public private(set) var focusShortcutStatus: FocusShortcutSetupStatus = .unknown
+    @Published public private(set) var lastShortcutSetupMessage: String?
 
     public let handledTypes: Set<MessageType> = [
         .batteryStatus,
@@ -57,16 +91,28 @@ public final class SystemSyncModule: ObservableObject, DroidLinkFeatureModule {
     private let hasValidBundle: Bool
     private var lastRemoteDndAppliedAt: Date = .distantPast
     public var shortcutRunner: @Sendable (Bool) -> Void
+    private let shortcutLister: @Sendable () -> [String]?
+    private let shortcutInstaller: @Sendable (URL) -> Bool
+    private let usesCustomRunnerWithoutLister: Bool
 
     public init(
         router: DroidLinkTransportRouter? = nil,
-        shortcutRunner: (@Sendable (Bool) -> Void)? = nil
+        shortcutRunner: (@Sendable (Bool) -> Void)? = nil,
+        shortcutLister: (@Sendable () -> [String]?)? = nil,
+        shortcutInstaller: (@Sendable (URL) -> Bool)? = nil
     ) {
         self.router = router
         self.hasValidBundle = Bundle.main.bundleIdentifier != nil && Bundle.main.bundleURL.pathExtension == "app"
         self.macBattery = Self.readMacBatteryStatus()
+        self.usesCustomRunnerWithoutLister = (shortcutRunner != nil && shortcutLister == nil)
+        self.shortcutLister = shortcutLister ?? {
+            Self.listInstalledMacShortcuts()
+        }
+        self.shortcutInstaller = shortcutInstaller ?? { url in
+            NSWorkspace.shared.open(url)
+        }
         self.shortcutRunner = shortcutRunner ?? { enabled in
-            let shortcutName = enabled ? "DroidLink Focus On" : "DroidLink Focus Off"
+            let shortcutName = enabled ? SystemSyncModule.focusOnShortcutName : SystemSyncModule.focusOffShortcutName
             Task.detached(priority: .utility) {
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: "/usr/bin/shortcuts")
@@ -76,14 +122,130 @@ public final class SystemSyncModule: ObservableObject, DroidLinkFeatureModule {
                 try? proc.run()
             }
         }
+        if usesCustomRunnerWithoutLister {
+            self.focusShortcutStatus = .ready
+        }
     }
 
     public func attach(router: DroidLinkTransportRouter) {
         self.router = router
     }
 
+    /// `[FIX-4]` Queries `/usr/bin/shortcuts list` to verify whether `"DroidLink Focus On"` and
+    /// `"DroidLink Focus Off"` are installed before attempting to run them.
+    @discardableResult
+    public func refreshFocusShortcutStatus() -> FocusShortcutSetupStatus {
+        guard let installed = shortcutLister() else {
+            focusShortcutStatus = .unavailable
+            lastShortcutSetupMessage = "macOS /usr/bin/shortcuts CLI was not found."
+            return focusShortcutStatus
+        }
+        let installedSet = Set(installed.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) })
+        let missing = Self.requiredShortcutNames.filter { !installedSet.contains($0) }
+        if missing.isEmpty {
+            focusShortcutStatus = .ready
+            lastShortcutSetupMessage = "Both DroidLink Focus Shortcuts are installed."
+        } else {
+            focusShortcutStatus = .missing(missingNames: missing)
+            lastShortcutSetupMessage = "Install \(missing.joined(separator: " & ")) via 1-Click Setup to enable Phone → Mac Focus sync."
+        }
+        return focusShortcutStatus
+    }
+
+    /// `[FIX-4]` 1-click guided Shortcut generator & installer. Creates valid `.shortcut` XML property
+    /// lists for `"DroidLink Focus On"` and `"DroidLink Focus Off"` and opens them in the Shortcuts app.
+    @discardableResult
+    public func generateAndInstallFocusShortcuts(in directory: URL? = nil) throws -> [URL] {
+        let baseDir = directory ?? FileManager.default.temporaryDirectory
+            .appendingPathComponent("DroidLinkFocusShortcuts", isDirectory: true)
+        try FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+
+        let specs: [(name: String, enabled: Bool)] = [
+            (Self.focusOnShortcutName, true),
+            (Self.focusOffShortcutName, false)
+        ]
+
+        var generatedURLs: [URL] = []
+        var openedCount = 0
+
+        for spec in specs {
+            let fileURL = baseDir.appendingPathComponent("\(spec.name).shortcut")
+            let plistData = try Self.makeFocusShortcutPlistData(enableDoNotDisturb: spec.enabled)
+            try plistData.write(to: fileURL, options: .atomic)
+            generatedURLs.append(fileURL)
+            if shortcutInstaller(fileURL) {
+                openedCount += 1
+            }
+        }
+
+        lastShortcutSetupMessage = openedCount == specs.count
+            ? "Opened \(specs.count) Focus Shortcuts in Shortcuts app — click “Add Shortcut” for each, then click Verify."
+            : "Generated Focus Shortcuts in \(baseDir.path) — double-click to import into Shortcuts app."
+        return generatedURLs
+    }
+
+    /// Generates an Apple Shortcuts-compatible binary/XML workflow definition toggling Do Not Disturb.
+    public nonisolated static func makeFocusShortcutPlistData(enableDoNotDisturb: Bool) throws -> Data {
+        let workflow: [String: Any] = [
+            "WFWorkflowMinimumClientVersionString": "900",
+            "WFWorkflowMinimumClientVersion": 900,
+            "WFWorkflowIcon": [
+                "WFWorkflowIconStartColor": enableDoNotDisturb ? 2071128575 : 4282601983,
+                "WFWorkflowIconGlyphNumber": 59771
+            ],
+            "WFWorkflowClientVersion": "2605.0.5",
+            "WFWorkflowOutputContentItemClasses": [],
+            "WFWorkflowHasOutputFallback": false,
+            "WFWorkflowActions": [
+                [
+                    "WFWorkflowActionIdentifier": "is.workflow.actions.dnd.set",
+                    "WFWorkflowActionParameters": [
+                        "Enabled": enableDoNotDisturb,
+                        "FocusModes": [
+                            "DisplayString": "Do Not Disturb",
+                            "Identifier": "com.apple.donotdisturb.mode.default"
+                        ],
+                        "AssertionType": "Turned Off"
+                    ]
+                ]
+            ],
+            "WFWorkflowInputContentItemClasses": [],
+            "WFWorkflowImportQuestions": [],
+            "WFWorkflowTypes": ["NCWidget", "Watch"],
+            "WFWorkflowHasShortcutInputVariables": false
+        ]
+        return try PropertyListSerialization.data(fromPropertyList: workflow, format: .xml, options: 0)
+    }
+
+    public nonisolated static func listInstalledMacShortcuts() -> [String]? {
+        let executable = "/usr/bin/shortcuts"
+        guard FileManager.default.isExecutableFile(atPath: executable) else { return nil }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = ["list"]
+        let outPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = Pipe()
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            guard proc.terminationStatus == 0 else { return nil }
+            let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+            let text = String(data: data, encoding: .utf8) ?? ""
+            return text
+                .components(separatedBy: .newlines)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+        } catch {
+            return nil
+        }
+    }
+
     public func startMonitoring() {
         guard batteryPollTask == nil else { return }
+        if !usesCustomRunnerWithoutLister {
+            _ = refreshFocusShortcutStatus()
+        }
         batteryPollTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { break }
@@ -183,6 +345,20 @@ public final class SystemSyncModule: ObservableObject, DroidLinkFeatureModule {
         }
     }
 
+    /// `[FIX-4]` Safely applies a remote Android Focus change to macOS only when both required Shortcuts exist.
+    @discardableResult
+    private func invokeVerifiedFocusShortcut(enabled: Bool) -> Bool {
+        if focusShortcutStatus == .unknown {
+            _ = refreshFocusShortcutStatus()
+        }
+        guard focusShortcutStatus.isReady else {
+            lastShortcutSetupMessage = "Skipped Focus sync: \(focusShortcutStatus.summaryText). Click “Setup Focus Shortcuts” to install."
+            return false
+        }
+        shortcutRunner(enabled)
+        return true
+    }
+
     public func handle(envelope: RawWireEnvelope) async {
         let devId = envelope.deviceId
         switch envelope.type {
@@ -196,7 +372,7 @@ public final class SystemSyncModule: ObservableObject, DroidLinkFeatureModule {
             if dndSyncDirection.allowsPhoneToMac && macDndEnabled != dnd.enabled {
                 lastRemoteDndAppliedAt = Date()
                 macDndEnabled = dnd.enabled
-                shortcutRunner(dnd.enabled)
+                _ = invokeVerifiedFocusShortcut(enabled: dnd.enabled)
             }
 
         case .dndSet:
@@ -204,7 +380,7 @@ public final class SystemSyncModule: ObservableObject, DroidLinkFeatureModule {
             guard dndSyncDirection.allowsPhoneToMac else { return }
             lastRemoteDndAppliedAt = Date()
             macDndEnabled = req.enabled
-            shortcutRunner(req.enabled)
+            _ = invokeVerifiedFocusShortcut(enabled: req.enabled)
             try? await router?.send(
                 type: .dndState,
                 payload: DndStatePayload(enabled: macDndEnabled, mode: req.mode, untilTimestamp: nil),
@@ -354,8 +530,42 @@ public struct SystemStatusMenuView: View {
             }
             .pickerStyle(.menu)
             .controlSize(.small)
+
+            // [FIX-4] Focus Shortcuts verification status & 1-click guided installer
+            HStack(spacing: 8) {
+                Image(systemName: module.focusShortcutStatus.isReady ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                    .foregroundStyle(module.focusShortcutStatus.isReady ? .green : .orange)
+                Text(module.focusShortcutStatus.summaryText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                Spacer()
+                if !module.focusShortcutStatus.isReady {
+                    Button("Install Shortcuts") {
+                        _ = try? module.generateAndInstallFocusShortcuts()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.mini)
+                }
+                Button("Verify") {
+                    _ = module.refreshFocusShortcutStatus()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+
+            if let msg = module.lastShortcutSetupMessage {
+                Text(msg)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
+        .onAppear {
+            if module.focusShortcutStatus == .unknown {
+                _ = module.refreshFocusShortcutStatus()
+            }
+        }
     }
 }

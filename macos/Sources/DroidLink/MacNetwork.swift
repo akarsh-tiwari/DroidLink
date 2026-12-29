@@ -1,10 +1,23 @@
+// Built with DroidLink by Vaibhav Tripathi.
+
+#if canImport(CoreWLAN)
 import CoreWLAN
+#endif
 import Darwin
 import Foundation
+#if canImport(IOKit)
+import IOKit
+import IOKit.usb
+#endif
+#if canImport(Network)
+import Network
+#endif
+#if canImport(SystemConfiguration)
 import SystemConfiguration
+#endif
 
 /// Wi-Fi band names used in quality and dashboard diagnostics.
-enum WiFiBand: String {
+enum WiFiBand: String, Sendable {
     case ghz2_4 = "2.4 GHz"
     case ghz5 = "5 GHz"
     case ghz6 = "6 GHz"
@@ -22,13 +35,14 @@ enum WiFiBand: String {
 /// Local network facts read strictly from macOS system interfaces with zero external traffic.
 enum MacNetwork {
 
-    struct WiFiLink {
+    struct WiFiLink: Equatable, Sendable {
         let band: WiFiBand?
         let rssi: Int
         let interfaceName: String
     }
 
     static func wifiLink() -> WiFiLink? {
+        #if canImport(CoreWLAN)
         guard let wifi = CWWiFiClient.shared().interface(),
               let name = wifi.interfaceName,
               let channel = wifi.wlanChannel() else { return nil }
@@ -41,10 +55,19 @@ enum MacNetwork {
         default:        band = nil
         }
         return WiFiLink(band: band, rssi: wifi.rssiValue(), interfaceName: name)
+        #else
+        return nil
+        #endif
     }
 
     static func wifiRouterIP() -> String? {
-        let wifiName = CWWiFiClient.shared().interface()?.interfaceName
+        #if canImport(SystemConfiguration)
+        let wifiName: String?
+        #if canImport(CoreWLAN)
+        wifiName = CWWiFiClient.shared().interface()?.interfaceName
+        #else
+        wifiName = nil
+        #endif
         guard let store = SCDynamicStoreCreate(nil, "DroidLink" as CFString, nil, nil),
               let keys = SCDynamicStoreCopyKeyList(store, "State:/Network/Service/.*/IPv4" as CFString)
                 as? [String] else { return nil }
@@ -55,6 +78,7 @@ enum MacNetwork {
             if let wifiName, (info["InterfaceName"] as? String) != wifiName { continue }
             if Validation.isPrivateLANIPv4(router) { return router }
         }
+        #endif
         return nil
     }
 
@@ -62,7 +86,12 @@ enum MacNetwork {
     static func localLANIPv4Addresses() -> [String] {
         var preferred: [String] = []
         var others: [String] = []
-        let wifiInterface = CWWiFiClient.shared().interface()?.interfaceName ?? "en0"
+        let wifiInterface: String
+        #if canImport(CoreWLAN)
+        wifiInterface = CWWiFiClient.shared().interface()?.interfaceName ?? "en0"
+        #else
+        wifiInterface = "en0"
+        #endif
 
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0, let first = list else { return [] }
@@ -159,5 +188,212 @@ enum MacNetwork {
         sysctlbyname("hw.model", &model, &size, nil, 0)
         let str = String(cString: model).trimmingCharacters(in: .whitespacesAndNewlines)
         return str.isEmpty ? "Mac" : str
+    }
+}
+
+// MARK: - Event-Driven USB Hot-Plug Monitor via IOKit ([OPT-2], Zero Polling)
+
+/// Watches macOS USB device attach/detach events using `IOServiceAddMatchingNotification`
+/// so Wired USB Direct Mode (`:47931`/`:47932`) activates instantaneously with 0% idle CPU.
+final class MacUsbDeviceMonitor: @unchecked Sendable {
+    var onUsbTopologyChanged: (@Sendable (_ attached: Bool) -> Void)?
+
+    private let queue = DispatchQueue(label: "com.droidlink.macos.usb.iokit", qos: .utility)
+    private var isRunning = false
+    private var debounceWorkItem: DispatchWorkItem?
+    #if canImport(IOKit)
+    private var notificationPort: IONotificationPortRef?
+    private var addedIterator: io_iterator_t = 0
+    private var removedIterator: io_iterator_t = 0
+    #endif
+
+    deinit {
+        stop()
+    }
+
+    func start() {
+        queue.async { [self] in
+            guard !isRunning else { return }
+            isRunning = true
+            #if canImport(IOKit)
+            guard let port = IONotificationPortCreate(kIOMainPortDefault) else {
+                isRunning = false
+                return
+            }
+            IONotificationPortSetDispatchQueue(port, queue)
+            notificationPort = port
+
+            let selfPtr = Unmanaged.passUnretained(self).toOpaque()
+
+            if let matchAdd = IOServiceMatching(kIOUSBDeviceClassName) {
+                let kr = IOServiceAddMatchingNotification(
+                    port,
+                    kIOFirstMatchNotification,
+                    matchAdd,
+                    Self.usbAddedCallback,
+                    selfPtr,
+                    &addedIterator
+                )
+                if kr == KERN_SUCCESS {
+                    Self.drainIterator(addedIterator)
+                }
+            }
+
+            if let matchRemove = IOServiceMatching(kIOUSBDeviceClassName) {
+                let kr = IOServiceAddMatchingNotification(
+                    port,
+                    kIOTerminatedNotification,
+                    matchRemove,
+                    Self.usbRemovedCallback,
+                    selfPtr,
+                    &removedIterator
+                )
+                if kr == KERN_SUCCESS {
+                    Self.drainIterator(removedIterator)
+                }
+            }
+            #endif
+        }
+    }
+
+    func stop() {
+        queue.sync {
+            guard isRunning else { return }
+            isRunning = false
+            debounceWorkItem?.cancel()
+            debounceWorkItem = nil
+            #if canImport(IOKit)
+            if addedIterator != 0 {
+                IOObjectRelease(addedIterator)
+                addedIterator = 0
+            }
+            if removedIterator != 0 {
+                IOObjectRelease(removedIterator)
+                removedIterator = 0
+            }
+            if let port = notificationPort {
+                IONotificationPortDestroy(port)
+                notificationPort = nil
+            }
+            #endif
+        }
+    }
+
+    /// Test hook allowing deterministic simulation of a USB attach/detach event without physical hardware.
+    func simulateUsbEvent(attached: Bool) {
+        queue.async { [self] in
+            scheduleNotificationLocked(attached: attached, immediate: true)
+        }
+    }
+
+    private func scheduleNotificationLocked(attached: Bool, immediate: Bool = false) {
+        debounceWorkItem?.cancel()
+        let callback = onUsbTopologyChanged
+        if immediate {
+            callback?(attached)
+            return
+        }
+        let work = DispatchWorkItem {
+            callback?(attached)
+        }
+        debounceWorkItem = work
+        queue.asyncAfter(deadline: .now() + 0.25, execute: work)
+    }
+
+    #if canImport(IOKit)
+    private static func drainIterator(_ iterator: io_iterator_t) -> Int {
+        var count = 0
+        while true {
+            let service = IOIteratorNext(iterator)
+            if service == 0 { break }
+            IOObjectRelease(service)
+            count += 1
+        }
+        return count
+    }
+
+    private static let usbAddedCallback: IOServiceMatchingCallback = { refcon, iterator in
+        let count = MacUsbDeviceMonitor.drainIterator(iterator)
+        guard count > 0, let refcon else { return }
+        let monitor = Unmanaged<MacUsbDeviceMonitor>.fromOpaque(refcon).takeUnretainedValue()
+        monitor.scheduleNotificationLocked(attached: true)
+    }
+
+    private static let usbRemovedCallback: IOServiceMatchingCallback = { refcon, iterator in
+        let count = MacUsbDeviceMonitor.drainIterator(iterator)
+        guard count > 0, let refcon else { return }
+        let monitor = Unmanaged<MacUsbDeviceMonitor>.fromOpaque(refcon).takeUnretainedValue()
+        monitor.scheduleNotificationLocked(attached: false)
+    }
+    #endif
+}
+
+// MARK: - Event-Driven Network Path Monitor via NWPathMonitor ([OPT-2], Zero Polling)
+
+/// Watches macOS interface/routing changes via `NWPathMonitor` with zero polling timers.
+final class MacNetworkPathMonitor: @unchecked Sendable {
+    struct Snapshot: Equatable, Sendable {
+        let isSatisfied: Bool
+        let localIPv4s: [String]
+        let isExpensive: Bool
+    }
+
+    var onNetworkPathChanged: (@Sendable (Snapshot) -> Void)?
+
+    private let queue = DispatchQueue(label: "com.droidlink.macos.network.pathmonitor", qos: .utility)
+    private var lastSnapshot: Snapshot?
+    private var isRunning = false
+    #if canImport(Network)
+    private var pathMonitor: NWPathMonitor?
+    #endif
+
+    deinit {
+        stop()
+    }
+
+    func start() {
+        queue.async { [self] in
+            guard !isRunning else { return }
+            isRunning = true
+            #if canImport(Network)
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { [weak self] path in
+                guard let self else { return }
+                let ips = MacNetwork.localLANIPv4Addresses()
+                let snap = Snapshot(
+                    isSatisfied: path.status == .satisfied,
+                    localIPv4s: ips,
+                    isExpensive: path.isExpensive
+                )
+                if snap != self.lastSnapshot {
+                    self.lastSnapshot = snap
+                    self.onNetworkPathChanged?(snap)
+                }
+            }
+            pathMonitor = monitor
+            monitor.start(queue: queue)
+            #endif
+        }
+    }
+
+    func stop() {
+        queue.sync {
+            guard isRunning else { return }
+            isRunning = false
+            #if canImport(Network)
+            pathMonitor?.cancel()
+            pathMonitor = nil
+            #endif
+            lastSnapshot = nil
+        }
+    }
+
+    /// Test hook for emitting a synthetic network path transition.
+    func simulatePathChange(_ snapshot: Snapshot) {
+        queue.async { [self] in
+            guard snapshot != lastSnapshot else { return }
+            lastSnapshot = snapshot
+            onNetworkPathChanged?(snapshot)
+        }
     }
 }

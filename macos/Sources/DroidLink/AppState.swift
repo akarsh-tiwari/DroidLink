@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import DroidLinkCore
 import ServiceManagement
 
 struct FPSReading: Equatable {
@@ -156,6 +157,9 @@ final class AppState: ObservableObject {
     let scrcpy = ScrcpyRunner()
     let quickShare = QuickShareReceiver()
     let keychain = DroidLinkKeychain.shared
+    let trustStore = DeviceTrustStore()
+    let usbMonitor = MacUsbDeviceMonitor()
+    let networkPathMonitor = MacNetworkPathMonitor()
     let sessionManager = DroidLinkSessionManager()
     let transferEngine = DroidLinkTransferEngine()
     let clipboardManager = ClipboardSyncManager()
@@ -166,6 +170,14 @@ final class AppState: ObservableObject {
     lazy var v2TransportRouter: SessionV2TransportRouter = SessionV2TransportRouter(
         localDeviceId: keychain.localDeviceId,
         sessionManager: sessionManager
+    )
+    lazy var ecoPower = EcoPowerCoordinator(router: v2TransportRouter)
+    lazy var privacyShield = PrivacyShieldManager(router: v2TransportRouter)
+    lazy var offlineQueue = OfflineQueueCoordinator()
+    let extensionCircuitBreaker = ExtensionCircuitBreaker()
+    lazy var diagnosticsHealth = DiagnosticsAndHealthManager(
+        router: v2TransportRouter,
+        circuitBreaker: extensionCircuitBreaker
     )
     lazy var virtualAvBridge = VirtualAvBridge(
         router: v2TransportRouter,
@@ -213,9 +225,12 @@ final class AppState: ObservableObject {
     var forwardedUSBSerial: String?
     var currentLocalActivity: NSUserActivity?
     private var refreshTimer: Timer?
+    /// One-shot reconnect backoff timer (`[OPT-2]`); strictly `nil` while connected so macOS App Nap activates cleanly.
     var reconnectTimer: Timer?
     var reconnectBackoffSteps = 0
     var nextReconnectProbeAt: Date = .distantPast
+    /// Pending Zero-ADB wireless VFS `fs_list` requests keyed by `requestId` (`[FIX-3]`).
+    var pendingVfsListRequests: [String: CheckedContinuation<FolderListing?, Never>] = [:]
 
     private var encoderCache: [String: String?] = [:]
     private var encoderTweaksRejected: Set<String> = []
@@ -732,7 +747,7 @@ final class AppState: ObservableObject {
     func showPairing()   { PairingWindowController.shared.show() }
     func showSetup()     { SetupWindowController.shared.show() }
 
-    static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.0.0"
+    static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "3.1.0"
 
     func setLaunchAtLogin(_ enabled: Bool) {
         do {
@@ -771,6 +786,14 @@ final class AppState: ObservableObject {
 
     func cleanupForQuit() {
         reconnectTimer?.invalidate()
+        reconnectTimer = nil
+        usbMonitor.stop()
+        networkPathMonitor.stop()
+        privacyShield.cancelClipboardAutoExpire()
+        for (_, cont) in pendingVfsListRequests {
+            cont.resume(returning: nil)
+        }
+        pendingVfsListRequests.removeAll()
         clipboardManager.stopMonitoring()
         bleProximityEngine.stop()
         parallelChunkedTransfer.stopServer()

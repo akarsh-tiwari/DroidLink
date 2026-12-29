@@ -1,40 +1,122 @@
+// Built with DroidLink by Vaibhav Tripathi.
+
 import AppKit
 import CryptoKit
 import Foundation
 
-/// Bidirectional macOS `NSPasteboard` synchronization with cryptographic SHA-256 loop prevention.
+/// Bidirectional macOS `NSPasteboard` synchronization with cryptographic SHA-256 loop prevention,
+/// strict energy gating (`[OPT-5]`: polls ONLY when `isConnected && isEnabled && isDisplayAwake` at
+/// `1.2s` interval with `0.4s` tolerance), and Privacy Shield governance (`[FEAT-18]`).
 @MainActor
 final class ClipboardSyncManager {
 
-    var isEnabled = true
+    static let pollIntervalSeconds: TimeInterval = 1.2
+    static let pollToleranceSeconds: TimeInterval = 0.4
+
+    var isEnabled = true {
+        didSet { reevaluateMonitoring() }
+    }
+    var isConnected = false {
+        didSet { reevaluateMonitoring() }
+    }
+    var isDisplayAwake = true {
+        didSet { reevaluateMonitoring() }
+    }
     var syncImages = false
     var onLocalClipboardChanged: ((ClipboardUpdatePayload) -> Void)?
+    weak var privacyShield: PrivacyShieldManager?
 
-    private var timer: Timer?
+    private(set) var isPollingTimerActive: Bool = false
+    private(set) var lastScheduledInterval: TimeInterval?
+    private(set) var lastScheduledTolerance: TimeInterval?
+
+    private nonisolated(unsafe) var timer: Timer?
+    private nonisolated(unsafe) var workspaceObservers: [NSObjectProtocol] = []
+    private var monitoringRequested: Bool = false
     private var lastChangeCount: Int
     private var recentRemoteHashes: [String] = []
     private let maxTextUTF8Bytes = 512 * 1024
 
-    init() {
+    init(observeSystemEvents: Bool = true) {
         lastChangeCount = NSPasteboard.general.changeCount
+        if observeSystemEvents {
+            installSleepObservers()
+        }
     }
 
-    func startMonitoring() {
-        guard timer == nil else { return }
-        lastChangeCount = NSPasteboard.general.changeCount
-        let t = Timer(timeInterval: 0.85, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.pollPasteboard(force: false)
-            }
+    deinit {
+        timer?.invalidate()
+        let nc = NSWorkspace.shared.notificationCenter
+        for obs in workspaceObservers {
+            nc.removeObserver(obs)
         }
-        t.tolerance = 0.2
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
+    }
+
+    /// Requests clipboard monitoring. The actual 1.2s/0.4s pasteboard timer only runs when
+    /// `isConnected && isEnabled && isDisplayAwake` are all true (`[OPT-5]`).
+    func startMonitoring() {
+        monitoringRequested = true
+        reevaluateMonitoring()
     }
 
     func stopMonitoring() {
+        monitoringRequested = false
+        invalidateTimer()
+    }
+
+    func setConnectionActive(_ connected: Bool) {
+        isConnected = connected
+    }
+
+    func setDisplayAwake(_ awake: Bool) {
+        isDisplayAwake = awake
+    }
+
+    private func reevaluateMonitoring() {
+        let shouldRun = monitoringRequested && isConnected && isEnabled && isDisplayAwake
+        if shouldRun {
+            guard timer == nil else { return }
+            lastChangeCount = NSPasteboard.general.changeCount
+            let t = Timer(timeInterval: Self.pollIntervalSeconds, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.pollPasteboard(force: false)
+                }
+            }
+            t.tolerance = Self.pollToleranceSeconds
+            RunLoop.main.add(t, forMode: .common)
+            timer = t
+            isPollingTimerActive = true
+            lastScheduledInterval = Self.pollIntervalSeconds
+            lastScheduledTolerance = Self.pollToleranceSeconds
+        } else {
+            invalidateTimer()
+        }
+    }
+
+    private func invalidateTimer() {
         timer?.invalidate()
         timer = nil
+        isPollingTimerActive = false
+    }
+
+    private func installSleepObservers() {
+        let nc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.screensDidSleepNotification, NSWorkspace.willSleepNotification] {
+            let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.setDisplayAwake(false)
+                }
+            }
+            workspaceObservers.append(obs)
+        }
+        for name in [NSWorkspace.screensDidWakeNotification, NSWorkspace.didWakeNotification] {
+            let obs = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.setDisplayAwake(true)
+                }
+            }
+            workspaceObservers.append(obs)
+        }
     }
 
     /// Manually pushes the current Mac clipboard to Android immediately.
@@ -46,13 +128,18 @@ final class ClipboardSyncManager {
         let pb = NSPasteboard.general
         let currentCount = pb.changeCount
         if !force {
-            guard isEnabled, currentCount != lastChangeCount else { return }
+            guard isEnabled, isConnected, isDisplayAwake, currentCount != lastChangeCount else { return }
         }
         lastChangeCount = currentCount
 
-        // Do not sync password-manager concealed/transient items (`org.nspasteboard.ConcealedType`).
+        // Honor Privacy Shield (`[FEAT-18]`) + macOS Concealed/Transient/AutoGenerated pasteboard types.
+        let typeNames = (pb.types ?? []).map(\.rawValue)
+        if let shield = privacyShield, shield.shouldSuppressLocalPasteboard(typeNames: typeNames) {
+            return
+        }
         let concealedTypes: [NSPasteboard.PasteboardType] = [
             NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"),
+            NSPasteboard.PasteboardType("org.nspasteboard.TransientType"),
             NSPasteboard.PasteboardType("org.nspasteboard.AutoGeneratedType"),
         ]
         if let types = pb.types, types.contains(where: { concealedTypes.contains($0) }) {
@@ -91,9 +178,18 @@ final class ClipboardSyncManager {
         }
     }
 
-    /// Applies an incoming Android clipboard update to `NSPasteboard.general` without triggering an echo loop.
-    func applyRemoteUpdate(_ update: ClipboardUpdatePayload) {
+    /// Applies an incoming Android clipboard update to `NSPasteboard.general` without triggering an echo loop,
+    /// honoring Android Sensitive App Exclusion and 60-second Privacy Shield auto-expire (`[FEAT-18]`).
+    func applyRemoteUpdate(_ update: ClipboardUpdatePayload, sourcePackageName: String? = nil) {
         guard isEnabled else { return }
+        if let shield = privacyShield, shield.isAndroidPackageExcluded(sourcePackageName) {
+            shield.recordAudit(
+                category: "clipboard_blocked",
+                summary: "Blocked clipboard sync from excluded Android app \(sourcePackageName ?? "unknown")"
+            )
+            return
+        }
+
         let pb = NSPasteboard.general
 
         switch update.mimeType {
@@ -105,6 +201,7 @@ final class ClipboardSyncManager {
             pb.clearContents()
             pb.setString(text, forType: .string)
             lastChangeCount = pb.changeCount
+            privacyShield?.scheduleClipboardAutoExpire(expectedChangeCount: lastChangeCount)
 
         case "image/png":
             guard syncImages,
@@ -119,6 +216,7 @@ final class ClipboardSyncManager {
             pb.clearContents()
             pb.writeObjects([image])
             lastChangeCount = pb.changeCount
+            privacyShield?.scheduleClipboardAutoExpire(expectedChangeCount: lastChangeCount)
 
         default:
             break

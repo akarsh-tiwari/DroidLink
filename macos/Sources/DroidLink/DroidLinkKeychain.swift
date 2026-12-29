@@ -125,9 +125,12 @@ public final class DroidLinkKeychain: @unchecked Sendable {
         return []
     }
 
+    /// `[FIX-2]` Invoked whenever trusted devices are saved, revoked, or reset so `DeviceTrustStore` stays in sync.
+    public var onTrustStoreMutated: (@Sendable () -> Void)?
+
     /// Cleanly saves or overwrites a paired device record (updating old pinned certificates on re-pair or app reinstall).
     public func saveTrustedDevice(_ device: TrustedAndroidDevice) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         var current = loadTrustedDevicesLocked()
         current.removeAll { existing in
             existing.deviceId == device.deviceId ||
@@ -139,33 +142,89 @@ public final class DroidLinkKeychain: @unchecked Sendable {
         normalized.certFingerprint = device.certFingerprint.uppercased()
         current.insert(normalized, at: 0)
         persistTrustedDevicesLocked(current)
+        let callback = onTrustStoreMutated
+        lock.unlock()
+        callback?()
     }
 
     public func updateLastSeen(deviceId: String, ip: String?, controlPort: Int?, transferPort: Int?) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         var current = loadTrustedDevicesLocked()
-        guard let idx = current.firstIndex(where: { $0.deviceId == deviceId }) else { return }
+        guard let idx = current.firstIndex(where: { $0.deviceId == deviceId }) else {
+            lock.unlock()
+            return
+        }
         current[idx].lastSeenAt = Date()
         if let ip, Validation.isPrivateLANIPv4(ip) { current[idx].lastKnownIP = ip }
         if let controlPort, Validation.isValidPort(controlPort) { current[idx].controlPort = controlPort }
         if let transferPort, Validation.isValidPort(transferPort) { current[idx].transferPort = transferPort }
         persistTrustedDevicesLocked(current)
+        let callback = onTrustStoreMutated
+        lock.unlock()
+        callback?()
     }
 
     public func revokeTrustedDevice(deviceId: String) {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         var current = loadTrustedDevicesLocked()
         current.removeAll { $0.deviceId == deviceId }
         persistTrustedDevicesLocked(current)
+        let callback = onTrustStoreMutated
+        lock.unlock()
+        callback?()
     }
 
     /// Wipes all trusted device records cleanly for "Reset & Re-Pair".
     public func resetAllTrustedDevices() {
-        lock.lock(); defer { lock.unlock() }
+        lock.lock()
         try? FileManager.default.removeItem(at: trustedDevicesFileURL)
         if usesDefaultStorage {
             UserDefaults.standard.removeObject(forKey: defaultsTrustedKey)
         }
+        let callback = onTrustStoreMutated
+        lock.unlock()
+        callback?()
+    }
+
+    /// `[FIX-2]` Projects current keychain trusted devices into `PairedDeviceRecord` snapshots for `DeviceTrustStore`.
+    public func asPairedDeviceRecords() -> [PairedDeviceRecord] {
+        loadTrustedDevices().map { dev in
+            PairedDeviceRecord(
+                deviceId: dev.deviceId,
+                deviceName: dev.name,
+                deviceModel: dev.model,
+                platform: "android",
+                certFingerprint: dev.certFingerprint.lowercased(),
+                certPem: "",
+                lastKnownIp: dev.lastKnownIP,
+                wsPort: UInt16(clamping: dev.controlPort),
+                filePort: UInt16(clamping: dev.transferPort),
+                pairedAt: dev.pairedAt,
+                lastConnectedAt: dev.lastSeenAt
+            )
+        }
+    }
+
+    /// `[FIX-2]` Replaces trusted devices from consolidated `DeviceTrustStore` records without triggering recursive mutation callbacks.
+    public func syncTrustedDevices(from records: [PairedDeviceRecord]) {
+        lock.lock()
+        let mapped: [TrustedAndroidDevice] = records.compactMap { rec in
+            let fp = rec.certFingerprint.uppercased()
+            guard Validation.isValidSHA256Hex(fp), Validation.isSafeIdentifier(rec.deviceId) else { return nil }
+            return TrustedAndroidDevice(
+                deviceId: rec.deviceId,
+                name: rec.deviceName,
+                model: rec.deviceModel,
+                certFingerprint: fp,
+                lastKnownIP: rec.lastKnownIp,
+                controlPort: Int(rec.wsPort),
+                transferPort: Int(rec.filePort),
+                pairedAt: rec.pairedAt,
+                lastSeenAt: rec.lastConnectedAt ?? rec.pairedAt
+            )
+        }
+        persistTrustedDevicesLocked(mapped)
+        lock.unlock()
     }
 
     public func isTrusted(fingerprint: String) -> TrustedAndroidDevice? {
