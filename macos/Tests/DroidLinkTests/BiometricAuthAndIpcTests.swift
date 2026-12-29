@@ -309,7 +309,11 @@ struct BiometricAuthAndIpcTests {
             pinnedCertificateDER: validCertDER,
             expectedFingerprintHex: validFp
         )
-        #expect(wrongKeyRes == .failure(.invalidSignature))
+        if case .failure(.invalidSignature) = wrongKeyRes {
+            // expected
+        } else {
+            Issue.record("Expected .failure(.invalidSignature), got \(wrongKeyRes)")
+        }
 
         // 2. Valid signature over a different command -> invalidSignature
         let tamperedChallenge = BioAuthChallengePayload(
@@ -335,7 +339,11 @@ struct BiometricAuthAndIpcTests {
             pinnedCertificateDER: validCertDER,
             expectedFingerprintHex: validFp
         )
-        #expect(tamperedRes == .failure(.invalidSignature))
+        if case .failure(.invalidSignature) = tamperedRes {
+            // expected
+        } else {
+            Issue.record("Expected .failure(.invalidSignature), got \(tamperedRes)")
+        }
 
         // 3. Fingerprint mismatch -> fingerprintMismatch
         let fpMismatch = BiometricAuthCrypto.verifySignature(
@@ -350,7 +358,11 @@ struct BiometricAuthAndIpcTests {
             pinnedCertificateDER: validCertDER,
             expectedFingerprintHex: validFp
         )
-        #expect(fpMismatch == .failure(.fingerprintMismatch))
+        if case .failure(.fingerprintMismatch) = fpMismatch {
+            // expected
+        } else {
+            Issue.record("Expected .failure(.fingerprintMismatch), got \(fpMismatch)")
+        }
     }
 
     @Test("BiometricAuthSocketServer enforces BLE proximity RSSI threshold and completes mTLS challenge handshake")
