@@ -1954,3 +1954,234 @@ public struct EcoPowerStatusPayload: Codable, Equatable, Sendable {
         self.updatedAtMs = updatedAtMs
     }
 }
+
+// MARK: - [FEAT-23] Mac Remote Desktop & Headless Mac mini Mode Payloads
+
+public struct MacRemoteDesktopConfigPayload: Codable, Equatable, Sendable {
+    public let sessionId: String
+    public let enabled: Bool
+    /// Display target mode: `"auto"` | `"primary"` | `"virtual_headless"`.
+    public let displayMode: String
+    public let width: Int
+    public let height: Int
+    public let hiDpi: Bool
+    public let fps: Int
+    public let bitrateBps: Int
+    public let streamPort: Int
+    public let codec: String
+    public let privacyCurtainEnabled: Bool
+    public let reverseAudioRequested: Bool
+
+    public init(
+        sessionId: String,
+        enabled: Bool,
+        displayMode: String = "auto",
+        width: Int = 1920,
+        height: Int = 1080,
+        hiDpi: Bool = true,
+        fps: Int = 60,
+        bitrateBps: Int = 14_000_000,
+        streamPort: Int = Int(DroidLinkPorts.macRemoteDesktopStreamPort),
+        codec: String = "hevc",
+        privacyCurtainEnabled: Bool = false,
+        reverseAudioRequested: Bool = false
+    ) {
+        self.sessionId = sessionId
+        self.enabled = enabled
+        self.displayMode = displayMode
+        self.width = width
+        self.height = height
+        self.hiDpi = hiDpi
+        self.fps = fps
+        self.bitrateBps = bitrateBps
+        self.streamPort = streamPort
+        self.codec = codec
+        self.privacyCurtainEnabled = privacyCurtainEnabled
+        self.reverseAudioRequested = reverseAudioRequested
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionId, enabled, displayMode, width, height, hiDpi, fps, bitrateBps, streamPort, codec, privacyCurtainEnabled, reverseAudioRequested
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
+        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
+        self.displayMode = try c.decodeIfPresent(String.self, forKey: .displayMode) ?? "auto"
+        self.width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 1920
+        self.height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 1080
+        self.hiDpi = try c.decodeIfPresent(Bool.self, forKey: .hiDpi) ?? true
+        self.fps = try c.decodeIfPresent(Int.self, forKey: .fps) ?? 60
+        self.bitrateBps = try c.decodeIfPresent(Int.self, forKey: .bitrateBps) ?? 14_000_000
+        self.streamPort = try c.decodeIfPresent(Int.self, forKey: .streamPort) ?? Int(DroidLinkPorts.macRemoteDesktopStreamPort)
+        self.codec = try c.decodeIfPresent(String.self, forKey: .codec) ?? "hevc"
+        self.privacyCurtainEnabled = try c.decodeIfPresent(Bool.self, forKey: .privacyCurtainEnabled) ?? false
+        self.reverseAudioRequested = try c.decodeIfPresent(Bool.self, forKey: .reverseAudioRequested) ?? false
+    }
+}
+
+public struct MacRemoteDesktopStatusPayload: Codable, Equatable, Sendable {
+    public let sessionId: String
+    public let active: Bool
+    public let usingVirtualDisplay: Bool
+    public let headlessDetected: Bool
+    public let physicalDisplayCount: Int
+    public let actualWidth: Int
+    public let actualHeight: Int
+    public let hiDpi: Bool
+    public let actualFps: Double
+    public let bitrateBps: Int
+    public let codec: String
+    public let streamPort: Int
+    public let privacyCurtainActive: Bool
+    public let powerAssertionActive: Bool
+    public let unattendedAllowed: Bool
+    public let screenRecordingGranted: Bool
+    public let accessibilityGranted: Bool
+    public let message: String?
+    public let fallbackGuidance: String?
+
+    public init(
+        sessionId: String,
+        active: Bool,
+        usingVirtualDisplay: Bool = false,
+        headlessDetected: Bool = false,
+        physicalDisplayCount: Int = 0,
+        actualWidth: Int = 0,
+        actualHeight: Int = 0,
+        hiDpi: Bool = true,
+        actualFps: Double = 0.0,
+        bitrateBps: Int = 0,
+        codec: String = "hevc",
+        streamPort: Int = Int(DroidLinkPorts.macRemoteDesktopStreamPort),
+        privacyCurtainActive: Bool = false,
+        powerAssertionActive: Bool = false,
+        unattendedAllowed: Bool = false,
+        screenRecordingGranted: Bool = true,
+        accessibilityGranted: Bool = true,
+        message: String? = nil,
+        fallbackGuidance: String? = nil
+    ) {
+        self.sessionId = sessionId
+        self.active = active
+        self.usingVirtualDisplay = usingVirtualDisplay
+        self.headlessDetected = headlessDetected
+        self.physicalDisplayCount = physicalDisplayCount
+        self.actualWidth = actualWidth
+        self.actualHeight = actualHeight
+        self.hiDpi = hiDpi
+        self.actualFps = actualFps
+        self.bitrateBps = bitrateBps
+        self.codec = codec
+        self.streamPort = streamPort
+        self.privacyCurtainActive = privacyCurtainActive
+        self.powerAssertionActive = powerAssertionActive
+        self.unattendedAllowed = unattendedAllowed
+        self.screenRecordingGranted = screenRecordingGranted
+        self.accessibilityGranted = accessibilityGranted
+        self.message = message
+        self.fallbackGuidance = fallbackGuidance
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionId, active, usingVirtualDisplay, headlessDetected, physicalDisplayCount
+        case actualWidth, actualHeight, hiDpi, actualFps, bitrateBps, codec, streamPort
+        case privacyCurtainActive, powerAssertionActive, unattendedAllowed
+        case screenRecordingGranted, accessibilityGranted, message, fallbackGuidance
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
+        self.active = try c.decodeIfPresent(Bool.self, forKey: .active) ?? false
+        self.usingVirtualDisplay = try c.decodeIfPresent(Bool.self, forKey: .usingVirtualDisplay) ?? false
+        self.headlessDetected = try c.decodeIfPresent(Bool.self, forKey: .headlessDetected) ?? false
+        self.physicalDisplayCount = try c.decodeIfPresent(Int.self, forKey: .physicalDisplayCount) ?? 0
+        self.actualWidth = try c.decodeIfPresent(Int.self, forKey: .actualWidth) ?? 0
+        self.actualHeight = try c.decodeIfPresent(Int.self, forKey: .actualHeight) ?? 0
+        self.hiDpi = try c.decodeIfPresent(Bool.self, forKey: .hiDpi) ?? true
+        self.actualFps = try c.decodeIfPresent(Double.self, forKey: .actualFps) ?? 0.0
+        self.bitrateBps = try c.decodeIfPresent(Int.self, forKey: .bitrateBps) ?? 0
+        self.codec = try c.decodeIfPresent(String.self, forKey: .codec) ?? "hevc"
+        self.streamPort = try c.decodeIfPresent(Int.self, forKey: .streamPort) ?? Int(DroidLinkPorts.macRemoteDesktopStreamPort)
+        self.privacyCurtainActive = try c.decodeIfPresent(Bool.self, forKey: .privacyCurtainActive) ?? false
+        self.powerAssertionActive = try c.decodeIfPresent(Bool.self, forKey: .powerAssertionActive) ?? false
+        self.unattendedAllowed = try c.decodeIfPresent(Bool.self, forKey: .unattendedAllowed) ?? false
+        self.screenRecordingGranted = try c.decodeIfPresent(Bool.self, forKey: .screenRecordingGranted) ?? true
+        self.accessibilityGranted = try c.decodeIfPresent(Bool.self, forKey: .accessibilityGranted) ?? true
+        self.message = try c.decodeIfPresent(String.self, forKey: .message)
+        self.fallbackGuidance = try c.decodeIfPresent(String.self, forKey: .fallbackGuidance)
+    }
+}
+
+public struct MacRemoteDesktopInputPayload: Codable, Equatable, Sendable {
+    public let sessionId: String
+    public let seq: Int64
+    /// Input event kind: `"move_rel"` | `"touch_abs"` | `"mouse_down"` | `"mouse_up"` | `"click"` | `"scroll"` | `"key"` | `"text"`.
+    public let kind: String
+    public let dx: Double
+    public let dy: Double
+    public let normX: Double
+    public let normY: Double
+    /// Mouse button index: `0` = left, `1` = right, `2` = middle.
+    public let button: Int
+    public let clickCount: Int
+    public let isDown: Bool
+    public let macKeyCode: Int?
+    /// Modifier bitmask matching `MacKeyModifiers`.
+    public let modifiersMask: Int
+    public let text: String?
+
+    public init(
+        sessionId: String,
+        seq: Int64 = 0,
+        kind: String,
+        dx: Double = 0.0,
+        dy: Double = 0.0,
+        normX: Double = 0.5,
+        normY: Double = 0.5,
+        button: Int = 0,
+        clickCount: Int = 1,
+        isDown: Bool = false,
+        macKeyCode: Int? = nil,
+        modifiersMask: Int = 0,
+        text: String? = nil
+    ) {
+        self.sessionId = sessionId
+        self.seq = seq
+        self.kind = kind
+        self.dx = dx
+        self.dy = dy
+        self.normX = normX
+        self.normY = normY
+        self.button = button
+        self.clickCount = clickCount
+        self.isDown = isDown
+        self.macKeyCode = macKeyCode
+        self.modifiersMask = modifiersMask
+        self.text = text
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionId, seq, kind, dx, dy, normX, normY, button, clickCount, isDown, macKeyCode, modifiersMask, text
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
+        self.seq = try c.decodeIfPresent(Int64.self, forKey: .seq) ?? 0
+        self.kind = try c.decodeIfPresent(String.self, forKey: .kind) ?? "move_rel"
+        self.dx = try c.decodeIfPresent(Double.self, forKey: .dx) ?? 0.0
+        self.dy = try c.decodeIfPresent(Double.self, forKey: .dy) ?? 0.0
+        self.normX = try c.decodeIfPresent(Double.self, forKey: .normX) ?? 0.5
+        self.normY = try c.decodeIfPresent(Double.self, forKey: .normY) ?? 0.5
+        self.button = try c.decodeIfPresent(Int.self, forKey: .button) ?? 0
+        self.clickCount = try c.decodeIfPresent(Int.self, forKey: .clickCount) ?? 1
+        self.isDown = try c.decodeIfPresent(Bool.self, forKey: .isDown) ?? false
+        self.macKeyCode = try c.decodeIfPresent(Int.self, forKey: .macKeyCode)
+        self.modifiersMask = try c.decodeIfPresent(Int.self, forKey: .modifiersMask) ?? 0
+        self.text = try c.decodeIfPresent(String.self, forKey: .text)
+    }
+}
+

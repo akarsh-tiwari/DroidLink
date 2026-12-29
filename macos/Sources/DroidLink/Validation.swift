@@ -38,6 +38,16 @@ enum Validation {
         return isPrivateLANIPv4(text)
     }
 
+    /// Direct Continuity peer IPv4 validator supporting private LAN, loopback USB tunnel, and
+    /// Tailscale/Mesh VPN RFC 6598 CGNAT (`100.64.0.0/10`) strictly when `lanOnlyStrict == false`.
+    static func isDirectContinuityPeerIPv4(_ text: String, lanOnlyStrict: Bool) -> Bool {
+        if isLoopbackOrPrivateLANIPv4(text) { return true }
+        if !lanOnlyStrict && MultiNetworkTransportManager.isTailscaleCgnatIp(text) {
+            return true
+        }
+        return false
+    }
+
     static func isValidPort(_ port: Int) -> Bool {
         port == 5555 || (1024...65535).contains(port)
     }

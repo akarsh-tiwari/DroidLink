@@ -102,6 +102,33 @@ extension AppState {
         sidecarDisplay.targetDeviceIdProvider = { [weak self] in
             self?.activeContinuityDevice?.deviceId
         }
+        macRemoteDesktop.targetDeviceIdProvider = { [weak self] in
+            self?.activeContinuityDevice?.deviceId
+        }
+        macRemoteDesktop.lanOnlyStrictModeProvider = lanOnlyProvider
+        macRemoteDesktop.onAuditEvent = { [weak self] category, summary, peerId in
+            self?.privacyShield.recordAudit(category: category, summary: summary, peerDeviceId: peerId)
+        }
+        macRemoteDesktop.onActiveStateChanged = { [weak self] active in
+            guard let self else { return }
+            self.ecoPower.updateActiveStreamOrTransfer(active)
+            self.bandwidthQos.setScreenMirrorActive(active || self.zeroAdbMirror.isStreaming)
+        }
+        macRemoteDesktop.onReverseAudioRequested = { [weak self] requested, peerId in
+            guard let self else { return }
+            if requested {
+                let host = self.continuityPeerHost
+                guard !host.isEmpty else { return }
+                Task { @MainActor [weak self] in
+                    await self?.reverseAudioStreamer.startStreaming(targetHost: host, peerDeviceId: peerId)
+                }
+            } else if self.reverseAudioStreamer.isStreaming {
+                self.reverseAudioStreamer.stopStreaming(notifyPeer: true)
+            }
+        }
+        macRemoteDesktop.onLaunchAtLoginChanged = { [weak self] enabled in
+            self?.launchAtLogin = enabled
+        }
         continuityScanner.onSendFileForMarkup = { [weak self] url, _ in
             self?.sendFilesViaContinuity([url])
         }
@@ -596,6 +623,7 @@ extension AppState {
                 s.reverseAudioStreamer.stopStreaming(notifyPeer: false)
                 s.universalControl.releaseCapture(reason: "disconnect", notifyPeer: false)
                 s.sidecarDisplay.stopSession(notifyPeer: false)
+                s.macRemoteDesktop.handlePeerDisconnected()
                 s.liveDictation.onDisconnected()
                 s.bandwidthQos.clearAllAutomaticSignals()
                 // [OPT-4] Exit connected standby and trigger a bounded 15s burst discovery.
@@ -828,6 +856,9 @@ extension AppState {
                 if s.sidecarDisplay.handledTypes.contains(envelope.type) {
                     await s.sidecarDisplay.handle(envelope: envelope)
                 }
+                if s.macRemoteDesktop.handledTypes.contains(envelope.type) {
+                    await s.macRemoteDesktop.handle(envelope: envelope)
+                }
                 if s.instantHotspot.handledTypes.contains(envelope.type) {
                     await s.instantHotspot.handle(envelope: envelope)
                 }
@@ -957,7 +988,10 @@ extension AppState {
         nextReconnectProbeAt = .distantPast
         discovery.broadcastPresenceNow()
         if tryAutoConnectDiscoveredTrustedPeer(userInitiated: true) { return }
-        if let firstTrusted = trustedDevices.first, let ip = firstTrusted.lastKnownIP, Validation.isPrivateLANIPv4(ip) {
+        if let firstTrusted = trustedDevices.first,
+           let ip = firstTrusted.lastKnownIP,
+           Validation.isDirectContinuityPeerIPv4(ip, lanOnlyStrict: privacyShield.lanOnlyStrictMode),
+           privacyShield.isHostAllowed(ip) {
             continuityPhase = .handshaking
             sessionManager.connectToPeer(host: ip, port: firstTrusted.controlPort, initiatePairing: false, userInitiated: true)
             return
@@ -1119,11 +1153,12 @@ extension AppState {
             return
         }
 
-        // 3. Probe cached private LAN IP + Hotspot router (honoring LAN-Only Strict Mode)
+        // 3. Probe cached private LAN / Mesh VPN IP + Hotspot router (honoring LAN-Only Strict Mode)
         var probedHosts = Set<String>()
+        let lanOnlyStrict = privacyShield.lanOnlyStrictMode
         for trusted in trustedDevices {
             if let ip = trusted.lastKnownIP,
-               Validation.isPrivateLANIPv4(ip),
+               Validation.isDirectContinuityPeerIPv4(ip, lanOnlyStrict: lanOnlyStrict),
                privacyShield.isHostAllowed(ip),
                !probedHosts.contains(ip) {
                 probedHosts.insert(ip)

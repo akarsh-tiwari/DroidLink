@@ -15,6 +15,7 @@
     "chunkedTransferPort": 47926,
     "trackpadUdpPort": 47928,
     "reverseAudioPort": 47929,
+    "macRemoteDesktopStreamPort": 47930,
     "usbWsPort": 47931,
     "usbFilePort": 47932,
     "mdnsServiceType": "_droidlink._tcp",
@@ -111,7 +112,7 @@
         "appVersion": "string",
         "certFingerprint": "string",
         "ecoPowerProfile": "Performance | Balanced Auto | Ultra Eco | null",
-        "capabilities": "array<string> (v2 + v3.0.0 + v3.1.0 capabilities: vfs_v3, delta_sync_v3, camera_roll_lazy_v3, quick_share_outbound_v3, apk_install_v3, universal_control_v3, extended_display_v3, ble_instant_hotspot_v3, doc_scanner_pdf_v3, biometric_sudo_ssh_v3, single_app_mirror_v3, on_device_ocr_v3, live_webcam_controls_v3, voice_dictation_v3, smart_otp_autofill_v3, browser_tab_handoff_v3, macro_deck_v3, privacy_blackout_v3, call_audio_automation_v3, diagnostics_health_v3, eco_power_fsm_v3, offline_queue_v3, ble_compact_15m_v3)"
+        "capabilities": "array<string> (v2 + v3.0.0 + v3.1.0 capabilities: vfs_v3, delta_sync_v3, camera_roll_lazy_v3, quick_share_outbound_v3, apk_install_v3, universal_control_v3, extended_display_v3, ble_instant_hotspot_v3, doc_scanner_pdf_v3, biometric_sudo_ssh_v3, single_app_mirror_v3, on_device_ocr_v3, live_webcam_controls_v3, voice_dictation_v3, smart_otp_autofill_v3, browser_tab_handoff_v3, macro_deck_v3, privacy_blackout_v3, call_audio_automation_v3, diagnostics_health_v3, eco_power_fsm_v3, offline_queue_v3, ble_compact_15m_v3, mac_remote_desktop_v3)"
       }
     },
     "auth_ack": {
@@ -1127,6 +1128,65 @@
     "eco_power_status": {
       "direction": "bidirectional",
       "payload": { "state": "ACTIVE_SESSION | CONNECTED_IDLE | SCREEN_OFF_STANDBY | AWAY_DEEP_SLEEP", "profile": "Performance | Balanced Auto | Ultra Eco", "heartbeatIntervalMs": "integer", "bleScanIntervalMs": "integer", "reason": "string", "updatedAtMs": "integer" }
+    },
+    "mac_remote_desktop_config": {
+      "direction": "bidirectional",
+      "payload": {
+        "sessionId": "string",
+        "enabled": "boolean",
+        "displayMode": "auto | primary | virtual_headless",
+        "width": "integer (default 1920)",
+        "height": "integer (default 1080)",
+        "hiDpi": "boolean (default true)",
+        "fps": "integer (30 or 60, default 60)",
+        "bitrateBps": "integer (default 14000000)",
+        "streamPort": "integer (default 47930)",
+        "codec": "hevc | h264",
+        "privacyCurtainEnabled": "boolean (default false)",
+        "reverseAudioRequested": "boolean (default false)"
+      }
+    },
+    "mac_remote_desktop_status": {
+      "direction": "host->mobile",
+      "payload": {
+        "sessionId": "string",
+        "active": "boolean",
+        "usingVirtualDisplay": "boolean",
+        "headlessDetected": "boolean",
+        "physicalDisplayCount": "integer",
+        "actualWidth": "integer",
+        "actualHeight": "integer",
+        "hiDpi": "boolean",
+        "actualFps": "number",
+        "bitrateBps": "integer",
+        "codec": "hevc | h264",
+        "streamPort": "integer (default 47930)",
+        "privacyCurtainActive": "boolean",
+        "powerAssertionActive": "boolean",
+        "unattendedAllowed": "boolean",
+        "screenRecordingGranted": "boolean",
+        "accessibilityGranted": "boolean",
+        "message": "string | null",
+        "fallbackGuidance": "string | null"
+      }
+    },
+    "mac_remote_desktop_input": {
+      "direction": "mobile->host",
+      "payload": {
+        "sessionId": "string",
+        "seq": "integer (default 0)",
+        "kind": "move_rel | touch_abs | mouse_down | mouse_up | click | scroll | key | text",
+        "dx": "number (default 0.0)",
+        "dy": "number (default 0.0)",
+        "normX": "number (default 0.5)",
+        "normY": "number (default 0.5)",
+        "button": "integer (0=left, 1=right, 2=middle)",
+        "clickCount": "integer (default 1)",
+        "isDown": "boolean (default false)",
+        "macKeyCode": "integer | null",
+        "modifiersMask": "integer (MacKeyModifiers bitmask)",
+        "text": "string | null"
+      }
     },
     "error": {
       "direction": "bidirectional",

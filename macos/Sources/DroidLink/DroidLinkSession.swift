@@ -260,7 +260,8 @@ final class DroidLinkSessionManager: @unchecked Sendable {
     }
 
     func connectToPeer(host: String, port: Int, initiatePairing: Bool = false, userInitiated: Bool = false) {
-        guard Validation.isPrivateLANIPv4(host), Validation.isValidPort(port) else { return }
+        let lanOnlyStrict = lanOnlyStrictModeProvider?() ?? false
+        guard Validation.isDirectContinuityPeerIPv4(host, lanOnlyStrict: lanOnlyStrict), Validation.isValidPort(port) else { return }
         queue.async { [self] in
             if initiatePairing {
                 // Force-clear any stale dial locks or zombie sessions so clean re-pairing never blocks!
@@ -302,8 +303,9 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                 return
             }
 
-            // If Android advertised its exact LAN IPv4 in TXT / UDP beacon, prefer direct IPv4 dial so explicitHost is immediately set!
-            if let ip = peer.hostIP, Validation.isPrivateLANIPv4(ip) {
+            // If Android advertised its exact LAN or Mesh VPN IPv4 in TXT / UDP beacon, prefer direct IPv4 dial so explicitHost is immediately set!
+            let lanOnlyStrict = lanOnlyStrictModeProvider?() ?? false
+            if let ip = peer.hostIP, Validation.isDirectContinuityPeerIPv4(ip, lanOnlyStrict: lanOnlyStrict) {
                 dial(host: ip, port: peer.controlPort, transport: .wifi, initiatePairing: shouldPair, userInitiated: userInitiated)
                 return
             }
@@ -405,9 +407,13 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                     nwConn.cancel()
                     return
                 }
-            } else if !LocalPeer.isLocal(nwConn.endpoint, ownIPv6Prefixes: LocalPeer.ownIPv6Prefixes()) {
-                nwConn.cancel()
-                return
+            } else {
+                let isLocal = LocalPeer.isLocal(nwConn.endpoint, ownIPv6Prefixes: LocalPeer.ownIPv6Prefixes())
+                let isDirectMeshPeer = remoteHost.map { Validation.isDirectContinuityPeerIPv4($0, lanOnlyStrict: false) } ?? false
+                guard isLocal || isDirectMeshPeer else {
+                    nwConn.cancel()
+                    return
+                }
             }
         }
         let wrapper = PeerConnection(nwConnection: nwConn, certBox: certBox, transport: transport,
@@ -713,7 +719,8 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             updated.controlPort = env.payload.controlPort
             updated.transferPort = env.payload.transferPort
             updated.lastSeenAt = Date()
-            if conn.transport != .usb, let ip = conn.explicitHost, Validation.isPrivateLANIPv4(ip) {
+            if conn.transport != .usb, let ip = conn.explicitHost, ip != "127.0.0.1",
+               Validation.isDirectContinuityPeerIPv4(ip, lanOnlyStrict: lanOnlyStrictModeProvider?() ?? false) {
                 updated.lastKnownIP = ip
             }
             let localCaps = Array(Set(DroidLinkProtocol.Capability.defaultMacCapabilities + DroidLinkCapabilities.defaultFullV3))
@@ -736,7 +743,8 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             let port = conn.dialPort
             let shouldEscalate = conn.userInitiated
             conn.close()
-            if shouldEscalate, let host, Validation.isPrivateLANIPv4(host) {
+            if shouldEscalate, let host,
+               Validation.isDirectContinuityPeerIPv4(host, lanOnlyStrict: lanOnlyStrictModeProvider?() ?? false) {
                 dialingHosts.remove("\(host):\(port)")
                 dial(host: host, port: port, transport: .wifi, initiatePairing: true, userInitiated: true)
             } else {
@@ -758,7 +766,8 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             updated.controlPort = env.payload.controlPort
             updated.transferPort = env.payload.transferPort
             updated.lastSeenAt = Date()
-            if conn.transport == .wifi, let ip = conn.explicitHost, Validation.isPrivateLANIPv4(ip) {
+            if conn.transport == .wifi, let ip = conn.explicitHost, ip != "127.0.0.1",
+               Validation.isDirectContinuityPeerIPv4(ip, lanOnlyStrict: lanOnlyStrictModeProvider?() ?? false) {
                 updated.lastKnownIP = ip
             }
             let localCaps = Array(Set(DroidLinkProtocol.Capability.defaultMacCapabilities + DroidLinkCapabilities.defaultFullV3))
@@ -879,7 +888,8 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         updated.name = QuickShareInbound.cleanLabel(hello.deviceName, fallback: trusted.name)
         updated.model = QuickShareInbound.cleanLabel(hello.deviceModel, fallback: trusted.model)
         updated.lastSeenAt = Date()
-        if conn.transport != .usb, let ip = conn.explicitHost, Validation.isPrivateLANIPv4(ip) {
+        if conn.transport != .usb, let ip = conn.explicitHost, ip != "127.0.0.1",
+           Validation.isDirectContinuityPeerIPv4(ip, lanOnlyStrict: lanOnlyStrictModeProvider?() ?? false) {
             updated.lastKnownIP = ip
         }
 
@@ -931,7 +941,8 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         var updated = trusted
         updated.name = QuickShareInbound.cleanLabel(ack.deviceName, fallback: trusted.name)
         updated.lastSeenAt = Date()
-        if conn.transport != .usb, let ip = conn.explicitHost, Validation.isPrivateLANIPv4(ip) {
+        if conn.transport != .usb, let ip = conn.explicitHost, ip != "127.0.0.1",
+           Validation.isDirectContinuityPeerIPv4(ip, lanOnlyStrict: lanOnlyStrictModeProvider?() ?? false) {
             updated.lastKnownIP = ip
         }
         let localCaps = Array(Set(DroidLinkProtocol.Capability.defaultMacCapabilities + DroidLinkCapabilities.defaultFullV3))
@@ -1353,14 +1364,14 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         return fp
     }
 
-    private static func extractHostString(_ endpoint: NWEndpoint) -> String? {
+    static func extractHostString(_ endpoint: NWEndpoint) -> String? {
         guard case .hostPort(let host, _) = endpoint else { return nil }
         switch host {
         case .ipv4(let v4):
             let b = [UInt8](v4.rawValue)
             return b.count == 4 ? "\(b[0]).\(b[1]).\(b[2]).\(b[3])" : nil
         case .name(let n, _):
-            return Validation.isLoopbackOrPrivateLANIPv4(n) ? n : nil
+            return Validation.isDirectContinuityPeerIPv4(n, lanOnlyStrict: false) ? n : nil
         default:
             return nil
         }

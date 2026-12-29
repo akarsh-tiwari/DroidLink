@@ -109,6 +109,7 @@ public final class DroidLinkAppState: ObservableObject {
     public let onDeviceOcr: OnDeviceOcrEngine
     public let universalControl: UniversalControlManager
     public let sidecarDisplay: SidecarVirtualDisplayManager
+    public let macRemoteDesktop: MacRemoteDesktopManager
     public let instantHotspot: InstantHotspotClient
     public let continuityScanner: ContinuityScannerManager
     public let callAudioHelper: CallAudioAndHfpHelper
@@ -181,6 +182,7 @@ public final class DroidLinkAppState: ObservableObject {
         self.onDeviceOcr = OnDeviceOcrEngine(router: engine)
         self.universalControl = UniversalControlManager(router: engine, arrangedEdge: .right)
         self.sidecarDisplay = SidecarVirtualDisplayManager(router: engine)
+        self.macRemoteDesktop = MacRemoteDesktopManager(router: engine, trustStore: trustStore)
         self.instantHotspot = InstantHotspotClient(router: engine)
         self.continuityScanner = ContinuityScannerManager(router: engine)
         self.callAudioHelper = CallAudioAndHfpHelper(router: engine)
@@ -285,6 +287,7 @@ public final class DroidLinkAppState: ObservableObject {
             onDeviceOcr,
             universalControl,
             sidecarDisplay,
+            macRemoteDesktop,
             instantHotspot,
             continuityScanner,
             callAudioHelper,
@@ -331,6 +334,33 @@ public final class DroidLinkAppState: ObservableObject {
         }
         self.sidecarDisplay.targetDeviceIdProvider = { [weak self] in
             self?.effectiveDeviceId
+        }
+        self.macRemoteDesktop.targetDeviceIdProvider = { [weak self] in
+            self?.effectiveDeviceId
+        }
+        self.macRemoteDesktop.lanOnlyStrictModeProvider = { [weak shield] in
+            shield?.isLanOnlyStrictModeActive ?? false
+        }
+        self.macRemoteDesktop.onAuditEvent = { [weak self] category, summary, peerId in
+            self?.privacyShield.recordAudit(category: category, summary: summary, peerDeviceId: peerId)
+        }
+        self.macRemoteDesktop.onActiveStateChanged = { [weak self] active in
+            guard let self else { return }
+            self.ecoPower.updateActiveStreamOrTransfer(active)
+            self.bandwidthQos.setScreenMirrorActive(active || self.zeroAdbMirror.isStreaming)
+        }
+        self.macRemoteDesktop.onReverseAudioRequested = { [weak self] requested, peerId in
+            guard let self else { return }
+            if requested {
+                let targetId = peerId ?? self.effectiveDeviceId
+                let host = targetId.flatMap { self.trustStore.device(for: $0)?.lastKnownIp } ?? self.effectiveDevice?.lastKnownIp ?? ""
+                guard !host.isEmpty else { return }
+                Task { @MainActor [weak self] in
+                    await self?.reverseAudioStreamer.startStreaming(targetHost: host, peerDeviceId: targetId)
+                }
+            } else if self.reverseAudioStreamer.isStreaming {
+                self.reverseAudioStreamer.stopStreaming(notifyPeer: true)
+            }
         }
         self.continuityScanner.onSendFileForMarkup = { [weak self] fileURL, targetId in
             self?.sendOrQueueFiles([fileURL], deviceId: targetId)

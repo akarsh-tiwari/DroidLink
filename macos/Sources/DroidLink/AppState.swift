@@ -225,6 +225,7 @@ final class AppState: ObservableObject {
     lazy var onDeviceOcr = OnDeviceOcrEngine(router: v2TransportRouter)
     lazy var universalControl = UniversalControlManager(router: v2TransportRouter)
     lazy var sidecarDisplay = SidecarVirtualDisplayManager(router: v2TransportRouter, keychain: keychain)
+    lazy var macRemoteDesktop = MacRemoteDesktopManager(router: v2TransportRouter, keychain: keychain, trustStore: trustStore)
     lazy var instantHotspot = InstantHotspotClient(router: v2TransportRouter)
     lazy var continuityScanner = ContinuityScannerManager(router: v2TransportRouter)
     lazy var callAudioHelper = CallAudioAndHfpHelper(router: v2TransportRouter)
@@ -820,6 +821,7 @@ final class AppState: ObservableObject {
         }
         universalControl.stop(notifyPeer: false)
         sidecarDisplay.stopSession(notifyPeer: false)
+        macRemoteDesktop.cleanupForQuit()
         contextAutomation.stopObservingConferenceApps()
         biometricAuthServer.stop()
         localIpcBridge.stop()

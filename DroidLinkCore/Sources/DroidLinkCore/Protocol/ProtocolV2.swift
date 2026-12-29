@@ -25,6 +25,7 @@ public enum DroidLinkPorts {
     public static let extendedDisplayStreamPort: UInt16 = 47927
     public static let trackpadUdpPort: UInt16 = 47928
     public static let reverseAudioPort: UInt16 = 47929
+    public static let macRemoteDesktopStreamPort: UInt16 = 47930
     public static let usbWsPort: UInt16 = 47931
     public static let usbFilePort: UInt16 = 47932
     public static let mdnsServiceType: String = "_droidlink._tcp"
@@ -100,6 +101,7 @@ public enum DroidLinkCapabilities {
     public static let ecoPowerFsmV3 = "eco_power_fsm_v3"
     public static let offlineQueueV3 = "offline_queue_v3"
     public static let bleCompact15mV3 = "ble_compact_15m_v3"
+    public static let macRemoteDesktopV3 = "mac_remote_desktop_v3"
 
     /// Full v3.1.0 capability list advertised by desktop hosts (macOS / Windows / Linux) and Android peers.
     public static let defaultFullV3: [String] = [
@@ -122,7 +124,7 @@ public enum DroidLinkCapabilities {
         liveWebcamControlsV3, voiceDictationV3, smartOtpAutofillV3,
         browserTabHandoffV3, macroDeckV3, privacyBlackoutV3,
         callAudioAutomationV3, diagnosticsHealthV3, ecoPowerFsmV3,
-        offlineQueueV3, bleCompact15mV3
+        offlineQueueV3, bleCompact15mV3, macRemoteDesktopV3
     ]
 
     /// Backward-compatible alias advertising all v2 & v3.1.0 capabilities.
@@ -166,7 +168,8 @@ public enum DroidLinkCapabilities {
         diagnosticsHealthV3,
         ecoPowerFsmV3,
         offlineQueueV3,
-        bleCompact15mV3
+        bleCompact15mV3,
+        macRemoteDesktopV3
     ]
 
     /// Capabilities advertised by Windows and Linux desktop host peers.
@@ -699,6 +702,11 @@ public enum MessageType: String, Codable, CaseIterable, Sendable {
     case diagnosticsReport = "diagnostics_report"
     case ecoPowerConfig = "eco_power_config"
     case ecoPowerStatus = "eco_power_status"
+
+    // v3.1.0: Mac Remote Desktop & Headless Mac mini Mode
+    case macRemoteDesktopConfig = "mac_remote_desktop_config"
+    case macRemoteDesktopStatus = "mac_remote_desktop_status"
+    case macRemoteDesktopInput = "mac_remote_desktop_input"
 
     // Error
     case error = "error"

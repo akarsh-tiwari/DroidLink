@@ -370,7 +370,7 @@ public enum SidecarTouchCoordinateMapper {
 // MARK: - Hardware HEVC/H.265 VideoToolbox Encoder + ScreenCaptureKit Pipeline
 
 #if canImport(ScreenCaptureKit) && canImport(VideoToolbox) && canImport(CoreMedia) && canImport(Network)
-private final class SidecarVideoPipeline: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+final class SidecarVideoPipeline: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private let captureQueue = DispatchQueue(label: "com.droidlink.sidecar.capture", qos: .userInteractive)
     private let networkQueue = DispatchQueue(label: "com.droidlink.sidecar.net", qos: .userInteractive)
@@ -379,6 +379,7 @@ private final class SidecarVideoPipeline: NSObject, SCStreamOutput, SCStreamDele
     private var compressionSession: VTCompressionSession?
     private var listener: NWListener?
     private var clients: [ObjectIdentifier: NWConnection] = [:]
+    private var clientAuthorizer: (@Sendable (NWConnection) -> Bool)?
 
     private var width: Int = 1920
     private var height: Int = 1080
@@ -392,8 +393,14 @@ private final class SidecarVideoPipeline: NSObject, SCStreamOutput, SCStreamDele
     var onPipelineError: (@Sendable (String) -> Void)?
     var onClientCountChanged: (@Sendable (Int) -> Void)?
 
-    func startStreamServer(keychain: DroidLinkKeychain, port: UInt16) -> Bool {
+    func startStreamServer(
+        keychain: DroidLinkKeychain,
+        port: UInt16,
+        requireTls13: Bool = false,
+        clientAuthorizer: (@Sendable (NWConnection) -> Bool)? = nil
+    ) -> Bool {
         lock.lock()
+        self.clientAuthorizer = clientAuthorizer
         if listener != nil {
             lock.unlock()
             return true
@@ -411,6 +418,9 @@ private final class SidecarVideoPipeline: NSObject, SCStreamOutput, SCStreamDele
             peerCertBox: nil,
             isServer: true
         )
+        if requireTls13 {
+            sec_protocol_options_set_min_tls_protocol_version(tls.securityProtocolOptions, .TLSv13)
+        }
         let tcp = NWProtocolTCP.Options()
         tcp.noDelay = true
         tcp.enableKeepalive = true
@@ -445,7 +455,8 @@ private final class SidecarVideoPipeline: NSObject, SCStreamOutput, SCStreamDele
         height: Int,
         fps: Int,
         bitrateBps: Int,
-        preferredCodec: SidecarVideoCodec
+        preferredCodec: SidecarVideoCodec,
+        excludingWindowIDs: Set<CGWindowID> = []
     ) async -> Result<SidecarVideoCodec, Error> {
         stopCaptureOnly()
 
@@ -474,7 +485,10 @@ private final class SidecarVideoPipeline: NSObject, SCStreamOutput, SCStreamDele
                 ))
             }
 
-            let filter = SCContentFilter(display: targetDisplay, excludingWindows: [])
+            let excludedWindows = excludingWindowIDs.isEmpty
+                ? []
+                : content.windows.filter { excludingWindowIDs.contains($0.windowID) }
+            let filter = SCContentFilter(display: targetDisplay, excludingWindows: excludedWindows)
             let config = SCStreamConfiguration()
             config.width = width
             config.height = height
@@ -510,6 +524,7 @@ private final class SidecarVideoPipeline: NSObject, SCStreamOutput, SCStreamDele
         lock.lock()
         let activeListener = listener
         listener = nil
+        clientAuthorizer = nil
         let activeClients = Array(clients.values)
         clients.removeAll()
         lock.unlock()
@@ -541,6 +556,13 @@ private final class SidecarVideoPipeline: NSObject, SCStreamOutput, SCStreamDele
             guard let self else { return }
             switch state {
             case .ready:
+                self.lock.lock()
+                let authorizer = self.clientAuthorizer
+                self.lock.unlock()
+                if let authorizer, !authorizer(conn) {
+                    conn.cancel()
+                    return
+                }
                 self.lock.lock()
                 self.clients[id] = conn
                 let count = self.clients.count

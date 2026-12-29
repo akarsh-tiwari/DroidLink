@@ -1224,6 +1224,13 @@ struct DashboardView: View {
                 ProximityAutoLockSettingsView(manager: state.proximityAutoLockManager)
             }
 
+            Section("Mac Remote Desktop & Headless Mac mini") {
+                MacRemoteDesktopControlCard(
+                    manager: state.macRemoteDesktop,
+                    deviceId: state.activeContinuityDevice?.deviceId
+                )
+            }
+
             Section("Pairing & Trust Reset") {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {

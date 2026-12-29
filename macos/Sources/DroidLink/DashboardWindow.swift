@@ -1627,6 +1627,12 @@ public struct DashboardWindowView: View {
                     .frame(maxWidth: 340)
                 }
 
+                // [FEAT-23] Mac Remote Desktop & Headless Mac mini Workstation Card
+                MacRemoteDesktopControlCard(
+                    manager: appState.macRemoteDesktop,
+                    deviceId: deviceId.isEmpty ? nil : deviceId
+                )
+
                 // Live Webcam Controls Bar (Lens, Zoom, Torch, Blur) + Native Virtual Mic Meter + Reverse Audio
                 HStack(alignment: .top, spacing: 14) {
                     ContinuityBentoCard {
