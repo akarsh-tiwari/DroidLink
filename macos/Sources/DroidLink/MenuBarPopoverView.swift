@@ -72,7 +72,7 @@ public final class DroidLinkAppState: ObservableObject {
     public let scheduledBackup: ScheduledBackupModule
     public let webCompanion: LocalWebCompanionServer
 
-    // Batch 1–3 v3.1.0 Coordinators
+    // Batch 1–5 v3.1.0 Coordinators
     public let ecoPower: EcoPowerCoordinator
     public let privacyShield: PrivacyShieldManager
     public let offlineQueue: OfflineQueueCoordinator
@@ -84,6 +84,9 @@ public final class DroidLinkAppState: ObservableObject {
     public let reverseAudioStreamer: ReverseAudioStreamer
     public let trackpadReceiver: WirelessTrackpadReceiver
     public let proximityAutoLock: ProximityAutoLockManager
+    public let wirelessVfs: WirelessVfsClient
+    public let quickShareSender: QuickShareSender
+    public let onDeviceOcr: OnDeviceOcrEngine
 
     public init(
         localDeviceId: String = UserDefaults.standard.string(forKey: "droidlink.localDeviceId") ?? UUID().uuidString,
@@ -140,6 +143,9 @@ public final class DroidLinkAppState: ObservableObject {
         self.reverseAudioStreamer = ReverseAudioStreamer(router: engine)
         self.trackpadReceiver = WirelessTrackpadReceiver(router: engine)
         self.proximityAutoLock = ProximityAutoLockManager(router: engine)
+        self.wirelessVfs = WirelessVfsClient(router: engine)
+        self.quickShareSender = QuickShareSender()
+        self.onDeviceOcr = OnDeviceOcrEngine(router: engine)
 
         self.webCompanion = LocalWebCompanionServer(
             clipboardModule: clipboard,
@@ -189,6 +195,16 @@ public final class DroidLinkAppState: ObservableObject {
             }
         }
 
+        self.screenshotAutoPush.onExtractText = { [weak self] record in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let res = await self.onDeviceOcr.extractText(fromFileURL: record.cachedFileURL, copyToClipboard: true),
+                   !res.fullText.isEmpty {
+                    self.lastActionBanner = "Live Text OCR copied (\(res.fullText.count) chars)"
+                }
+            }
+        }
+
         [
             notifications as DroidLinkFeatureModule,
             smsAndCall,
@@ -212,7 +228,9 @@ public final class DroidLinkAppState: ObservableObject {
             zeroAdbMirror,
             reverseAudioStreamer,
             trackpadReceiver,
-            proximityAutoLock
+            proximityAutoLock,
+            wirelessVfs,
+            onDeviceOcr
         ].forEach { engine.register(module: $0) }
 
         self.selectedDeviceId = trustStore.pairedDevices.first?.deviceId
@@ -223,6 +241,8 @@ public final class DroidLinkAppState: ObservableObject {
         reconnectEngine.start()
         fileSync.startFileServer()
         parallelChunkedTransfer.startServer()
+        wirelessVfs.startFileProviderCommandBridge()
+        quickShareSender.startDiscovery()
         bleProximity.start()
         clipboard.startMonitoring()
         systemSync.startMonitoring()
@@ -295,12 +315,37 @@ public final class DroidLinkAppState: ObservableObject {
     public func sendOrQueueFiles(_ urls: [URL], deviceId: String?) {
         guard !urls.isEmpty else { return }
         let targetId = deviceId ?? effectiveDeviceId ?? "default_peer"
-        let hasApk = urls.contains { $0.pathExtension.lowercased() == "apk" }
+        let apkURLs = urls.filter { $0.pathExtension.lowercased() == "apk" }
+        let regularURLs = urls.filter { $0.pathExtension.lowercased() != "apk" }
 
         if continuityConnected, !targetId.isEmpty {
-            fileSync.sendFiles(urls, toDeviceId: targetId)
-            lastActionBanner = hasApk
-                ? "Sending \(urls.count) item(s) including .apk installer"
+            if !regularURLs.isEmpty {
+                fileSync.sendFiles(regularURLs, toDeviceId: targetId)
+            }
+            let peer = trustStore.device(for: targetId)
+            let host = peer?.lastKnownIp ?? ""
+            for apkURL in apkURLs {
+                let transferId: String
+                if !host.isEmpty {
+                    transferId = parallelChunkedTransfer.sendFile(
+                        url: apkURL,
+                        peerDeviceId: targetId,
+                        peerName: peer?.deviceName ?? "Android",
+                        peerHost: host
+                    )
+                } else {
+                    transferId = UUID().uuidString
+                    fileSync.sendFiles([apkURL], toDeviceId: targetId, batchId: transferId)
+                }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let req = await self.fileSync.buildApkInstallRequest(fileURL: apkURL, transferId: transferId) {
+                        await self.fileSync.sendApkInstallRequest(req, toDeviceId: targetId)
+                    }
+                }
+            }
+            lastActionBanner = !apkURLs.isEmpty
+                ? "Streaming \(apkURLs.count) .apk package(s) for Zero-ADB install"
                 : "Sending \(urls.count) item(s) via mTLS transfer"
         } else {
             var queued = 0

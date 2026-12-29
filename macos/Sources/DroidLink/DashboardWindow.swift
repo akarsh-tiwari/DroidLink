@@ -434,6 +434,9 @@ public struct DashboardWindowView: View {
     @ObservedObject private var diagnosticsHealth: DiagnosticsAndHealthManager
     @ObservedObject private var circuitBreaker: ExtensionCircuitBreaker
     @ObservedObject private var avBridge: VirtualAvBridge
+    @ObservedObject private var wirelessVfs: WirelessVfsClient
+    @ObservedObject private var quickShareSender: QuickShareSender
+    @ObservedObject private var onDeviceOcr: OnDeviceOcrEngine
     @ObservedObject private var themeSettings = ContinuityThemeSettings.shared
 
     @State private var selectedView: FlagshipDashboardView = .overview
@@ -444,7 +447,6 @@ public struct DashboardWindowView: View {
     @State private var inlineReplyDrafts: [String: String] = [:]
     @State private var newExcludedPackage: String = ""
     @State private var singleAppPackage: String = ""
-    @State private var deltaConflictResolutionNote: String = "No conflicts detected · Merkle delta index synced"
     @State private var ocrLastSnippet: String?
     @State private var showMessagesDrawer: Bool = false
     @State private var showDialerDrawer: Bool = false
@@ -462,6 +464,9 @@ public struct DashboardWindowView: View {
         self.diagnosticsHealth = appState.diagnosticsHealth
         self.circuitBreaker = appState.extensionCircuitBreaker
         self.avBridge = appState.avBridge
+        self.wirelessVfs = appState.wirelessVfs
+        self.quickShareSender = appState.quickShareSender
+        self.onDeviceOcr = appState.onDeviceOcr
         self._selectedView = State(initialValue: initialSection.flagshipView)
     }
 
@@ -477,6 +482,9 @@ public struct DashboardWindowView: View {
         self.diagnosticsHealth = appState.diagnosticsHealth
         self.circuitBreaker = appState.extensionCircuitBreaker
         self.avBridge = appState.avBridge
+        self.wirelessVfs = appState.wirelessVfs
+        self.quickShareSender = appState.quickShareSender
+        self.onDeviceOcr = appState.onDeviceOcr
         self._selectedView = State(initialValue: initialView)
     }
 
@@ -1175,24 +1183,55 @@ public struct DashboardWindowView: View {
                         }
 
                         HStack(spacing: 10) {
-                            Button {
-                                appState.openNativeFilePicker(forDeviceId: deviceId.isEmpty ? nil : deviceId)
+                            Menu {
+                                if quickShareSender.nearbyDevices.isEmpty {
+                                    Text("Searching nearby Quick Share devices…")
+                                } else {
+                                    ForEach(quickShareSender.nearbyDevices) { qsDev in
+                                        Button("Send via Quick Share to \(qsDev.displayName) (\(qsDev.kindLabel))") {
+                                            let panel = NSOpenPanel()
+                                            panel.allowsMultipleSelection = true
+                                            panel.canChooseFiles = true
+                                            panel.canChooseDirectories = false
+                                            if panel.runModal() == .OK, !panel.urls.isEmpty {
+                                                quickShareSender.sendFiles(panel.urls, to: qsDev)
+                                            }
+                                        }
+                                    }
+                                }
                             } label: {
-                                Label("Outbound Quick Share", systemImage: "paperplane.fill")
+                                Label(
+                                    quickShareSender.activePinCode.map { "Quick Share PIN \($0)" } ?? "Outbound Quick Share (\(quickShareSender.nearbyDevices.count))",
+                                    systemImage: "paperplane.fill"
+                                )
                             }
-                            .buttonStyle(.bordered)
+                            .menuStyle(.borderedButton)
                             .controlSize(.small)
 
                             Toggle("Finder Virtual Drive Mount", isOn: $appState.finderDriveMounted)
                                 .toggleStyle(.switch)
                                 .controlSize(.small)
                                 .onChange(of: appState.finderDriveMounted) { _, mounted in
-                                    appState.lastActionBanner = mounted
-                                        ? "Finder Virtual Drive mount requested (FileProvider domain)"
-                                        : "Finder Virtual Drive unmounted"
+                                    Task {
+                                        await wirelessVfs.setFinderMountEnabled(
+                                            mounted,
+                                            displayName: appState.activeContinuityPeerName.map { "\($0) (DroidLink)" }
+                                        )
+                                        appState.lastActionBanner = mounted
+                                            ? "Finder Virtual Drive mounted (DroidLink FileProvider)"
+                                            : "Finder Virtual Drive unmounted"
+                                    }
                                 }
 
                             Spacer()
+
+                            if let latestApk = fileSync.apkInstallStatuses.values.first {
+                                ContinuityStatusPill(
+                                    title: "APK: \(latestApk.state)",
+                                    symbol: "shippingbox.fill",
+                                    tint: latestApk.state == "installed" ? ContinuityTheme.emerald : ContinuityTheme.skyBlue
+                                )
+                            }
 
                             // QoS Bandwidth Cap Indicator
                             HStack(spacing: 6) {
@@ -1264,32 +1303,50 @@ public struct DashboardWindowView: View {
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(ContinuityTheme.emerald)
                                 Spacer()
-                                ContinuityStatusPill(title: "BLAKE3 / SHA-256", tint: ContinuityTheme.emerald)
+                                ContinuityStatusPill(
+                                    title: fileSync.pendingDeltaConflicts.isEmpty ? "Rolling-Hash SHA-256" : "\(fileSync.pendingDeltaConflicts.count) Conflict(s)",
+                                    tint: fileSync.pendingDeltaConflicts.isEmpty ? ContinuityTheme.emerald : ContinuityTheme.amber
+                                )
                             }
 
-                            Text(deltaConflictResolutionNote)
+                            Text(fileSync.lastDeltaSummary)
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
 
+                            if let conflict = fileSync.pendingDeltaConflicts.first {
+                                Text("Both devices edited: \(conflict.relativePath)")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(ContinuityTheme.amber)
+                            }
+
                             HStack(spacing: 8) {
                                 Button("Keep Mac Copy") {
-                                    deltaConflictResolutionNote = "Policy: Prefer local Mac revision on conflict"
+                                    if let path = fileSync.pendingDeltaConflicts.first?.relativePath {
+                                        Task { await fileSync.resolveDeltaConflict(relativePath: path, choice: .keepLocal, deviceId: deviceId.isEmpty ? nil : deviceId) }
+                                    }
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
+                                .disabled(fileSync.pendingDeltaConflicts.isEmpty)
 
                                 Button("Keep Phone Copy") {
-                                    deltaConflictResolutionNote = "Policy: Prefer paired Phone revision on conflict"
+                                    if let path = fileSync.pendingDeltaConflicts.first?.relativePath {
+                                        Task { await fileSync.resolveDeltaConflict(relativePath: path, choice: .keepRemote, deviceId: deviceId.isEmpty ? nil : deviceId) }
+                                    }
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
+                                .disabled(fileSync.pendingDeltaConflicts.isEmpty)
 
                                 Button("Keep Both") {
-                                    deltaConflictResolutionNote = "Policy: Preserve both revisions with timestamp suffix"
+                                    if let path = fileSync.pendingDeltaConflicts.first?.relativePath {
+                                        Task { await fileSync.resolveDeltaConflict(relativePath: path, choice: .keepBoth, deviceId: deviceId.isEmpty ? nil : deviceId) }
+                                    }
                                 }
                                 .buttonStyle(.borderedProminent)
                                 .tint(ContinuityTheme.skyBlue)
                                 .controlSize(.small)
+                                .disabled(fileSync.pendingDeltaConflicts.isEmpty)
                             }
 
                             if !offlineQueue.pendingEntries.isEmpty {
@@ -1310,24 +1367,29 @@ public struct DashboardWindowView: View {
                     }
                 }
 
-                // Instant Camera Roll Lazy Preview Strip
+                // Instant Camera Roll Lazy Preview Strip + Auto-Pushed Screenshots with 1-Click OCR
                 ContinuityBentoCard {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Label("Instant Camera Roll & Screenshot Strip", systemImage: "photo.on.rectangle.angled")
                                 .font(.subheadline.weight(.semibold))
                             Spacer()
-                            Text("\(appState.screenshotAutoPush.recentScreenshots.count) cached locally")
+                            Button("Refresh Roll") {
+                                fileSync.requestCameraRollList(deviceId: deviceId.isEmpty ? nil : deviceId)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            Text("\(fileSync.cameraRollItems.count) roll · \(appState.screenshotAutoPush.recentScreenshots.count) shots")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                         }
 
-                        if appState.screenshotAutoPush.recentScreenshots.isEmpty {
+                        if fileSync.cameraRollItems.isEmpty && appState.screenshotAutoPush.recentScreenshots.isEmpty {
                             HStack(spacing: 10) {
                                 Image(systemName: "photo.stack")
                                     .font(.title3)
                                     .foregroundStyle(.secondary)
-                                Text("Recent Android photos and auto-pushed screenshots appear here for 1-click drag to Finder or clipboard copy.")
+                                Text("Lightweight Camera Roll thumbnails & auto-pushed screenshots appear here. Originals fetch lazily on demand; click Live Text for 100% local Vision OCR.")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }
@@ -1335,6 +1397,43 @@ public struct DashboardWindowView: View {
                         } else {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 LazyHStack(spacing: 10) {
+                                    ForEach(fileSync.cameraRollItems.prefix(16)) { item in
+                                        VStack(alignment: .leading, spacing: 5) {
+                                            if let data = fileSync.cameraRollThumbnails[item.mediaId],
+                                               let nsImg = NSImage(data: data) {
+                                                Image(nsImage: nsImg)
+                                                    .resizable()
+                                                    .aspectRatio(contentMode: .fill)
+                                                    .frame(width: 112, height: 74)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                            } else {
+                                                RoundedRectangle(cornerRadius: 8)
+                                                    .fill(ContinuityTheme.elevatedSurface)
+                                                    .frame(width: 112, height: 74)
+                                                    .overlay(Image(systemName: "photo.badge.arrow.down").foregroundStyle(.secondary))
+                                            }
+                                            HStack(spacing: 4) {
+                                                Text(item.fileName)
+                                                    .font(.caption2)
+                                                    .lineLimit(1)
+                                                Spacer()
+                                                if fileSync.fetchedCameraRollURLs[item.mediaId] != nil {
+                                                    Image(systemName: "checkmark.circle.fill")
+                                                        .font(.caption2)
+                                                        .foregroundStyle(ContinuityTheme.emerald)
+                                                }
+                                            }
+                                            .frame(width: 112)
+                                        }
+                                        .onTapGesture {
+                                            if let fetched = fileSync.fetchedCameraRollURLs[item.mediaId] {
+                                                NSWorkspace.shared.open(fetched)
+                                            } else {
+                                                fileSync.fetchCameraRollOriginal(mediaId: item.mediaId, deviceId: deviceId.isEmpty ? nil : deviceId)
+                                            }
+                                        }
+                                    }
+
                                     ForEach(appState.screenshotAutoPush.recentScreenshots.prefix(12)) { shot in
                                         VStack(alignment: .leading, spacing: 5) {
                                             if let nsImg = NSImage(contentsOf: shot.cachedFileURL) {
@@ -1349,10 +1448,25 @@ public struct DashboardWindowView: View {
                                                     .frame(width: 112, height: 74)
                                                     .overlay(Image(systemName: "photo").foregroundStyle(.secondary))
                                             }
-                                            Text(shot.payload.fileName)
-                                                .font(.caption2)
-                                                .lineLimit(1)
-                                                .frame(width: 112, alignment: .leading)
+                                            HStack(spacing: 4) {
+                                                Text(shot.payload.fileName)
+                                                    .font(.caption2)
+                                                    .lineLimit(1)
+                                                Spacer()
+                                                Button {
+                                                    Task {
+                                                        if let res = await onDeviceOcr.extractText(fromFileURL: shot.cachedFileURL, copyToClipboard: true) {
+                                                            ocrLastSnippet = res.fullText.isEmpty ? "No text detected in screenshot" : String(res.fullText.prefix(120))
+                                                        }
+                                                    }
+                                                } label: {
+                                                    Image(systemName: "text.viewfinder")
+                                                        .font(.caption2)
+                                                }
+                                                .buttonStyle(.plain)
+                                                .help("Extract text locally with Apple Vision OCR")
+                                            }
+                                            .frame(width: 112)
                                         }
                                         .onTapGesture {
                                             appState.screenshotAutoPush.openScreenshot(shot)
@@ -1472,9 +1586,19 @@ public struct DashboardWindowView: View {
                                 Spacer()
 
                                 Button {
-                                    ocrLastSnippet = "On-Device Live Text OCR ready — capture frame to copy recognized text locally."
+                                    Task {
+                                        if let latestShot = appState.screenshotAutoPush.recentScreenshots.first {
+                                            if let res = await onDeviceOcr.extractText(fromFileURL: latestShot.cachedFileURL, copyToClipboard: true) {
+                                                ocrLastSnippet = res.fullText.isEmpty ? "No text recognized in latest screenshot" : "Copied: \(String(res.fullText.prefix(140)))"
+                                            }
+                                        } else if let res = await onDeviceOcr.extractTextFromClipboardImage(copyResultToClipboard: true) {
+                                            ocrLastSnippet = res.fullText.isEmpty ? "No text recognized in clipboard image" : "Copied: \(String(res.fullText.prefix(140)))"
+                                        } else {
+                                            ocrLastSnippet = onDeviceOcr.lastError ?? "Copy an image or receive a screenshot to run local Vision OCR."
+                                        }
+                                    }
                                 } label: {
-                                    Label("Live Text OCR", systemImage: "text.viewfinder")
+                                    Label(onDeviceOcr.isProcessing ? "Scanning…" : "Live Text OCR", systemImage: "text.viewfinder")
                                 }
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
@@ -1484,6 +1608,7 @@ public struct DashboardWindowView: View {
                                 Text(ocrLastSnippet)
                                     .font(.caption2)
                                     .foregroundStyle(ContinuityTheme.skyBlue)
+                                    .lineLimit(2)
                             }
                         }
                     }

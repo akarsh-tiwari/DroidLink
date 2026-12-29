@@ -206,6 +206,9 @@ class ParallelChunkedTransferEngine(
     @Volatile var boundDataPort: Int = preferredDataPort
         private set
 
+    @Volatile
+    var onInboundFileCompleted: ((transferId: String, file: File, sha256Hex: String) -> Unit)? = null
+
     fun observeHistory(query: String = ""): Flow<List<TransferRecordEntity>> =
         repository.observeHistory(query)
 
@@ -780,6 +783,7 @@ class ParallelChunkedTransferEngine(
                             inboundPartFiles.remove(transferId)
                             inboundExpectedMeta.remove(transferId)
                             removeTelemetry(transferId)
+                            onInboundFileCompleted?.invoke(transferId, finalTarget, finalSha)
                         } else {
                             repository.updateProgress(
                                 transferId, TransferStatus.FAILED, totalVerifiedBytes,

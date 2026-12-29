@@ -8,6 +8,11 @@ import DroidLinkCore
 final class FileBrowser: ObservableObject {
     static let shared = FileBrowser()
 
+    enum ViewMode: String, CaseIterable, Sendable {
+        case list = "List"
+        case grid = "Grid"
+    }
+
     @Published private(set) var folder = PhoneFolder.downloads
     @Published private(set) var files: [PhoneFile] = []
     @Published private(set) var notice: String?
@@ -18,6 +23,9 @@ final class FileBrowser: ObservableObject {
     @Published private(set) var failureDetails: String?
     @Published private(set) var canRetry = false
     @Published private(set) var isUsingWirelessVfs = false
+    @Published var viewMode: ViewMode = .list
+    @Published private(set) var thumbnails: [String: NSImage] = [:]
+    @Published private(set) var quickLookURL: URL?
     @Published var selectedNames: Set<String> = []
     @Published var isDropTarget = false
 
@@ -37,8 +45,22 @@ final class FileBrowser: ObservableObject {
     /// Injectable wireless mTLS VFS folder listing provider (`fs_list` -> `fs_list_response`).
     var wirelessListFolder: (@MainActor (PhoneFolder) async -> FolderListing?)?
 
+    /// Injectable wireless mTLS thumbnail fetcher (`fs_thumbnail` -> JPEG bytes).
+    var wirelessFetchThumbnail: (@MainActor (String) async -> Data?)?
+
+    /// Injectable wireless mTLS mkdir/rename/delete handlers (`FEAT-1`).
+    var wirelessCreateFolder: (@MainActor (String) async -> Bool)?
+    var wirelessRenameItem: (@MainActor (String, String) async -> Bool)?
+    var wirelessDeleteItems: (@MainActor ([String]) async -> Int)?
+
+    /// Injectable wireless mTLS Quick Look file stager (`fs_range_pull` -> local temp URL).
+    var wirelessStageForQuickLook: (@MainActor (PhoneItem) async -> URL?)?
+
     /// Injectable wireless mTLS send handler (defaults to `AppState.shared.sendFilesViaContinuity`).
     var wirelessSendFiles: (@MainActor ([URL]) -> Void)?
+
+    /// Injectable wireless mTLS `.apk` installer handler (`FEAT-14`).
+    var wirelessSendApk: (@MainActor ([URL]) -> Void)?
 
     /// Injectable wireless mTLS pull handler for selected phone items.
     var wirelessPullFiles: (@MainActor ([PhoneItem], URL) async -> Int)?
@@ -46,6 +68,7 @@ final class FileBrowser: ObservableObject {
     private var adb: ADB?
     private var phone: Device?
     private var loadNumber = 0
+    private var inFlightThumbnailPaths: Set<String> = []
 
     init() {
         transfers.onActivity = { [weak self] text in
@@ -169,20 +192,143 @@ final class FileBrowser: ObservableObject {
         notice = text
     }
 
+    // MARK: Lazy Media Thumbnails, Wireless VFS Actions & Quick Look (`FEAT-1`)
+
+    func requestThumbnail(for file: PhoneFile) {
+        guard file.isMedia, isUsingWirelessVfs, let fetcher = wirelessFetchThumbnail else { return }
+        let fullPath = folder.path(of: file.name)
+        guard thumbnails[fullPath] == nil, !inFlightThumbnailPaths.contains(fullPath) else { return }
+        inFlightThumbnailPaths.insert(fullPath)
+        Task {
+            defer { self.inFlightThumbnailPaths.remove(fullPath) }
+            guard let data = await fetcher(fullPath), let img = NSImage(data: data) else { return }
+            self.thumbnails[fullPath] = img
+        }
+    }
+
+    func thumbnail(for file: PhoneFile) -> NSImage? {
+        thumbnails[folder.path(of: file.name)]
+    }
+
+    func createFolder(named rawName: String) {
+        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Validation.isSafeFileName(name), isUsingWirelessVfs, let creator = wirelessCreateFolder else { return }
+        let newPath = folder.path(of: name)
+        activity = "Creating folder “\(name)”…"
+        Task {
+            let ok = await creator(newPath)
+            self.activity = nil
+            self.resultLine = ok ? "✓ Created folder “\(name)”" : "⚠️ Couldn’t create folder “\(name)”"
+            if ok { self.reload() }
+        }
+    }
+
+    func renameSelected(to rawName: String) {
+        let newName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard selectedNames.count == 1,
+              let oldName = selectedNames.first,
+              oldName != newName,
+              Validation.isSafeFileName(newName),
+              isUsingWirelessVfs,
+              let renamer = wirelessRenameItem else { return }
+        let oldPath = folder.path(of: oldName)
+        let newPath = folder.path(of: newName)
+        activity = "Renaming “\(oldName)”…"
+        Task {
+            let ok = await renamer(oldPath, newPath)
+            self.activity = nil
+            self.resultLine = ok ? "✓ Renamed to “\(newName)”" : "⚠️ Couldn’t rename “\(oldName)”"
+            if ok {
+                self.selectedNames = [newName]
+                self.reload()
+            }
+        }
+    }
+
+    func deleteSelected() {
+        guard !selectedNames.isEmpty, isUsingWirelessVfs, let deleter = wirelessDeleteItems else { return }
+        let paths = selectedNames.map { folder.path(of: $0) }
+        activity = "Deleting \(paths.count) item(s)…"
+        Task {
+            let deleted = await deleter(paths)
+            self.activity = nil
+            self.resultLine = deleted > 0
+                ? "✓ Deleted \(deleted) item(s)"
+                : "⚠️ Couldn’t delete selected item(s)"
+            if deleted > 0 {
+                self.selectedNames = []
+                self.reload()
+            }
+        }
+    }
+
+    func previewSelectedWithQuickLook() {
+        guard let firstName = selectedNames.first,
+              let file = files.first(where: { $0.name == firstName && !$0.isFolder }) else { return }
+        previewFileWithQuickLook(file)
+    }
+
+    func previewFileWithQuickLook(_ file: PhoneFile) {
+        guard !file.isFolder else {
+            open(folder.child(file.name))
+            return
+        }
+        let targetItem = item(for: file)
+        if isUsingWirelessVfs, let stager = wirelessStageForQuickLook {
+            activity = "Loading Quick Look preview for \(file.name)…"
+            Task {
+                let staged = await stager(targetItem)
+                self.activity = nil
+                if let staged {
+                    self.quickLookURL = staged
+                    QuickLookPreviewController.shared.preview(url: staged)
+                } else {
+                    self.resultLine = "⚠️ Couldn’t load Quick Look preview for \(file.name)"
+                }
+            }
+        } else if let adb, let phone {
+            let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("DroidLinkQuickLook", isDirectory: true)
+            try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            transfers.save([targetItem], into: tempDir, using: adb, serial: phone.serial) { [weak self] saved in
+                guard let first = saved.first else { return }
+                self?.quickLookURL = first
+                QuickLookPreviewController.shared.preview(url: first)
+            }
+        }
+    }
+
     // MARK: Mac → phone (ADB if browsing via ADB, or DroidLink mTLS wireless stream when Zero-ADB!)
 
     func send(_ urls: [URL], to target: PhoneFolder? = nil) {
         let urls = urls.filter(\.isFileURL)
         guard !urls.isEmpty else { return }
+        let apkURLs = urls.filter { $0.pathExtension.lowercased() == "apk" }
+        let regularURLs = urls.filter { $0.pathExtension.lowercased() != "apk" }
+
         if let adb, let phone {
             transfers.send(urls, into: target ?? folder, using: adb, serial: phone.serial)
         } else if isContinuityConnectedProvider() {
-            if let wirelessSendFiles {
-                wirelessSendFiles(urls)
-            } else {
-                AppState.shared.sendFilesViaContinuity(urls)
+            if !apkURLs.isEmpty {
+                if let wirelessSendApk {
+                    wirelessSendApk(apkURLs)
+                } else if let wirelessSendFiles {
+                    wirelessSendFiles(apkURLs)
+                } else {
+                    AppState.shared.sendFilesViaContinuity(apkURLs)
+                }
             }
-            resultLine = "✓ Queued \(urls.count) file(s) via DroidLink Wireless mTLS"
+            if !regularURLs.isEmpty {
+                if let wirelessSendFiles {
+                    wirelessSendFiles(regularURLs)
+                } else {
+                    AppState.shared.sendFilesViaContinuity(regularURLs)
+                }
+            }
+            if !apkURLs.isEmpty && regularURLs.isEmpty {
+                resultLine = "✓ Streaming \(apkURLs.count) .apk package(s) for Zero-ADB install…"
+            } else {
+                resultLine = "✓ Queued \(urls.count) file(s) via DroidLink Wireless mTLS"
+            }
         } else {
             resultLine = "Connect your phone first, then drop the files again."
         }
@@ -194,7 +340,7 @@ final class FileBrowser: ObservableObject {
         panel.canChooseDirectories = phone != nil || isContinuityConnectedProvider()
         panel.allowsMultipleSelection = true
         panel.prompt = "Send to Android"
-        panel.message = "Choose files to send to “\(folder.title)” on your Android phone"
+        panel.message = "Choose files or .apk packages to send to “\(folder.title)” on your Android phone"
         let done: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             if response == .OK { self?.send(panel.urls) }
         }
@@ -222,12 +368,12 @@ final class FileBrowser: ObservableObject {
                 if !saved.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(saved) }
             }
         } else if isContinuityConnectedProvider(), let wirelessPullFiles {
-            activity = "Requesting \(chosen.count) item(s) over Wireless mTLS…"
+            activity = "Downloading \(chosen.count) item(s) over Wireless mTLS…"
             Task {
                 let count = await wirelessPullFiles(chosen, downloads)
                 self.activity = nil
                 self.resultLine = count > 0
-                    ? "✓ Requested \(count) item(s) via DroidLink Wireless mTLS"
+                    ? "✓ Downloaded \(count) item(s) via DroidLink Wireless mTLS"
                     : "⚠️ Could not pull selected item(s) wirelessly"
             }
         }

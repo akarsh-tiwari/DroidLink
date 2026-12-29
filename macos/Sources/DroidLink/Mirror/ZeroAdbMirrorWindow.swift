@@ -306,10 +306,10 @@ public struct ZeroAdbMirrorWindowView: View {
                                 Image(systemName: "arrow.down.doc.fill")
                                     .font(.system(size: 36))
                                     .foregroundStyle(.white)
-                                Text("Drop to Send to \(deviceName)")
+                                Text("Drop to Send or Install .apk on \(deviceName)")
                                     .font(.headline)
                                     .foregroundStyle(.white)
-                                Text("Encrypted mTLS 1.3 wireless transfer")
+                                Text("Encrypted mTLS 1.3 transfer · .apk launches verified Zero-ADB installer")
                                     .font(.caption)
                                     .foregroundStyle(.white.opacity(0.85))
                             }
@@ -424,9 +424,15 @@ public struct ZeroAdbMirrorWindowView: View {
             guard !urls.isEmpty else { return }
             receiver.notifyMirrorFileDrop(urls: urls)
             onDropFiles?(urls)
-            let label = urls.count == 1
-                ? "Sending \(urls[0].lastPathComponent) to \(deviceName)…"
-                : "Sending \(urls.count) files to \(deviceName)…"
+            let hasApk = urls.contains { $0.pathExtension.lowercased() == "apk" }
+            let label: String
+            if hasApk && urls.count == 1 {
+                label = "Installing \(urls[0].lastPathComponent) on \(deviceName) (Zero-ADB)…"
+            } else if urls.count == 1 {
+                label = "Sending \(urls[0].lastPathComponent) to \(deviceName)…"
+            } else {
+                label = "Sending \(urls.count) files to \(deviceName)…"
+            }
             dropBannerText = label
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
                 if dropBannerText == label { dropBannerText = nil }

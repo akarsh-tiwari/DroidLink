@@ -22,8 +22,8 @@ android {
         applicationId = "com.droidlink.app"
         minSdk = 31
         targetSdk = 35
-        versionCode = 300
-        versionName = "3.0.0"
+        versionCode = 310
+        versionName = "3.1.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -130,6 +130,7 @@ dependencies {
     implementation(libs.gson)
     implementation(libs.zxing.core)
     implementation(libs.mlkit.barcode.scanning)
+    implementation(libs.mlkit.text.recognition)
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)

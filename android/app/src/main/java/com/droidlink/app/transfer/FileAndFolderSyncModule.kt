@@ -1,3 +1,4 @@
+// Built with DroidLink by Vaibhav Tripathi.
 package com.droidlink.app.transfer
 
 import android.content.ClipData
@@ -6,6 +7,8 @@ import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
 import android.database.ContentObserver
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -13,6 +16,20 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.util.Base64
+import android.util.Size
+import com.droidlink.app.protocol.CameraRollFetchPayload
+import com.droidlink.app.protocol.CameraRollFetchResponsePayload
+import com.droidlink.app.protocol.CameraRollListPayload
+import com.droidlink.app.protocol.CameraRollListResponsePayload
+import com.droidlink.app.protocol.CameraRollMediaItem
+import com.droidlink.app.protocol.CameraRollThumbItem
+import com.droidlink.app.protocol.CameraRollThumbPayload
+import com.droidlink.app.protocol.CameraRollThumbResponsePayload
+import com.droidlink.app.protocol.DeltaConflictPayload
+import com.droidlink.app.protocol.DeltaPatchAckPayload
+import com.droidlink.app.protocol.DeltaPatchPayload
+import com.droidlink.app.protocol.DeltaSigPayload
 import com.droidlink.app.protocol.DroidLinkFeatureModule
 import com.droidlink.app.protocol.DroidLinkPorts
 import com.droidlink.app.protocol.DroidLinkTransportRouter
@@ -32,6 +49,10 @@ import com.droidlink.app.protocol.PhotoBackupRequestPayload
 import com.droidlink.app.protocol.PhotoBackupStatusPayload
 import com.droidlink.app.protocol.ProtocolCodec
 import com.droidlink.app.protocol.RawWireEnvelope
+import com.droidlink.app.sync.DeltaFileSignature
+import com.droidlink.app.sync.DeltaPatch
+import com.droidlink.app.sync.DeltaSyncEngine
+import com.droidlink.app.sync.DeltaSyncResolution
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -39,6 +60,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
@@ -66,6 +88,20 @@ enum class SyncConflictPolicy {
     PREFER_ANDROID,
     PREFER_MAC
 }
+
+enum class DeltaConflictResolutionChoice {
+    KEEP_LOCAL,
+    KEEP_REMOTE,
+    KEEP_BOTH
+}
+
+data class CameraRollLazyState(
+    val thumbnailsPushedCount: Int = 0,
+    val fullOriginalsFetchedCount: Int = 0,
+    val pushedThumbnailMediaIds: Set<String> = emptySet(),
+    val fetchedOriginalMediaIds: Set<String> = emptySet(),
+    val lastThumbPushAtMs: Long? = null
+)
 
 data class FolderSyncPlan(
     val pullFromRemotePaths: List<String>,
@@ -160,19 +196,22 @@ object FolderSyncPlanner {
 
 /**
  * Android AirDrop-grade File Transfer, Auto Photo Backup (MediaStore watcher on Wi-Fi),
- * Two-Way Folder Sync, and 1-Click Open Link/Text handler.
+ * Rolling-Hash Block Delta Sync with 3-Way Conflict Resolution (`FEAT-21`),
+ * Instant Camera Roll Lazy Preview (`FEAT-21`), and 1-Click Open Link/Text handler.
  */
 class FileAndFolderSyncModule(
     context: Context,
     private val router: DroidLinkTransportRouter,
     private val macHostProvider: () -> String?,
     private val socketFactoryProvider: (() -> javax.net.ssl.SSLSocketFactory)? = null,
-    private val fallbackHostsProvider: () -> List<String> = { emptyList() }
+    private val fallbackHostsProvider: () -> List<String> = { emptyList() },
+    customSyncRoot: File? = null
 ) : DroidLinkFeatureModule {
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val ancestorPrefs = appContext.getSharedPreferences(ANCESTOR_PREFS_NAME, Context.MODE_PRIVATE)
 
     override val handledTypes: Set<String> = setOf(
         MessageTypes.FILE_OFFER,
@@ -183,14 +222,31 @@ class FileAndFolderSyncModule(
         MessageTypes.FOLDER_SYNC_DIFF,
         MessageTypes.PHOTO_BACKUP_REQUEST,
         MessageTypes.PHOTO_BACKUP_ACK,
-        MessageTypes.OPEN_LINK
+        MessageTypes.OPEN_LINK,
+        // Batch 5 [FEAT-21] Delta Sync & Instant Camera Roll Lazy Preview
+        MessageTypes.DELTA_SIG,
+        MessageTypes.DELTA_PATCH,
+        MessageTypes.DELTA_PATCH_ACK,
+        MessageTypes.DELTA_CONFLICT,
+        MessageTypes.CAMERA_ROLL_LIST,
+        MessageTypes.CAMERA_ROLL_THUMB,
+        MessageTypes.CAMERA_ROLL_FETCH
     )
 
     private val _transfers = MutableStateFlow<List<AndroidTransferProgress>>(emptyList())
     val transfers: StateFlow<List<AndroidTransferProgress>> = _transfers.asStateFlow()
 
+    private val _pendingDeltaConflicts = MutableStateFlow<List<DeltaConflictPayload>>(emptyList())
+    val pendingDeltaConflicts: StateFlow<List<DeltaConflictPayload>> = _pendingDeltaConflicts.asStateFlow()
+
+    private val _cameraRollLazyState = MutableStateFlow(CameraRollLazyState())
+    val cameraRollLazyState: StateFlow<CameraRollLazyState> = _cameraRollLazyState.asStateFlow()
+
     @Volatile
     var autoPhotoBackupEnabled: Boolean = true
+
+    @Volatile
+    var instantCameraRollLazyPreviewEnabled: Boolean = true
 
     @Volatile
     var photoBackupWifiOnly: Boolean = true
@@ -201,13 +257,14 @@ class FileAndFolderSyncModule(
     @Volatile
     var conflictPolicy: SyncConflictPolicy = SyncConflictPolicy.KEEP_NEWEST
 
-    private val syncFolder = File(
+    val syncFolder: File = (customSyncRoot ?: File(
         appContext.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS),
         "DroidLinkSync"
-    ).apply { mkdirs() }
+    )).apply { mkdirs() }
 
     private val pendingOutgoingFiles = ConcurrentHashMap<String, Pair<() -> InputStream?, Long>>()
     private val pendingPhotoMediaIds = ConcurrentHashMap<String, String>()
+    private val deferredDeltaPatches = ConcurrentHashMap<String, DeltaPatchPayload>()
     private val backedUpMediaIds: MutableSet<String> =
         prefs.getStringSet(KEY_BACKED_UP_IDS, emptySet())?.toMutableSet() ?: mutableSetOf()
 
@@ -217,11 +274,11 @@ class FileAndFolderSyncModule(
         get() = mediaObserver != null
 
     /**
-     * `[OPT-6]` Registers MediaStore photo backup observer strictly while connected to a Mac,
+     * `[OPT-6]` Registers MediaStore photo observer strictly while connected to a Mac,
      * eliminating background MediaStore wakeups while disconnected.
      */
     fun onConnectionStateChanged(connected: Boolean) {
-        if (connected && autoPhotoBackupEnabled) {
+        if (connected && (autoPhotoBackupEnabled || instantCameraRollLazyPreviewEnabled)) {
             startAutoPhotoBackupObserver()
         } else {
             stopAutoPhotoBackupObserver()
@@ -233,8 +290,13 @@ class FileAndFolderSyncModule(
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
                 super.onChange(selfChange)
-                if (autoPhotoBackupEnabled) {
-                    scope.launch { scanAndBackupNewPhotos(maxItems = 20) }
+                scope.launch {
+                    if (instantCameraRollLazyPreviewEnabled) {
+                        pushLatestCameraRollThumbnails(limit = 6)
+                    }
+                    if (autoPhotoBackupEnabled) {
+                        scanAndBackupNewPhotos(maxItems = 20)
+                    }
                 }
             }
         }
@@ -301,6 +363,523 @@ class FileAndFolderSyncModule(
         }
     }
 
+    // MARK: - [FEAT-21] Rolling-Hash Block Delta Sync & 3-Way Conflict Resolution
+
+    fun recordCommonAncestorSha(syncRootId: String, relativePath: String, sha256: String) {
+        ancestorPrefs.edit().putString("$syncRootId::$relativePath", sha256.lowercase()).apply()
+    }
+
+    fun getCommonAncestorSha(syncRootId: String, relativePath: String): String? =
+        ancestorPrefs.getString("$syncRootId::$relativePath", null)
+
+    suspend fun sendDeltaSignatureForFile(
+        syncRootId: String,
+        relativePath: String,
+        targetDeviceId: String?,
+        blockSize: Int = DeltaSyncEngine.DEFAULT_BLOCK_SIZE
+    ): DeltaSigPayload? {
+        val file = resolveSafeSyncFile(relativePath) ?: return null
+        if (!file.exists() || !file.isFile) return null
+        val bytes = file.readBytes()
+        val sig = DeltaSyncEngine.computeSignature(
+            data = bytes,
+            relativePath = relativePath,
+            blockSize = blockSize,
+            modifiedMs = file.lastModified(),
+            revisionId = "rev_${file.lastModified()}"
+        )
+        val wire = sig.toWirePayload(syncRootId)
+        router.send(
+            type = MessageTypes.DELTA_SIG,
+            payload = wire,
+            serializer = DeltaSigPayload.serializer(),
+            targetDeviceId = targetDeviceId
+        )
+        return wire
+    }
+
+    suspend fun handleIncomingDeltaSignature(remoteSig: DeltaSigPayload, peerDeviceId: String) {
+        val file = resolveSafeSyncFile(remoteSig.relativePath) ?: return
+        if (!file.exists() || !file.isFile) return
+
+        val localBytes = file.readBytes()
+        val localSha = DeltaSyncEngine.sha256Hex(localBytes)
+        val ancestorSha = getCommonAncestorSha(remoteSig.syncRootId, remoteSig.relativePath)
+
+        val conflictReport = DeltaSyncEngine.detectConflict(
+            relativePath = remoteSig.relativePath,
+            commonAncestorSha256 = ancestorSha,
+            localSha256 = localSha,
+            remoteSha256 = remoteSig.fileSha256,
+            localModifiedMs = file.lastModified(),
+            remoteModifiedMs = remoteSig.modifiedMs,
+            localDeviceId = router.localDeviceId,
+            remoteDeviceId = peerDeviceId
+        )
+
+        when (conflictReport.resolution) {
+            DeltaSyncResolution.IDENTICAL -> {
+                recordCommonAncestorSha(remoteSig.syncRootId, remoteSig.relativePath, localSha)
+            }
+
+            DeltaSyncResolution.FAST_FORWARD_REMOTE -> {
+                val baseSig = DeltaFileSignature.fromWirePayload(remoteSig)
+                val patch = DeltaSyncEngine.computePatch(
+                    baseSignature = baseSig,
+                    targetData = localBytes,
+                    targetRevisionId = "rev_${file.lastModified()}"
+                )
+                router.send(
+                    type = MessageTypes.DELTA_PATCH,
+                    payload = patch.toWirePayload(remoteSig.syncRootId),
+                    serializer = DeltaPatchPayload.serializer(),
+                    targetDeviceId = peerDeviceId
+                )
+            }
+
+            DeltaSyncResolution.FAST_FORWARD_LOCAL -> {
+                // Local matches common ancestor while remote advanced; wait for remote's patch or send local sig.
+                sendDeltaSignatureForFile(remoteSig.syncRootId, remoteSig.relativePath, peerDeviceId, remoteSig.blockSizeBytes)
+            }
+
+            DeltaSyncResolution.CONFLICT -> {
+                val conflictWire = conflictReport.toWirePayload(remoteSig.syncRootId)
+                recordPendingConflict(conflictWire)
+                router.send(
+                    type = MessageTypes.DELTA_CONFLICT,
+                    payload = conflictWire,
+                    serializer = DeltaConflictPayload.serializer(),
+                    targetDeviceId = peerDeviceId
+                )
+            }
+        }
+    }
+
+    suspend fun handleIncomingDeltaPatch(patchWire: DeltaPatchPayload, peerDeviceId: String): DeltaPatchAckPayload {
+        val file = resolveSafeSyncFile(patchWire.relativePath)
+            ?: return DeltaPatchAckPayload(
+                syncRootId = patchWire.syncRootId,
+                relativePath = patchWire.relativePath,
+                appliedRevisionId = patchWire.targetRevisionId,
+                verifiedSha256 = "",
+                success = false,
+                errorMessage = "Rejected unsafe relative path"
+            )
+
+        val baseBytes = if (file.exists() && file.isFile) file.readBytes() else ByteArray(0)
+        val localSha = DeltaSyncEngine.sha256Hex(baseBytes)
+        val ancestorSha = getCommonAncestorSha(patchWire.syncRootId, patchWire.relativePath)
+
+        // If local diverged from the patch's expected base, surface a deterministic 3-way conflict prompt.
+        if (file.exists() && !localSha.equals(patchWire.baseFileSha256, ignoreCase = true)) {
+            val report = DeltaSyncEngine.detectConflict(
+                relativePath = patchWire.relativePath,
+                commonAncestorSha256 = ancestorSha ?: patchWire.baseFileSha256,
+                localSha256 = localSha,
+                remoteSha256 = patchWire.targetFileSha256,
+                localModifiedMs = file.lastModified(),
+                remoteModifiedMs = System.currentTimeMillis(),
+                localDeviceId = router.localDeviceId,
+                remoteDeviceId = peerDeviceId
+            )
+            if (report.resolution == DeltaSyncResolution.CONFLICT) {
+                val conflictPayload = report.toWirePayload(patchWire.syncRootId)
+                deferredDeltaPatches[patchWire.relativePath] = patchWire
+                recordPendingConflict(conflictPayload)
+                router.send(
+                    type = MessageTypes.DELTA_CONFLICT,
+                    payload = conflictPayload,
+                    serializer = DeltaConflictPayload.serializer(),
+                    targetDeviceId = peerDeviceId
+                )
+                return DeltaPatchAckPayload(
+                    syncRootId = patchWire.syncRootId,
+                    relativePath = patchWire.relativePath,
+                    appliedRevisionId = patchWire.targetRevisionId,
+                    verifiedSha256 = localSha,
+                    success = false,
+                    errorMessage = "Conflict detected — awaiting user resolution"
+                )
+            }
+        }
+
+        val ack = runCatching {
+            val patch = DeltaPatch.fromWirePayload(patchWire)
+            val reconstructed = DeltaSyncEngine.applyPatch(patch, baseBytes)
+            file.parentFile?.mkdirs()
+            val tempFile = File(file.parentFile, ".${file.name}.dlpatch.tmp")
+            tempFile.writeBytes(reconstructed)
+            if (!tempFile.renameTo(file)) {
+                tempFile.copyTo(file, overwrite = true)
+                tempFile.delete()
+            }
+            val verifiedSha = DeltaSyncEngine.sha256Hex(reconstructed)
+            recordCommonAncestorSha(patchWire.syncRootId, patchWire.relativePath, verifiedSha)
+            DeltaPatchAckPayload(
+                syncRootId = patchWire.syncRootId,
+                relativePath = patchWire.relativePath,
+                appliedRevisionId = patchWire.targetRevisionId,
+                verifiedSha256 = verifiedSha,
+                success = true
+            )
+        }.getOrElse { err ->
+            DeltaPatchAckPayload(
+                syncRootId = patchWire.syncRootId,
+                relativePath = patchWire.relativePath,
+                appliedRevisionId = patchWire.targetRevisionId,
+                verifiedSha256 = "",
+                success = false,
+                errorMessage = err.message ?: "Failed to apply delta patch"
+            )
+        }
+
+        router.send(
+            type = MessageTypes.DELTA_PATCH_ACK,
+            payload = ack,
+            serializer = DeltaPatchAckPayload.serializer(),
+            targetDeviceId = peerDeviceId
+        )
+        return ack
+    }
+
+    suspend fun resolveDeltaConflict(
+        relativePath: String,
+        choice: DeltaConflictResolutionChoice,
+        peerDeviceId: String
+    ): Boolean {
+        val conflict = _pendingDeltaConflicts.value.firstOrNull { it.relativePath == relativePath } ?: return false
+        val localFile = resolveSafeSyncFile(relativePath) ?: return false
+
+        when (choice) {
+            DeltaConflictResolutionChoice.KEEP_LOCAL -> {
+                if (localFile.exists()) {
+                    queueLocalFileOffer(localFile, relativePath, conflict.syncRootId, peerDeviceId)
+                    recordCommonAncestorSha(conflict.syncRootId, relativePath, DeltaSyncEngine.sha256Hex(localFile.readBytes()))
+                }
+            }
+
+            DeltaConflictResolutionChoice.KEEP_REMOTE -> {
+                router.send(
+                    type = MessageTypes.FOLDER_SYNC_DIFF,
+                    payload = FolderSyncDiffPayload(
+                        syncRootId = conflict.syncRootId,
+                        requestedPaths = listOf(relativePath),
+                        deletePaths = emptyList()
+                    ),
+                    serializer = FolderSyncDiffPayload.serializer(),
+                    targetDeviceId = peerDeviceId
+                )
+            }
+
+            DeltaConflictResolutionChoice.KEEP_BOTH -> {
+                val backupRel = conflict.conflictCopyPath
+                    ?: DeltaSyncEngine.buildConflictCopyPath(relativePath, router.localDeviceId, System.currentTimeMillis())
+                val backupFile = resolveSafeSyncFile(backupRel)
+                if (localFile.exists() && backupFile != null) {
+                    backupFile.parentFile?.mkdirs()
+                    localFile.copyTo(backupFile, overwrite = true)
+                    queueLocalFileOffer(backupFile, backupRel, conflict.syncRootId, peerDeviceId)
+                }
+                router.send(
+                    type = MessageTypes.FOLDER_SYNC_DIFF,
+                    payload = FolderSyncDiffPayload(
+                        syncRootId = conflict.syncRootId,
+                        requestedPaths = listOf(relativePath),
+                        deletePaths = emptyList()
+                    ),
+                    serializer = FolderSyncDiffPayload.serializer(),
+                    targetDeviceId = peerDeviceId
+                )
+            }
+        }
+
+        deferredDeltaPatches.remove(relativePath)
+        _pendingDeltaConflicts.value = _pendingDeltaConflicts.value.filterNot { it.relativePath == relativePath }
+        return true
+    }
+
+    // MARK: - [FEAT-21] Instant Camera Roll Lazy Preview
+
+    /**
+     * Pushes lightweight thumbnails of newly captured Camera Roll photos immediately to Mac
+     * without transferring full-resolution originals until the user opens or drags them.
+     */
+    suspend fun pushLatestCameraRollThumbnails(limit: Int = 6, maxDimensionPx: Int = 240, quality: Int = 72) {
+        val recent = queryCameraRollItems(limit = limit, offset = 0, includeVideos = true)
+        val newItems = recent.filter { it.mediaId !in _cameraRollLazyState.value.pushedThumbnailMediaIds }
+        if (newItems.isEmpty()) return
+
+        val thumbs = newItems.mapNotNull { item ->
+            loadCameraRollThumbnail(item.mediaId, maxDimensionPx, quality)
+        }
+        if (thumbs.isEmpty()) return
+
+        router.send(
+            type = MessageTypes.CAMERA_ROLL_THUMB_RESPONSE,
+            payload = CameraRollThumbResponsePayload(
+                requestId = "push_${UUID.randomUUID()}",
+                thumbnails = thumbs
+            ),
+            serializer = CameraRollThumbResponsePayload.serializer()
+        )
+        recordThumbnailsPushed(thumbs.map { it.mediaId })
+    }
+
+    fun recordThumbnailsPushed(mediaIds: Collection<String>) {
+        if (mediaIds.isEmpty()) return
+        val current = _cameraRollLazyState.value
+        val updatedIds = current.pushedThumbnailMediaIds + mediaIds
+        _cameraRollLazyState.value = current.copy(
+            thumbnailsPushedCount = updatedIds.size,
+            pushedThumbnailMediaIds = updatedIds,
+            lastThumbPushAtMs = System.currentTimeMillis()
+        )
+    }
+
+    fun recordOriginalFetched(mediaId: String) {
+        val current = _cameraRollLazyState.value
+        val updated = current.fetchedOriginalMediaIds + mediaId
+        _cameraRollLazyState.value = current.copy(
+            fullOriginalsFetchedCount = updated.size,
+            fetchedOriginalMediaIds = updated
+        )
+    }
+
+    private suspend fun handleCameraRollList(req: CameraRollListPayload, peerDeviceId: String) {
+        val offset = req.cursor?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val limit = req.limit.coerceIn(1, 200)
+        val items = queryCameraRollItems(limit = limit + 1, offset = offset, includeVideos = req.includeVideos)
+        val page = items.take(limit)
+        val nextCursor = if (items.size > limit) (offset + limit).toString() else null
+
+        router.send(
+            type = MessageTypes.CAMERA_ROLL_LIST_RESPONSE,
+            payload = CameraRollListResponsePayload(
+                requestId = req.requestId,
+                items = page,
+                nextCursor = nextCursor
+            ),
+            serializer = CameraRollListResponsePayload.serializer(),
+            targetDeviceId = peerDeviceId
+        )
+    }
+
+    private suspend fun handleCameraRollThumb(req: CameraRollThumbPayload, peerDeviceId: String) {
+        val maxDim = req.maxDimensionPx.coerceIn(64, 512)
+        val quality = req.quality.coerceIn(40, 92)
+        val thumbs = req.mediaIds.take(40).mapNotNull { mediaId ->
+            loadCameraRollThumbnail(mediaId, maxDim, quality)
+        }
+        recordThumbnailsPushed(thumbs.map { it.mediaId })
+        router.send(
+            type = MessageTypes.CAMERA_ROLL_THUMB_RESPONSE,
+            payload = CameraRollThumbResponsePayload(
+                requestId = req.requestId,
+                thumbnails = thumbs
+            ),
+            serializer = CameraRollThumbResponsePayload.serializer(),
+            targetDeviceId = peerDeviceId
+        )
+    }
+
+    private suspend fun handleCameraRollFetch(req: CameraRollFetchPayload, peerDeviceId: String) {
+        val idLong = req.mediaId.toLongOrNull()
+        if (idLong == null) {
+            router.send(
+                type = MessageTypes.CAMERA_ROLL_FETCH_RESPONSE,
+                payload = CameraRollFetchResponsePayload(
+                    requestId = req.requestId,
+                    mediaId = req.mediaId,
+                    fileName = "",
+                    mimeType = "application/octet-stream",
+                    sizeBytes = 0L,
+                    accepted = false,
+                    errorMessage = "Invalid mediaId"
+                ),
+                serializer = CameraRollFetchResponsePayload.serializer(),
+                targetDeviceId = peerDeviceId
+            )
+            return
+        }
+
+        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, idLong)
+        val meta = querySingleCameraRollItem(idLong)
+        if (meta == null) {
+            router.send(
+                type = MessageTypes.CAMERA_ROLL_FETCH_RESPONSE,
+                payload = CameraRollFetchResponsePayload(
+                    requestId = req.requestId,
+                    mediaId = req.mediaId,
+                    fileName = "",
+                    mimeType = "application/octet-stream",
+                    sizeBytes = 0L,
+                    accepted = false,
+                    errorMessage = "Camera Roll item not found"
+                ),
+                serializer = CameraRollFetchResponsePayload.serializer(),
+                targetDeviceId = peerDeviceId
+            )
+            return
+        }
+
+        val transferId = UUID.randomUUID().toString()
+        val sha = computeStreamSha256 { appContext.contentResolver.openInputStream(uri) }
+        pendingOutgoingFiles[transferId] = ({ appContext.contentResolver.openInputStream(uri) } to meta.sizeBytes)
+        recordOriginalFetched(req.mediaId)
+
+        router.send(
+            type = MessageTypes.CAMERA_ROLL_FETCH_RESPONSE,
+            payload = CameraRollFetchResponsePayload(
+                requestId = req.requestId,
+                mediaId = req.mediaId,
+                transferId = transferId,
+                fileName = meta.fileName,
+                mimeType = meta.mimeType,
+                sizeBytes = meta.sizeBytes,
+                sha256 = sha,
+                accepted = true
+            ),
+            serializer = CameraRollFetchResponsePayload.serializer(),
+            targetDeviceId = peerDeviceId
+        )
+
+        router.send(
+            type = MessageTypes.FILE_OFFER,
+            payload = FileOfferPayload(
+                transferId = transferId,
+                fileName = meta.fileName,
+                relativePath = "CameraRoll/${meta.fileName}",
+                mimeType = meta.mimeType,
+                sizeBytes = meta.sizeBytes,
+                sha256 = sha,
+                filePort = req.preferredTransferPort ?: DroidLinkPorts.FILE_PORT,
+                batchId = "camera_roll_lazy"
+            ),
+            serializer = FileOfferPayload.serializer(),
+            targetDeviceId = peerDeviceId
+        )
+    }
+
+    private fun queryCameraRollItems(limit: Int, offset: Int, includeVideos: Boolean): List<CameraRollMediaItem> {
+        val result = mutableListOf<CameraRollMediaItem>()
+        val projection = arrayOf(
+            MediaStore.Images.Media._ID,
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.MIME_TYPE,
+            MediaStore.Images.Media.SIZE,
+            MediaStore.Images.Media.WIDTH,
+            MediaStore.Images.Media.HEIGHT,
+            MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME
+        )
+        runCatching {
+            appContext.contentResolver.query(
+                MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                null,
+                null,
+                "${MediaStore.Images.Media.DATE_ADDED} DESC"
+            )?.use { cursor ->
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
+                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DISPLAY_NAME)
+                val mimeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.MIME_TYPE)
+                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.SIZE)
+                val widthCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.WIDTH)
+                val heightCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.HEIGHT)
+                val takenCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_TAKEN)
+                val bucketCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.BUCKET_DISPLAY_NAME)
+
+                var skipped = 0
+                while (cursor.moveToNext() && result.size < limit) {
+                    if (skipped < offset) {
+                        skipped++
+                        continue
+                    }
+                    val id = cursor.getLong(idCol)
+                    result.add(
+                        CameraRollMediaItem(
+                            mediaId = id.toString(),
+                            fileName = cursor.getString(nameCol) ?: "IMG_$id.jpg",
+                            mimeType = cursor.getString(mimeCol) ?: "image/jpeg",
+                            sizeBytes = cursor.getLong(sizeCol),
+                            width = cursor.getInt(widthCol),
+                            height = cursor.getInt(heightCol),
+                            durationMs = null,
+                            takenAtMs = cursor.getLong(takenCol).takeIf { it > 0 } ?: System.currentTimeMillis(),
+                            bucketName = cursor.getString(bucketCol) ?: "Camera"
+                        )
+                    )
+                }
+            }
+        }
+        return result
+    }
+
+    private fun querySingleCameraRollItem(mediaId: Long): CameraRollMediaItem? {
+        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, mediaId)
+        val projection = arrayOf(
+            MediaStore.Images.Media.DISPLAY_NAME,
+            MediaStore.Images.Media.MIME_TYPE,
+            MediaStore.Images.Media.SIZE,
+            MediaStore.Images.Media.WIDTH,
+            MediaStore.Images.Media.HEIGHT,
+            MediaStore.Images.Media.DATE_TAKEN,
+            MediaStore.Images.Media.BUCKET_DISPLAY_NAME
+        )
+        return runCatching {
+            appContext.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use null
+                CameraRollMediaItem(
+                    mediaId = mediaId.toString(),
+                    fileName = cursor.getString(0) ?: "IMG_$mediaId.jpg",
+                    mimeType = cursor.getString(1) ?: "image/jpeg",
+                    sizeBytes = cursor.getLong(2),
+                    width = cursor.getInt(3),
+                    height = cursor.getInt(4),
+                    durationMs = null,
+                    takenAtMs = cursor.getLong(5).takeIf { it > 0 } ?: System.currentTimeMillis(),
+                    bucketName = cursor.getString(6) ?: "Camera"
+                )
+            }
+        }.getOrNull()
+    }
+
+    private fun loadCameraRollThumbnail(mediaId: String, maxDimensionPx: Int, quality: Int): CameraRollThumbItem? {
+        val idLong = mediaId.toLongOrNull() ?: return null
+        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, idLong)
+        val bitmap: Bitmap = runCatching {
+            appContext.contentResolver.loadThumbnail(uri, Size(maxDimensionPx, maxDimensionPx), null)
+        }.getOrNull() ?: runCatching {
+            appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                BitmapFactory.decodeStream(stream)?.let { full ->
+                    val scale = minOf(maxDimensionPx.toFloat() / full.width, maxDimensionPx.toFloat() / full.height, 1f)
+                    val scaled = Bitmap.createScaledBitmap(
+                        full,
+                        (full.width * scale).toInt().coerceAtLeast(1),
+                        (full.height * scale).toInt().coerceAtLeast(1),
+                        true
+                    )
+                    if (scaled !== full) full.recycle()
+                    scaled
+                }
+            }
+        }.getOrNull() ?: return null
+
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, quality, out)
+        val w = bitmap.width
+        val h = bitmap.height
+        bitmap.recycle()
+
+        return CameraRollThumbItem(
+            mediaId = mediaId,
+            mimeType = "image/jpeg",
+            width = w,
+            height = h,
+            thumbnailBase64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        )
+    }
+
     // MARK: - DroidLinkFeatureModule
 
     override suspend fun handle(envelope: RawWireEnvelope) {
@@ -363,11 +942,48 @@ class FileAndFolderSyncModule(
             MessageTypes.FOLDER_SYNC_DIFF -> {
                 val diff = ProtocolCodec.decodePayload(envelope, FolderSyncDiffPayload.serializer())
                 for (relPath in diff.requestedPaths) {
-                    val file = File(syncFolder, relPath)
+                    val file = resolveSafeSyncFile(relPath) ?: continue
                     if (file.exists() && file.isFile) {
                         queueLocalFileOffer(file, relPath, batchId = diff.syncRootId, targetDeviceId = envelope.deviceId)
                     }
                 }
+            }
+
+            MessageTypes.DELTA_SIG -> {
+                val sig = ProtocolCodec.decodePayload(envelope, DeltaSigPayload.serializer())
+                handleIncomingDeltaSignature(sig, peerDeviceId = envelope.deviceId)
+            }
+
+            MessageTypes.DELTA_PATCH -> {
+                val patch = ProtocolCodec.decodePayload(envelope, DeltaPatchPayload.serializer())
+                handleIncomingDeltaPatch(patch, peerDeviceId = envelope.deviceId)
+            }
+
+            MessageTypes.DELTA_PATCH_ACK -> {
+                val ack = ProtocolCodec.decodePayload(envelope, DeltaPatchAckPayload.serializer())
+                if (ack.success && ack.verifiedSha256.isNotBlank()) {
+                    recordCommonAncestorSha(ack.syncRootId, ack.relativePath, ack.verifiedSha256)
+                }
+            }
+
+            MessageTypes.DELTA_CONFLICT -> {
+                val conflict = ProtocolCodec.decodePayload(envelope, DeltaConflictPayload.serializer())
+                recordPendingConflict(conflict)
+            }
+
+            MessageTypes.CAMERA_ROLL_LIST -> {
+                val req = ProtocolCodec.decodePayload(envelope, CameraRollListPayload.serializer())
+                handleCameraRollList(req, peerDeviceId = envelope.deviceId)
+            }
+
+            MessageTypes.CAMERA_ROLL_THUMB -> {
+                val req = ProtocolCodec.decodePayload(envelope, CameraRollThumbPayload.serializer())
+                handleCameraRollThumb(req, peerDeviceId = envelope.deviceId)
+            }
+
+            MessageTypes.CAMERA_ROLL_FETCH -> {
+                val req = ProtocolCodec.decodePayload(envelope, CameraRollFetchPayload.serializer())
+                handleCameraRollFetch(req, peerDeviceId = envelope.deviceId)
             }
 
             MessageTypes.OPEN_LINK -> {
@@ -459,22 +1075,64 @@ class FileAndFolderSyncModule(
         )
     }
 
-    // MARK: - Two-Way Folder Sync
+    // MARK: - Two-Way Folder Sync (Upgraded with Rolling-Hash Delta Signatures)
 
     private suspend fun handleRemoteSyncManifest(remote: FolderSyncManifestPayload, requesterDeviceId: String) {
         val localEntries = scanSyncFolder()
+        val localByPath = localEntries.associateBy { it.relativePath }
+        val remoteByPath = remote.files.filterNot { it.deleted }.associateBy { it.relativePath }
+
+        // For files existing on both sides with different SHA-256 hashes, run 3-way Delta Sync first.
+        val deltaHandledPaths = mutableSetOf<String>()
+        for ((relPath, localEntry) in localByPath) {
+            val remoteEntry = remoteByPath[relPath] ?: continue
+            if (localEntry.sha256.equals(remoteEntry.sha256, ignoreCase = true)) {
+                recordCommonAncestorSha(remote.syncRootId, relPath, localEntry.sha256)
+                continue
+            }
+            val ancestorSha = getCommonAncestorSha(remote.syncRootId, relPath)
+            val report = DeltaSyncEngine.detectConflict(
+                relativePath = relPath,
+                commonAncestorSha256 = ancestorSha,
+                localSha256 = localEntry.sha256,
+                remoteSha256 = remoteEntry.sha256,
+                localModifiedMs = localEntry.modifiedMs,
+                remoteModifiedMs = remoteEntry.modifiedMs,
+                localDeviceId = router.localDeviceId,
+                remoteDeviceId = requesterDeviceId
+            )
+            when (report.resolution) {
+                DeltaSyncResolution.FAST_FORWARD_LOCAL -> {
+                    // Send local block signature so Mac can ship a minimal rolling-hash DeltaPatch.
+                    sendDeltaSignatureForFile(remote.syncRootId, relPath, requesterDeviceId)
+                    deltaHandledPaths.add(relPath)
+                }
+                DeltaSyncResolution.CONFLICT -> {
+                    val conflictWire = report.toWirePayload(remote.syncRootId)
+                    recordPendingConflict(conflictWire)
+                    router.send(
+                        type = MessageTypes.DELTA_CONFLICT,
+                        payload = conflictWire,
+                        serializer = DeltaConflictPayload.serializer(),
+                        targetDeviceId = requesterDeviceId
+                    )
+                    deltaHandledPaths.add(relPath)
+                }
+                else -> Unit
+            }
+        }
+
         val plan = FolderSyncPlanner.plan(
-            localEntries = localEntries,
-            remoteEntries = remote.files,
+            localEntries = localEntries.filterNot { it.relativePath in deltaHandledPaths },
+            remoteEntries = remote.files.filterNot { it.relativePath in deltaHandledPaths },
             policy = conflictPolicy
         )
 
-        // Preserve conflicting local edits under a deterministic renamed copy before pulling remote
         for (conflictRelPath in plan.conflictRenameLocalPaths) {
-            val localFile = File(syncFolder, conflictRelPath)
+            val localFile = resolveSafeSyncFile(conflictRelPath) ?: continue
             if (localFile.exists() && localFile.isFile) {
                 val backupRelPath = FolderSyncPlanner.buildConflictCopyPath(conflictRelPath, originTag = "android")
-                val backupFile = File(syncFolder, backupRelPath)
+                val backupFile = resolveSafeSyncFile(backupRelPath) ?: continue
                 backupFile.parentFile?.mkdirs()
                 if (localFile.renameTo(backupFile) || runCatching { localFile.copyTo(backupFile, overwrite = true); true }.getOrDefault(false)) {
                     queueLocalFileOffer(
@@ -500,9 +1158,8 @@ class FileAndFolderSyncModule(
             )
         }
 
-        // Offer newer/preferred local Android sync files back to Mac (SHA-256 identical files already skipped)
         for (pushRelPath in plan.pushToRemotePaths) {
-            val file = File(syncFolder, pushRelPath)
+            val file = resolveSafeSyncFile(pushRelPath) ?: continue
             if (file.exists() && file.isFile) {
                 queueLocalFileOffer(
                     file = file,
@@ -516,7 +1173,7 @@ class FileAndFolderSyncModule(
 
     private fun scanSyncFolder(): List<FolderSyncFileEntry> {
         val entries = mutableListOf<FolderSyncFileEntry>()
-        syncFolder.walkTopDown().filter { it.isFile }.forEach { file ->
+        syncFolder.walkTopDown().filter { it.isFile && !it.name.endsWith(".dlpatch.tmp") }.forEach { file ->
             val rel = file.relativeTo(syncFolder).path.replace(File.separatorChar, '/')
             val sha = computeStreamSha256 { FileInputStream(file) }
             entries.add(
@@ -651,6 +1308,23 @@ class FileAndFolderSyncModule(
 
     // MARK: - Helpers
 
+    private fun resolveSafeSyncFile(relativePath: String): File? {
+        val cleaned = relativePath.replace('\\', '/').trimStart('/')
+        if (cleaned.isEmpty() || cleaned.contains('\u0000') || cleaned.split('/').any { it == ".." }) {
+            return null
+        }
+        val rootCanonical = runCatching { syncFolder.canonicalFile }.getOrDefault(syncFolder)
+        val candidate = File(rootCanonical, cleaned)
+        val candidateCanonical = runCatching { candidate.canonicalFile }.getOrDefault(candidate)
+        val prefix = if (rootCanonical.path.endsWith(File.separator)) rootCanonical.path else "${rootCanonical.path}${File.separator}"
+        return if (candidateCanonical.path.startsWith(prefix)) candidate else null
+    }
+
+    private fun recordPendingConflict(conflict: DeltaConflictPayload) {
+        val existing = _pendingDeltaConflicts.value.filterNot { it.relativePath == conflict.relativePath }
+        _pendingDeltaConflicts.value = listOf(conflict) + existing
+    }
+
     private fun openLinkOrCopyLocally(urlOrText: String) {
         if (urlOrText.startsWith("http://") || urlOrText.startsWith("https://")) {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlOrText)).apply {
@@ -711,6 +1385,7 @@ class FileAndFolderSyncModule(
 
     companion object {
         private const val PREFS_NAME = "droidlink_photo_backup_v2"
+        private const val ANCESTOR_PREFS_NAME = "droidlink_delta_ancestors_v3"
         private const val KEY_BACKED_UP_IDS = "backed_up_media_ids"
     }
 }

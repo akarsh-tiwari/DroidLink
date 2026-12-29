@@ -67,6 +67,20 @@ extension AppState {
         transferEngine.startServer()
         parallelChunkedTransfer.startServer()
         zeroAdbMirror.startServerIfNeeded()
+        wirelessVfs.startFileProviderCommandBridge()
+        quickShareSender.onNearbyDevicesChanged = { [weak self] _ in
+            self?.updateShareExtensionSnapshot()
+        }
+        quickShareSender.startDiscovery()
+        screenshotAutoPush.onExtractText = { [weak self] record in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if let result = await self.onDeviceOcr.extractText(fromFileURL: record.cachedFileURL, copyToClipboard: true),
+                   !result.fullText.isEmpty {
+                    self.flashHandoffFeedback("Live Text copied (\(result.fullText.count) chars)")
+                }
+            }
+        }
         multiNetwork.refreshLocalInterfaces(publishToPeer: false)
         continuityV3.onCapturedScreenshot = { [weak self] url, _ in
             Task { @MainActor in
@@ -199,22 +213,73 @@ extension AppState {
             self?.continuityConnected ?? false
         }
         FileBrowser.shared.wirelessListFolder = { [weak self] folder in
-            guard let self else { return nil }
-            return await self.requestWirelessVfsListing(for: folder)
+            guard let self, self.continuityConnected else { return nil }
+            guard let resp = await self.wirelessVfs.list(
+                path: folder.path,
+                toDeviceId: self.activeContinuityDevice?.deviceId
+            ) else { return nil }
+            return FolderListing.from(vfsResponse: resp)
+        }
+        FileBrowser.shared.wirelessFetchThumbnail = { [weak self] path in
+            guard let self, self.continuityConnected else { return nil }
+            return await self.wirelessVfs.thumbnail(
+                path: path,
+                toDeviceId: self.activeContinuityDevice?.deviceId
+            )
+        }
+        FileBrowser.shared.wirelessCreateFolder = { [weak self] path in
+            guard let self, self.continuityConnected else { return false }
+            let res = await self.wirelessVfs.mkdir(path: path, toDeviceId: self.activeContinuityDevice?.deviceId)
+            return res?.success ?? false
+        }
+        FileBrowser.shared.wirelessRenameItem = { [weak self] oldPath, newPath in
+            guard let self, self.continuityConnected else { return false }
+            let res = await self.wirelessVfs.rename(
+                sourcePath: oldPath,
+                destinationPath: newPath,
+                toDeviceId: self.activeContinuityDevice?.deviceId
+            )
+            return res?.success ?? false
+        }
+        FileBrowser.shared.wirelessDeleteItems = { [weak self] paths in
+            guard let self, self.continuityConnected else { return 0 }
+            var count = 0
+            for path in paths {
+                let res = await self.wirelessVfs.delete(
+                    path: path,
+                    recursive: true,
+                    moveToTrash: true,
+                    toDeviceId: self.activeContinuityDevice?.deviceId
+                )
+                if res?.success == true { count += 1 }
+            }
+            return count
+        }
+        FileBrowser.shared.wirelessStageForQuickLook = { [weak self] item in
+            guard let self, self.continuityConnected else { return nil }
+            return await self.wirelessVfs.stageForQuickLook(
+                remotePath: item.path,
+                fileName: item.name,
+                toDeviceId: self.activeContinuityDevice?.deviceId
+            )
         }
         FileBrowser.shared.wirelessSendFiles = { [weak self] urls in
             self?.sendFilesViaContinuity(urls)
         }
-        FileBrowser.shared.wirelessPullFiles = { [weak self] items, _ in
+        FileBrowser.shared.wirelessSendApk = { [weak self] urls in
+            self?.sendFilesViaContinuity(urls)
+        }
+        FileBrowser.shared.wirelessPullFiles = { [weak self] items, destinationDir in
             guard let self, self.continuityConnected else { return 0 }
             let targetId = self.activeContinuityDevice?.deviceId
-            var requested = 0
-            for item in items {
-                let payload = FsRangePullPayload(path: item.path, offsetBytes: 0, lengthBytes: 262_144)
-                try? await self.v2TransportRouter.send(type: .fsRangePull, payload: payload, toDeviceId: targetId)
-                requested += 1
+            var pulled = 0
+            for item in items where !item.isFolder {
+                let dest = destinationDir.appendingPathComponent(item.name)
+                if await self.wirelessVfs.pullFile(remotePath: item.path, to: dest, toDeviceId: targetId) {
+                    pulled += 1
+                }
             }
-            return requested
+            return pulled
         }
     }
 
@@ -413,6 +478,7 @@ extension AppState {
                     peerDeviceId: device.deviceId
                 )
                 s.trustedDevices = s.keychain.loadTrustedDevices()
+                s.wirelessVfs.updateConnectedDevice(deviceId: device.deviceId, deviceName: device.name, connected: true)
                 s.updateShareExtensionSnapshot()
                 s.processQueuedShareExtensionJobs()
                 // [FEAT-19] Flush offline queued files, notes & browser links automatically on reconnect.
@@ -439,6 +505,7 @@ extension AppState {
                     cont.resume(returning: nil)
                 }
                 s.pendingVfsListRequests.removeAll()
+                s.wirelessVfs.updateConnectedDevice(deviceId: nil, deviceName: nil, connected: false)
                 // [OPT-5] Halt pasteboard polling immediately when disconnected.
                 s.clipboardManager.isConnected = false
                 // [FEAT-12] Notify Eco Power Engine peer is unreachable.
@@ -656,6 +723,15 @@ extension AppState {
                 }
                 if s.diagnosticsHealth.handledTypes.contains(envelope.type) {
                     await s.diagnosticsHealth.handle(envelope: envelope)
+                }
+                if s.wirelessVfs.handledTypes.contains(envelope.type) {
+                    await s.wirelessVfs.handle(envelope: envelope)
+                }
+                if s.fileSyncV2.handledTypes.contains(envelope.type) {
+                    await s.fileSyncV2.handle(envelope: envelope)
+                }
+                if s.onDeviceOcr.handledTypes.contains(envelope.type) {
+                    await s.onDeviceOcr.handle(envelope: envelope)
                 }
                 if envelope.type == .fsListResponse,
                    let vfsResp = try? envelope.decodePayload(FsListResponsePayload.self),
@@ -988,36 +1064,62 @@ extension AppState {
             let host = usbAvailable ? "127.0.0.1" : (lanCandidates.first ?? continuityPeerHost)
             let port = usbAvailable ? DroidLinkProtocol.usbForwardedTransferPort : peer.transferPort
 
+            let apkFiles = valid.filter { $0.pathExtension.lowercased() == "apk" }
+            let nonApkFiles = valid.filter { $0.pathExtension.lowercased() != "apk" }
+
+            // [FEAT-14] Zero-ADB Wireless .apk Drag-and-Drop Installer: stream over SHA-256 mTLS + send apk_install_request
+            for apkURL in apkFiles {
+                let transferId = parallelChunkedTransfer.sendFile(
+                    url: apkURL,
+                    peerDeviceId: peer.deviceId,
+                    peerName: peer.name,
+                    peerHost: host,
+                    fallbackHosts: lanCandidates
+                )
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    if let req = await self.fileSyncV2.buildApkInstallRequest(fileURL: apkURL, transferId: transferId) {
+                        await self.fileSyncV2.sendApkInstallRequest(req, toDeviceId: peer.deviceId)
+                    }
+                }
+            }
+
             let supportsChunked = sessionManager.negotiatedCapabilities.supports(
                 DroidLinkProtocol.Capability.chunkedTransferParallel
             )
-            if supportsChunked {
-                var largeFiles: [URL] = []
-                var standardItems: [URL] = []
-                for url in valid {
-                    let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
-                    if vals?.isRegularFile == true, Int64(vals?.fileSize ?? 0) > ChunkTransferPlanner.chunkedThresholdBytes {
-                        largeFiles.append(url)
-                    } else {
-                        standardItems.append(url)
+            if !nonApkFiles.isEmpty {
+                if supportsChunked {
+                    var largeFiles: [URL] = []
+                    var standardItems: [URL] = []
+                    for url in nonApkFiles {
+                        let vals = try? url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                        if vals?.isRegularFile == true, Int64(vals?.fileSize ?? 0) > ChunkTransferPlanner.chunkedThresholdBytes {
+                            largeFiles.append(url)
+                        } else {
+                            standardItems.append(url)
+                        }
                     }
+                    for largeFile in largeFiles {
+                        _ = parallelChunkedTransfer.sendFile(
+                            url: largeFile,
+                            peerDeviceId: peer.deviceId,
+                            peerName: peer.name,
+                            peerHost: host,
+                            fallbackHosts: lanCandidates
+                        )
+                    }
+                    if !standardItems.isEmpty {
+                        transferEngine.startOutbound(urls: standardItems, peerName: peer.name, peerHost: lanCandidates.first ?? host, peerTransferPort: port)
+                    }
+                } else {
+                    transferEngine.startOutbound(urls: nonApkFiles, peerName: peer.name, peerHost: lanCandidates.first ?? host, peerTransferPort: port)
                 }
-                for largeFile in largeFiles {
-                    _ = parallelChunkedTransfer.sendFile(
-                        url: largeFile,
-                        peerDeviceId: peer.deviceId,
-                        peerName: peer.name,
-                        peerHost: host,
-                        fallbackHosts: lanCandidates
-                    )
-                }
-                if !standardItems.isEmpty {
-                    transferEngine.startOutbound(urls: standardItems, peerName: peer.name, peerHost: lanCandidates.first ?? host, peerTransferPort: port)
-                }
-            } else {
-                transferEngine.startOutbound(urls: valid, peerName: peer.name, peerHost: lanCandidates.first ?? host, peerTransferPort: port)
             }
-            flashHandoffFeedback("Sending \(valid.count == 1 ? valid[0].lastPathComponent : "\(valid.count) items")…")
+            if !apkFiles.isEmpty && nonApkFiles.isEmpty {
+                flashHandoffFeedback("Installing \(apkFiles.count == 1 ? apkFiles[0].lastPathComponent : "\(apkFiles.count) .apk packages") (Zero-ADB)…")
+            } else {
+                flashHandoffFeedback("Sending \(valid.count == 1 ? valid[0].lastPathComponent : "\(valid.count) items")…")
+            }
             return
         }
 
@@ -1261,13 +1363,30 @@ extension AppState {
         } else if let adbDev = pickDevice(from: devices) {
             list.append(.init(id: adbDev.serial, name: adbDev.displayName, transport: adbDev.connection.rawValue))
         }
+        // [FEAT-2] Include nearby Google Quick Share Android devices (no DroidLink required on Android!)
+        for qsDev in quickShareSender.nearbyDevices {
+            list.append(.init(
+                id: QuickShareSender.shareExtensionIdPrefix + qsDev.id,
+                name: qsDev.displayName,
+                transport: "Quick Share (\(qsDev.kindLabel))"
+            ))
+        }
         ShareExtensionIPC.publishConnectedDevices(list)
     }
 
     func processQueuedShareExtensionJobs() {
-        guard continuityConnected || pickDevice(from: devices) != nil else { return }
         let jobs = ShareExtensionIPC.drainQueuedJobs()
+        guard !jobs.isEmpty else { return }
         for job in jobs {
+            if let targetId = job.targetDeviceId,
+               let qsDevice = quickShareSender.deviceForShareExtensionId(targetId),
+               !job.filePaths.isEmpty {
+                let urls = job.filePaths.map { URL(fileURLWithPath: $0) }
+                quickShareSender.sendFiles(urls, to: qsDevice)
+                flashHandoffFeedback("Quick Sharing \(urls.count) item(s) to \(qsDevice.displayName)…")
+                continue
+            }
+            guard continuityConnected || pickDevice(from: devices) != nil || !trustedDevices.isEmpty else { continue }
             if !job.filePaths.isEmpty {
                 let urls = job.filePaths.map { URL(fileURLWithPath: $0) }
                 sendFilesViaContinuity(urls)

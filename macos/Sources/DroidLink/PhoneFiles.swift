@@ -14,6 +14,23 @@ struct PhoneFile: Equatable {
     /// Shown in the Files window: real files and folders, without hidden "dot" files.
     var isListed: Bool { kind != .other && !name.hasPrefix(".") }
 
+    var fileExtensionLowercased: String {
+        (name as NSString).pathExtension.lowercased()
+    }
+
+    var isImage: Bool {
+        guard !isFolder else { return false }
+        return ["jpg", "jpeg", "png", "webp", "heic", "heif", "gif", "bmp"].contains(fileExtensionLowercased)
+    }
+
+    var isVideo: Bool {
+        guard !isFolder else { return false }
+        return ["mp4", "mkv", "mov", "webm", "3gp", "avi", "m4v"].contains(fileExtensionLowercased)
+    }
+
+    var isMedia: Bool { isImage || isVideo }
+    var isApk: Bool { !isFolder && fileExtensionLowercased == "apk" }
+
     /// Converts a DroidLink Protocol V2/V3 wireless VFS entry (`VfsEntryItem`) into a `PhoneFile`.
     static func from(vfsEntry: VfsEntryItem) -> PhoneFile? {
         guard Validation.isSafeFileName(vfsEntry.name) else { return nil }

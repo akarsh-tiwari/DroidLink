@@ -14,9 +14,11 @@ import com.droidlink.app.control.MediaAndRemoteModule
 import com.droidlink.app.diagnostics.DiagnosticsHealthModule
 import com.droidlink.app.diagnostics.DiagnosticsTelemetrySnapshot
 import com.droidlink.app.input.WirelessTrackpadClient
+import com.droidlink.app.installer.WirelessApkInstallerModule
 import com.droidlink.app.mirror.DroidLinkAccessibilityService
 import com.droidlink.app.mirror.ZeroAdbMirrorModule
 import com.droidlink.app.network.MultiNetworkTransportManager
+import com.droidlink.app.ocr.OnDeviceOcrModule
 import com.droidlink.app.pairing.DeviceTrustStore
 import com.droidlink.app.pairing.NearbyMacDiscoveryManager
 import com.droidlink.app.pairing.PairedMacRecord
@@ -45,6 +47,7 @@ import com.droidlink.app.transfer.ParallelChunkedTransferEngine
 import com.droidlink.app.transfer.ScreenshotAutoPushModule
 import com.droidlink.app.transfer.db.TransferDatabase
 import com.droidlink.app.transfer.db.TransferHistoryRepository
+import com.droidlink.app.vfs.AndroidVfsModule
 import com.macconnect.app.network.PeerSessionManager
 import com.macconnect.app.security.IdentityStore
 import com.macconnect.app.security.TrustedMacDevice
@@ -329,6 +332,28 @@ class DroidLinkV2Bridge(
         telemetryProvider = { buildDiagnosticsTelemetry() }
     )
 
+    val vfsModule = AndroidVfsModule(
+        context = appContext,
+        router = router,
+        biometricGate = privacyShield.remoteFileBiometricGate
+    )
+
+    val wirelessApkInstaller = WirelessApkInstallerModule(
+        context = appContext,
+        router = router,
+        resolveTransferredFile = { transferId ->
+            transferHistoryRepository.getById(transferId)?.localPath
+                ?.takeIf { it.isNotBlank() }
+                ?.let { java.io.File(it) }
+                ?.takeIf { it.exists() }
+        }
+    )
+
+    val onDeviceOcr = OnDeviceOcrModule(
+        context = appContext,
+        router = router
+    )
+
     private val modules: List<DroidLinkFeatureModule> = listOf(
         notificationSync,
         smsAndCall,
@@ -353,7 +378,10 @@ class DroidLinkV2Bridge(
         ecoPower,
         privacyShield,
         smartOtpAndHandoff,
-        diagnostics
+        diagnostics,
+        vfsModule,
+        wirelessApkInstaller,
+        onDeviceOcr
     )
 
     @Volatile
@@ -400,6 +428,9 @@ class DroidLinkV2Bridge(
                 senderName = sender,
                 existingTransferId = transferId
             )
+        }
+        parallelChunkedTransfer.onInboundFileCompleted = { transferId, file, _ ->
+            wirelessApkInstaller.onFileTransferCompleted(transferId, file)
         }
         scope.launch {
             offlineQueue.observePendingCount().collect { count ->

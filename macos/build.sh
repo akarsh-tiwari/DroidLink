@@ -30,12 +30,14 @@ fi
 APP_NAME="DroidLink"
 EXECUTABLE="DroidLink"
 EXT_NAME="DroidLinkShareExtension"
+FP_EXT_NAME="DroidLinkFileProvider"
 CAM_EXT_NAME="DroidLinkCameraExtension"
 CAM_EXT_BUNDLE_ID="com.droidlink.macos.camera-extension"
 AUDIO_DRIVER_NAME="DroidLinkAudio"
 BUILD_DIR="build"
 APP="$BUILD_DIR/$APP_NAME.app"
 APPEX="$APP/Contents/PlugIns/$EXT_NAME.appex"
+FP_APPEX="$APP/Contents/PlugIns/$FP_EXT_NAME.appex"
 SYSX="$APP/Contents/Library/SystemExtensions/$CAM_EXT_BUNDLE_ID.systemextension"
 AUDIO_DRV="$APP/Contents/Library/Audio/$AUDIO_DRIVER_NAME.driver"
 ENGINE="${ENGINE:-bundled}"
@@ -49,13 +51,13 @@ if [[ "$ACTIVE_DEV_DIR" == "/Library/Developer/CommandLineTools"* ]]; then
     EXTRA_SWIFT_FLAGS+=(-Xswiftc -DDROIDLINK_NO_SWIFTDATA)
 fi
 
-echo "==> 1/6 Compiling DroidLink v3.0.0 host application (swift build -c release)…"
+echo "==> 1/6 Compiling DroidLink v3.1.0 host application (swift build -c release)…"
 swift build -c release "${EXTRA_SWIFT_FLAGS[@]}"
 BIN_PATH="$(swift build -c release "${EXTRA_SWIFT_FLAGS[@]}" --show-bin-path)/$EXECUTABLE"
 
-echo "==> 2/6 Assembling $APP_NAME.app bundle, Share Extension, Camera System Extension & Virtual Mic HAL Driver…"
+echo "==> 2/6 Assembling $APP_NAME.app bundle, Share Extension, Finder FileProvider, Camera System Extension & Virtual Mic HAL Driver…"
 rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APPEX/Contents/MacOS" "$SYSX/Contents/MacOS" "$AUDIO_DRV/Contents/MacOS"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APPEX/Contents/MacOS" "$FP_APPEX/Contents/MacOS" "$SYSX/Contents/MacOS" "$AUDIO_DRV/Contents/MacOS"
 cp "$BIN_PATH" "$APP/Contents/MacOS/$EXECUTABLE"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/"
@@ -72,6 +74,19 @@ swiftc -O \
     Sources/DroidLink/ShareExtensionIPC.swift \
     -o "$APPEX/Contents/MacOS/$EXT_NAME"
 cp Resources/ShareExtension-Info.plist "$APPEX/Contents/Info.plist"
+
+echo "    Compiling native Finder FileProvider Extension ($FP_EXT_NAME.appex)…"
+swiftc -O \
+    -sdk "$SDK_PATH" \
+    -target "${ARCH}-apple-macos14.0" \
+    -application-extension \
+    -framework FileProvider \
+    -framework UniformTypeIdentifiers \
+    -framework Foundation \
+    -Xlinker -e -Xlinker _NSExtensionMain \
+    Sources/DroidLinkFileProvider/DroidLinkFileProviderExtension.swift \
+    -o "$FP_APPEX/Contents/MacOS/$FP_EXT_NAME"
+cp Resources/DroidLinkFileProvider-Info.plist "$FP_APPEX/Contents/Info.plist"
 
 echo "    Compiling CoreMediaIO Virtual Camera System Extension ($CAM_EXT_BUNDLE_ID.systemextension)…"
 swiftc -O \
@@ -132,13 +147,16 @@ if [ "$SIGN_IDENTITY" = "-" ]; then
     TIMESTAMP=""
     HOST_ENT_FLAGS=""
     CAM_ENT_FLAGS=""
+    FP_ENT_FLAGS=""
 else
     TIMESTAMP="--timestamp"
     HOST_ENT_FLAGS="--entitlements Resources/DroidLink.entitlements"
     CAM_ENT_FLAGS="--entitlements Resources/DroidLinkCameraExtension.entitlements"
+    FP_ENT_FLAGS="--entitlements Resources/DroidLinkFileProvider.entitlements"
 fi
 
 codesign --force --sign "$SIGN_IDENTITY" --options runtime $TIMESTAMP "$APPEX"
+codesign --force --sign "$SIGN_IDENTITY" --options runtime $TIMESTAMP $FP_ENT_FLAGS "$FP_APPEX"
 codesign --force --sign "$SIGN_IDENTITY" --options runtime $TIMESTAMP $CAM_ENT_FLAGS "$SYSX"
 codesign --force --sign "$SIGN_IDENTITY" --options runtime $TIMESTAMP "$AUDIO_DRV"
 if [ "$ENGINE" = "bundled" ]; then
@@ -172,6 +190,7 @@ fi
 rm -rf "$DEST"
 ditto "$APP" "$DEST"
 pluginkit -a "$DEST/Contents/PlugIns/$EXT_NAME.appex" 2>/dev/null || true
+pluginkit -a "$DEST/Contents/PlugIns/$FP_EXT_NAME.appex" 2>/dev/null || true
 /System/Library/CoreServices/pbs -update 2>/dev/null || true
 
 echo ""

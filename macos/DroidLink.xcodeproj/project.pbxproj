@@ -73,12 +73,19 @@
 		D10000000000000000000151 /* PrivacyShieldManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000151 /* PrivacyShieldManager.swift */; };
 		D10000000000000000000152 /* OfflineQueueCoordinator.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000152 /* OfflineQueueCoordinator.swift */; };
 		D10000000000000000000153 /* DiagnosticsAndHealthManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000153 /* DiagnosticsAndHealthManager.swift */; };
+		D10000000000000000000154 /* WirelessVfsClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000154 /* WirelessVfsClient.swift */; };
+		D10000000000000000000155 /* QuickShareSender.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000155 /* QuickShareSender.swift */; };
+		D10000000000000000000156 /* OnDeviceOcrEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000156 /* OnDeviceOcrEngine.swift */; };
 		D10000000000000000000140 /* THIRD-PARTY-NOTICES.txt in Resources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000140 /* THIRD-PARTY-NOTICES.txt */; };
 		D10000000000000000000141 /* libsqlite3.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = D20000000000000000000141 /* libsqlite3.tbd */; };
 		D10000000000000000000142 /* SystemExtensions.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D20000000000000000000142 /* SystemExtensions.framework */; };
 		D10000000000000000000143 /* CoreBluetooth.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D20000000000000000000143 /* CoreBluetooth.framework */; };
+		D10000000000000000000147 /* Vision.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D2000000000000000000014C /* Vision.framework */; };
+		D10000000000000000000148 /* Quartz.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D2000000000000000000014D /* Quartz.framework */; };
+		D10000000000000000000149 /* FileProvider.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D20000000000000000000502 /* FileProvider.framework */; };
 		D10000000000000000000144 /* com.droidlink.macos.camera-extension.systemextension in Embed System Extensions */ = {isa = PBXBuildFile; fileRef = D30000000000000000000002 /* com.droidlink.macos.camera-extension.systemextension */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D10000000000000000000145 /* DroidLinkShareExtension.appex in Embed PlugIns */ = {isa = PBXBuildFile; fileRef = D30000000000000000000003 /* DroidLinkShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		D10000000000000000000146 /* DroidLinkFileProvider.appex in Embed PlugIns */ = {isa = PBXBuildFile; fileRef = D30000000000000000000005 /* DroidLinkFileProvider.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 
 		D10000000000000000000201 /* SharedFrameIPC.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000201 /* SharedFrameIPC.swift */; };
 		D10000000000000000000202 /* DroidLinkCameraProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000202 /* DroidLinkCameraProvider.swift */; };
@@ -100,6 +107,10 @@
 		D1000000000000000000040A /* SecurityTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000040A /* SecurityTests.swift */; };
 		D1000000000000000000040B /* Phase1UpgradeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000040B /* Phase1UpgradeTests.swift */; };
 		D1000000000000000000040C /* Batch3MacOSUpgradeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000040C /* Batch3MacOSUpgradeTests.swift */; };
+		D1000000000000000000040D /* Batch5MacOSFeaturesTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2000000000000000000040D /* Batch5MacOSFeaturesTests.swift */; };
+
+		D10000000000000000000501 /* DroidLinkFileProviderExtension.swift in Sources */ = {isa = PBXBuildFile; fileRef = D20000000000000000000501 /* DroidLinkFileProviderExtension.swift */; };
+		D10000000000000000000502 /* FileProvider.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D20000000000000000000502 /* FileProvider.framework */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -124,6 +135,13 @@
 			remoteGlobalIDString = D50000000000000000000001;
 			remoteInfo = DroidLink;
 		};
+		D40000000000000000000004 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = D00000000000000000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D50000000000000000000005;
+			remoteInfo = DroidLinkFileProvider;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -145,6 +163,7 @@
 			dstSubfolderSpec = 13;
 			files = (
 				D10000000000000000000145 /* DroidLinkShareExtension.appex in Embed PlugIns */,
+				D10000000000000000000146 /* DroidLinkFileProvider.appex in Embed PlugIns */,
 			);
 			name = "Embed PlugIns";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -156,6 +175,7 @@
 		D30000000000000000000002 /* com.droidlink.macos.camera-extension.systemextension */ = {isa = PBXFileReference; explicitFileType = "wrapper.system-extension"; includeInIndex = 0; path = "com.droidlink.macos.camera-extension.systemextension"; sourceTree = BUILT_PRODUCTS_DIR; };
 		D30000000000000000000003 /* DroidLinkShareExtension.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = DroidLinkShareExtension.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		D30000000000000000000004 /* DroidLinkTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = DroidLinkTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		D30000000000000000000005 /* DroidLinkFileProvider.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = DroidLinkFileProvider.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 
 		D20000000000000000000101 /* ADB.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DroidLink/ADB.swift; sourceTree = "<group>"; };
 		D20000000000000000000102 /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DroidLink/AppState.swift; sourceTree = "<group>"; };
@@ -223,6 +243,9 @@
 		D20000000000000000000151 /* PrivacyShieldManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DroidLink/Security/PrivacyShieldManager.swift; sourceTree = "<group>"; };
 		D20000000000000000000152 /* OfflineQueueCoordinator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DroidLink/Sync/OfflineQueueCoordinator.swift; sourceTree = "<group>"; };
 		D20000000000000000000153 /* DiagnosticsAndHealthManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DroidLink/System/DiagnosticsAndHealthManager.swift; sourceTree = "<group>"; };
+		D20000000000000000000154 /* WirelessVfsClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DroidLink/Transfer/WirelessVfsClient.swift; sourceTree = "<group>"; };
+		D20000000000000000000155 /* QuickShareSender.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DroidLink/QuickShareSender.swift; sourceTree = "<group>"; };
+		D20000000000000000000156 /* OnDeviceOcrEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DroidLink/System/OnDeviceOcrEngine.swift; sourceTree = "<group>"; };
 
 		D20000000000000000000140 /* THIRD-PARTY-NOTICES.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Resources/THIRD-PARTY-NOTICES.txt"; sourceTree = "<group>"; };
 		D20000000000000000000141 /* libsqlite3.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libsqlite3.tbd; path = usr/lib/libsqlite3.tbd; sourceTree = SDKROOT; };
@@ -233,6 +256,10 @@
 		D20000000000000000000148 /* DroidLinkCameraExtension-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Resources/DroidLinkCameraExtension-Info.plist"; sourceTree = "<group>"; };
 		D20000000000000000000149 /* DroidLinkCameraExtension.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Resources/DroidLinkCameraExtension.entitlements; sourceTree = "<group>"; };
 		D2000000000000000000014A /* ShareExtension-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Resources/ShareExtension-Info.plist"; sourceTree = "<group>"; };
+		D2000000000000000000014B /* DroidLinkFileProvider-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Resources/DroidLinkFileProvider-Info.plist"; sourceTree = "<group>"; };
+		D2000000000000000000014E /* DroidLinkFileProvider.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = Resources/DroidLinkFileProvider.entitlements; sourceTree = "<group>"; };
+		D2000000000000000000014C /* Vision.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Vision.framework; path = System/Library/Frameworks/Vision.framework; sourceTree = SDKROOT; };
+		D2000000000000000000014D /* Quartz.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Quartz.framework; path = System/Library/Frameworks/Quartz.framework; sourceTree = SDKROOT; };
 
 		D20000000000000000000201 /* SharedFrameIPC.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DroidLinkCameraExtension/SharedFrameIPC.swift; sourceTree = "<group>"; };
 		D20000000000000000000202 /* DroidLinkCameraProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DroidLinkCameraExtension/DroidLinkCameraProvider.swift; sourceTree = "<group>"; };
@@ -253,6 +280,10 @@
 		D2000000000000000000040A /* SecurityTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/DroidLinkTests/SecurityTests.swift; sourceTree = "<group>"; };
 		D2000000000000000000040B /* Phase1UpgradeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/DroidLinkTests/Phase1UpgradeTests.swift; sourceTree = "<group>"; };
 		D2000000000000000000040C /* Batch3MacOSUpgradeTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/DroidLinkTests/Batch3MacOSUpgradeTests.swift; sourceTree = "<group>"; };
+		D2000000000000000000040D /* Batch5MacOSFeaturesTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/DroidLinkTests/Batch5MacOSFeaturesTests.swift; sourceTree = "<group>"; };
+
+		D20000000000000000000501 /* DroidLinkFileProviderExtension.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sources/DroidLinkFileProvider/DroidLinkFileProviderExtension.swift; sourceTree = "<group>"; };
+		D20000000000000000000502 /* FileProvider.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = FileProvider.framework; path = System/Library/Frameworks/FileProvider.framework; sourceTree = SDKROOT; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -263,6 +294,9 @@
 				D10000000000000000000141 /* libsqlite3.tbd in Frameworks */,
 				D10000000000000000000142 /* SystemExtensions.framework in Frameworks */,
 				D10000000000000000000143 /* CoreBluetooth.framework in Frameworks */,
+				D10000000000000000000147 /* Vision.framework in Frameworks */,
+				D10000000000000000000148 /* Quartz.framework in Frameworks */,
+				D10000000000000000000149 /* FileProvider.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -285,6 +319,14 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D70000000000000000000005 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D10000000000000000000502 /* FileProvider.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -371,10 +413,14 @@
 				D20000000000000000000151 /* PrivacyShieldManager.swift */,
 				D20000000000000000000152 /* OfflineQueueCoordinator.swift */,
 				D20000000000000000000153 /* DiagnosticsAndHealthManager.swift */,
+				D20000000000000000000154 /* WirelessVfsClient.swift */,
+				D20000000000000000000155 /* QuickShareSender.swift */,
+				D20000000000000000000156 /* OnDeviceOcrEngine.swift */,
 				D20000000000000000000201 /* SharedFrameIPC.swift */,
 				D20000000000000000000202 /* DroidLinkCameraProvider.swift */,
 				D20000000000000000000203 /* main.swift */,
 				D20000000000000000000301 /* ShareViewController.swift */,
+				D20000000000000000000501 /* DroidLinkFileProviderExtension.swift */,
 			);
 			name = Sources;
 			sourceTree = "<group>";
@@ -388,6 +434,8 @@
 				D20000000000000000000148 /* DroidLinkCameraExtension-Info.plist */,
 				D20000000000000000000149 /* DroidLinkCameraExtension.entitlements */,
 				D2000000000000000000014A /* ShareExtension-Info.plist */,
+				D2000000000000000000014B /* DroidLinkFileProvider-Info.plist */,
+				D2000000000000000000014E /* DroidLinkFileProvider.entitlements */,
 			);
 			name = Resources;
 			sourceTree = "<group>";
@@ -407,6 +455,7 @@
 				D2000000000000000000040A /* SecurityTests.swift */,
 				D2000000000000000000040B /* Phase1UpgradeTests.swift */,
 				D2000000000000000000040C /* Batch3MacOSUpgradeTests.swift */,
+				D2000000000000000000040D /* Batch5MacOSFeaturesTests.swift */,
 			);
 			name = Tests;
 			sourceTree = "<group>";
@@ -417,7 +466,10 @@
 				D20000000000000000000141 /* libsqlite3.tbd */,
 				D20000000000000000000142 /* SystemExtensions.framework */,
 				D20000000000000000000143 /* CoreBluetooth.framework */,
+				D2000000000000000000014C /* Vision.framework */,
+				D2000000000000000000014D /* Quartz.framework */,
 				D20000000000000000000204 /* CoreMediaIO.framework */,
+				D20000000000000000000502 /* FileProvider.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -429,6 +481,7 @@
 				D30000000000000000000002 /* com.droidlink.macos.camera-extension.systemextension */,
 				D30000000000000000000003 /* DroidLinkShareExtension.appex */,
 				D30000000000000000000004 /* DroidLinkTests.xctest */,
+				D30000000000000000000005 /* DroidLinkFileProvider.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -451,6 +504,7 @@
 			dependencies = (
 				DC0000000000000000000001 /* PBXTargetDependency */,
 				DC0000000000000000000002 /* PBXTargetDependency */,
+				DC0000000000000000000004 /* PBXTargetDependency */,
 			);
 			name = DroidLink;
 			productName = DroidLink;
@@ -506,6 +560,22 @@
 			productReference = D30000000000000000000004 /* DroidLinkTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
 		};
+		D50000000000000000000005 /* DroidLinkFileProvider */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D90000000000000000000006 /* Build configuration list for PBXNativeTarget "DroidLinkFileProvider" */;
+			buildPhases = (
+				DA0000000000000000000005 /* Sources */,
+				D70000000000000000000005 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = DroidLinkFileProvider;
+			productName = DroidLinkFileProvider;
+			productReference = D30000000000000000000005 /* DroidLinkFileProvider.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -528,6 +598,9 @@
 					D50000000000000000000004 = {
 						TestTargetID = D50000000000000000000001;
 					};
+					D50000000000000000000005 = {
+						CreatedOnToolsVersion = 15.4;
+					};
 				};
 			};
 			buildConfigurationList = D90000000000000000000001 /* Build configuration list for PBXProject "DroidLink" */;
@@ -546,6 +619,7 @@
 				D50000000000000000000001 /* DroidLink */,
 				D50000000000000000000002 /* DroidLinkCameraExtension */,
 				D50000000000000000000003 /* DroidLinkShareExtension */,
+				D50000000000000000000005 /* DroidLinkFileProvider */,
 				D50000000000000000000004 /* DroidLinkTests */,
 			);
 		};
@@ -633,6 +707,9 @@
 				D10000000000000000000151 /* PrivacyShieldManager.swift in Sources */,
 				D10000000000000000000152 /* OfflineQueueCoordinator.swift in Sources */,
 				D10000000000000000000153 /* DiagnosticsAndHealthManager.swift in Sources */,
+				D10000000000000000000154 /* WirelessVfsClient.swift in Sources */,
+				D10000000000000000000155 /* QuickShareSender.swift in Sources */,
+				D10000000000000000000156 /* OnDeviceOcrEngine.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -671,6 +748,15 @@
 				D1000000000000000000040A /* SecurityTests.swift in Sources */,
 				D1000000000000000000040B /* Phase1UpgradeTests.swift in Sources */,
 				D1000000000000000000040C /* Batch3MacOSUpgradeTests.swift in Sources */,
+				D1000000000000000000040D /* Batch5MacOSFeaturesTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		DA0000000000000000000005 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D10000000000000000000501 /* DroidLinkFileProviderExtension.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -691,6 +777,11 @@
 			isa = PBXTargetDependency;
 			target = D50000000000000000000001 /* DroidLink */;
 			targetProxy = D40000000000000000000003 /* PBXContainerItemProxy */;
+		};
+		DC0000000000000000000004 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D50000000000000000000005 /* DroidLinkFileProvider */;
+			targetProxy = D40000000000000000000004 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -837,6 +928,32 @@
 			};
 			name = Release;
 		};
+		DD0000000000000000000051 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Resources/DroidLinkFileProvider.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_FILE = "Resources/DroidLinkFileProvider-Info.plist";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.droidlink.macos.fileprovider";
+				PRODUCT_NAME = DroidLinkFileProvider;
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		DD0000000000000000000052 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = Resources/DroidLinkFileProvider.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				ENABLE_HARDENED_RUNTIME = YES;
+				INFOPLIST_FILE = "Resources/DroidLinkFileProvider-Info.plist";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.droidlink.macos.fileprovider";
+				PRODUCT_NAME = DroidLinkFileProvider;
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -881,6 +998,15 @@
 			buildConfigurations = (
 				DD0000000000000000000041 /* Debug */,
 				DD0000000000000000000042 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D90000000000000000000006 /* Build configuration list for PBXNativeTarget "DroidLinkFileProvider" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DD0000000000000000000051 /* Debug */,
+				DD0000000000000000000052 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

@@ -19,6 +19,9 @@ public final class ScreenshotAutoPushModule: ObservableObject, DroidLinkFeatureM
     @Published public var enabled: Bool = true
     @Published public var autoCopyToClipboard: Bool = true
 
+    /// Optional hook triggered when the user clicks "Live Text" in the screenshot preview toast (`FEAT-10`).
+    public var onExtractText: ((ReceivedScreenshotRecord) -> Void)?
+
     public let handledTypes: Set<MessageType> = [
         .screenshotPush,
         .screenshotConfig
@@ -175,6 +178,9 @@ public final class ScreenshotAutoPushModule: ObservableObject, DroidLinkFeatureM
                     }
                     self?.dismissToast()
                 },
+                onExtractText: { [weak self] in
+                    self?.onExtractText?(record)
+                },
                 onDismiss: { [weak self] in
                     self?.dismissToast()
                 }
@@ -196,6 +202,7 @@ private struct ScreenshotPreviewToastView: View {
     let onOpen: () -> Void
     let onCopy: () -> Void
     let onSave: () -> Void
+    let onExtractText: () -> Void
     let onDismiss: () -> Void
 
     var body: some View {
@@ -219,7 +226,7 @@ private struct ScreenshotPreviewToastView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 8))
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Button("Open", action: onOpen)
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
@@ -227,6 +234,9 @@ private struct ScreenshotPreviewToastView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 Button("Save", action: onSave)
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                Button("Live Text", action: onExtractText)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 Spacer()

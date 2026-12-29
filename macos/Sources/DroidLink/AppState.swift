@@ -219,6 +219,10 @@ final class AppState: ObservableObject {
     lazy var screenshotAutoPush = ScreenshotAutoPushModule(router: v2TransportRouter)
     lazy var quickNotes = QuickNotesModule(router: v2TransportRouter)
     lazy var scheduledBackup = ScheduledBackupModule(router: v2TransportRouter)
+    lazy var wirelessVfs = WirelessVfsClient(router: v2TransportRouter)
+    lazy var fileSyncV2 = FileAndFolderSyncModule(router: v2TransportRouter)
+    let quickShareSender = QuickShareSender()
+    lazy var onDeviceOcr = OnDeviceOcrEngine(router: v2TransportRouter)
     lazy var discovery = DroidLinkDiscovery(localDeviceId: keychain.localDeviceId)
 
     var mirroredSerial: String?
@@ -796,6 +800,9 @@ final class AppState: ObservableObject {
         pendingVfsListRequests.removeAll()
         clipboardManager.stopMonitoring()
         bleProximityEngine.stop()
+        wirelessVfs.stopFileProviderCommandBridge()
+        quickShareSender.stopDiscovery()
+        quickShareSender.cancelActiveTransfer()
         parallelChunkedTransfer.stopServer()
         if virtualAvBridge.isStreaming {
             virtualAvBridge.stopStream(deviceId: activeContinuityDevice?.deviceId ?? "")

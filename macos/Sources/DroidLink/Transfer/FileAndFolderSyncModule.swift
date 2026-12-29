@@ -3,6 +3,13 @@ import AppKit
 import SwiftUI
 import Network
 import CryptoKit
+import DroidLinkCore
+
+public enum DeltaConflictChoice: String, CaseIterable, Sendable {
+    case keepLocal = "keep_local"
+    case keepRemote = "keep_remote"
+    case keepBoth = "keep_both"
+}
 
 public struct ActiveFileTransfer: Identifiable, Equatable, Sendable {
     public var id: String { transferId }
@@ -29,6 +36,12 @@ public final class FileAndFolderSyncModule: ObservableObject, DroidLinkFeatureMo
     @Published public private(set) var backedUpPhotoCount: Int = 0
     @Published public var autoAcceptTrustedDevices: Bool = true
     @Published public var syncFolderURL: URL
+    @Published public private(set) var pendingDeltaConflicts: [DeltaConflictPayload] = []
+    @Published public private(set) var lastDeltaSummary: String = "Rolling-hash Adler-32 + SHA-256 Delta Sync ready"
+    @Published public private(set) var cameraRollItems: [CameraRollMediaItem] = []
+    @Published public private(set) var cameraRollThumbnails: [String: Data] = [:]
+    @Published public private(set) var fetchedCameraRollURLs: [String: URL] = [:]
+    @Published public private(set) var apkInstallStatuses: [String: ApkInstallStatusPayload] = [:]
 
     public let handledTypes: Set<MessageType> = [
         .fileOffer,
@@ -38,6 +51,14 @@ public final class FileAndFolderSyncModule: ObservableObject, DroidLinkFeatureMo
         .fileComplete,
         .folderSyncManifest,
         .folderSyncDiff,
+        .deltaSig,
+        .deltaPatch,
+        .deltaPatchAck,
+        .deltaConflict,
+        .cameraRollListResponse,
+        .cameraRollThumbResponse,
+        .cameraRollFetchResponse,
+        .apkInstallStatus,
         .photoBackupStatus,
         .photoBackupOffer,
         .openLink
@@ -47,24 +68,34 @@ public final class FileAndFolderSyncModule: ObservableObject, DroidLinkFeatureMo
     private let downloadsDir: URL
     private let photoBackupDir: URL
     private let photoIndexURL: URL
+    private let ancestorIndexURL: URL
     private var backedUpSha256Set: Set<String> = []
+    private var ancestorShaByPath: [String: String] = [:]
+    private var pendingCameraRollFetchTransferIds: [String: String] = [:]
     private var outgoingFileURLs: [String: URL] = [:]
     private var expectedIncomingOffers: [String: (deviceId: String, offer: FileOfferPayload, destURL: URL, isPhotoBackup: Bool)] = [:]
     private var fileServerListener: NWListener?
     private let ioQueue = DispatchQueue(label: "com.droidlink.macos.fileio", qos: .userInitiated)
 
-    public init(router: DroidLinkTransportRouter? = nil) {
+    public init(
+        router: DroidLinkTransportRouter? = nil,
+        downloadsDirectory: URL? = nil,
+        photoBackupDirectory: URL? = nil,
+        syncFolderURL: URL? = nil
+    ) {
         self.router = router
         let home = FileManager.default.homeDirectoryForCurrentUser
-        self.downloadsDir = home.appendingPathComponent("Downloads/DroidLink", isDirectory: true)
-        self.photoBackupDir = home.appendingPathComponent("Pictures/DroidLink Backup", isDirectory: true)
-        self.syncFolderURL = home.appendingPathComponent("Documents/DroidLink Sync", isDirectory: true)
-        self.photoIndexURL = photoBackupDir.appendingPathComponent(".backup-index.json")
+        self.downloadsDir = downloadsDirectory ?? home.appendingPathComponent("Downloads/DroidLink", isDirectory: true)
+        self.photoBackupDir = photoBackupDirectory ?? home.appendingPathComponent("Pictures/DroidLink Backup", isDirectory: true)
+        self.syncFolderURL = syncFolderURL ?? home.appendingPathComponent("Documents/DroidLink Sync", isDirectory: true)
+        self.photoIndexURL = self.photoBackupDir.appendingPathComponent(".backup-index.json")
+        self.ancestorIndexURL = self.syncFolderURL.appendingPathComponent(".delta-ancestors.json")
 
-        try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
-        try? FileManager.default.createDirectory(at: photoBackupDir, withIntermediateDirectories: true)
-        try? FileManager.default.createDirectory(at: syncFolderURL, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: self.downloadsDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: self.photoBackupDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: self.syncFolderURL, withIntermediateDirectories: true)
         loadPhotoBackupIndex()
+        loadAncestorIndex()
     }
 
     public func attach(router: DroidLinkTransportRouter) {
@@ -239,6 +270,159 @@ public final class FileAndFolderSyncModule: ObservableObject, DroidLinkFeatureMo
         }
     }
 
+    // MARK: - Rolling-Hash Delta Sync & Deterministic 3-Way Conflict Resolution (`FEAT-21`)
+
+    public func sendDeltaSignature(
+        forRelativePath relativePath: String,
+        syncRootId: String = "default_sync",
+        deviceId: String
+    ) async {
+        let localURL = safeSyncURL(for: relativePath)
+        guard let data = try? Data(contentsOf: localURL) else { return }
+        let modMs = Int64(((try? localURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()).timeIntervalSince1970 * 1000)
+        guard let sig = try? DeltaSyncEngine.computeSignature(
+            data: data,
+            relativePath: relativePath,
+            modifiedMs: modMs,
+            revisionId: "mac-\(modMs)"
+        ) else { return }
+        try? await router?.send(type: .deltaSig, payload: sig.toWirePayload(syncRootId: syncRootId), toDeviceId: deviceId)
+    }
+
+    public func recordSyncedAncestor(relativePath: String, sha256: String) {
+        ancestorShaByPath[relativePath] = sha256.lowercased()
+        persistAncestorIndex()
+    }
+
+    public func resolveDeltaConflict(
+        relativePath: String,
+        choice: DeltaConflictChoice,
+        deviceId: String? = nil
+    ) async {
+        guard let idx = pendingDeltaConflicts.firstIndex(where: { $0.relativePath == relativePath }) else { return }
+        let conflict = pendingDeltaConflicts.remove(at: idx)
+        let targetDevice = deviceId ?? (conflict.remoteDeviceId.isEmpty ? nil : conflict.remoteDeviceId)
+        let localURL = safeSyncURL(for: conflict.relativePath)
+
+        switch choice {
+        case .keepLocal:
+            if FileManager.default.fileExists(atPath: localURL.path), let targetDevice {
+                queueSingleFileOffer(url: localURL, relativePath: conflict.relativePath, toDeviceId: targetDevice, batchId: conflict.syncRootId)
+                let sha = await Self.computeFileSha256(url: localURL)
+                recordSyncedAncestor(relativePath: conflict.relativePath, sha256: sha)
+            }
+            lastDeltaSummary = "Conflict resolved (Keep Mac): \(conflict.relativePath)"
+
+        case .keepRemote:
+            if let targetDevice {
+                try? await router?.send(
+                    type: .folderSyncDiff,
+                    payload: FolderSyncDiffPayload(
+                        syncRootId: conflict.syncRootId,
+                        requestedPaths: [conflict.relativePath],
+                        deletePaths: []
+                    ),
+                    toDeviceId: targetDevice
+                )
+            }
+            lastDeltaSummary = "Conflict resolved (Keep Phone): \(conflict.relativePath)"
+
+        case .keepBoth:
+            if FileManager.default.fileExists(atPath: localURL.path) {
+                let copyRel = conflict.conflictCopyPath ?? DeltaSyncEngine.buildConflictCopyPath(
+                    relativePath: conflict.relativePath,
+                    remoteDeviceId: conflict.localDeviceId.isEmpty ? "mac" : conflict.localDeviceId,
+                    remoteModifiedMs: conflict.localModifiedMs
+                )
+                let copyURL = safeSyncURL(for: copyRel)
+                try? FileManager.default.createDirectory(at: copyURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                if FileManager.default.fileExists(atPath: copyURL.path) {
+                    try? FileManager.default.removeItem(at: copyURL)
+                }
+                try? FileManager.default.copyItem(at: localURL, to: copyURL)
+                if let targetDevice {
+                    queueSingleFileOffer(url: copyURL, relativePath: copyRel, toDeviceId: targetDevice, batchId: conflict.syncRootId)
+                    try? await router?.send(
+                        type: .folderSyncDiff,
+                        payload: FolderSyncDiffPayload(
+                            syncRootId: conflict.syncRootId,
+                            requestedPaths: [conflict.relativePath],
+                            deletePaths: []
+                        ),
+                        toDeviceId: targetDevice
+                    )
+                }
+            }
+            lastDeltaSummary = "Conflict resolved (Keep Both): \(conflict.relativePath)"
+        }
+    }
+
+    // MARK: - Instant Camera Roll Lazy Preview (`FEAT-21`)
+
+    public func requestCameraRollList(deviceId: String? = nil, limit: Int = 40) {
+        Task {
+            try? await router?.send(
+                type: .cameraRollList,
+                payload: CameraRollListPayload(limit: limit, includeVideos: true),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func requestCameraRollThumbnails(mediaIds: [String], deviceId: String? = nil) {
+        let missing = mediaIds.filter { cameraRollThumbnails[$0] == nil }
+        guard !missing.isEmpty else { return }
+        Task {
+            try? await router?.send(
+                type: .cameraRollThumb,
+                payload: CameraRollThumbPayload(mediaIds: Array(missing.prefix(24)), maxDimensionPx: 240, quality: 72),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    public func fetchCameraRollOriginal(mediaId: String, deviceId: String? = nil) {
+        Task {
+            try? await router?.send(
+                type: .cameraRollFetch,
+                payload: CameraRollFetchPayload(
+                    mediaId: mediaId,
+                    originalQuality: true,
+                    preferredTransferPort: Int(DroidLinkPorts.filePort)
+                ),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    // MARK: - Zero-ADB Wireless .apk Drag-and-Drop Installer (`FEAT-14`)
+
+    public func buildApkInstallRequest(fileURL: URL, transferId: String) async -> ApkInstallRequestPayload? {
+        guard fileURL.isFileURL, fileURL.pathExtension.lowercased() == "apk" else { return nil }
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              let sizeBytes = attrs[.size] as? Int64, sizeBytes > 0 else { return nil }
+        let sha = await Self.computeFileSha256(url: fileURL)
+        guard sha.count == 64 else { return nil }
+        return ApkInstallRequestPayload(
+            transferId: transferId,
+            fileName: fileURL.lastPathComponent,
+            packageName: nil,
+            sha256: sha,
+            sizeBytes: sizeBytes,
+            allowDowngrade: false
+        )
+    }
+
+    public func sendApkInstallRequest(_ request: ApkInstallRequestPayload, toDeviceId deviceId: String?) async {
+        apkInstallStatuses[request.installId] = ApkInstallStatusPayload(
+            installId: request.installId,
+            packageName: request.packageName,
+            state: "streaming",
+            errorMessage: nil
+        )
+        try? await router?.send(type: .apkInstallRequest, payload: request, toDeviceId: deviceId)
+    }
+
     // MARK: - DroidLinkFeatureModule
 
     public func handle(envelope: RawWireEnvelope) async {
@@ -328,11 +512,58 @@ public final class FileAndFolderSyncModule: ObservableObject, DroidLinkFeatureMo
         case .folderSyncDiff:
             guard let diff = try? envelope.decodePayload(FolderSyncDiffPayload.self) else { return }
             for relPath in diff.requestedPaths {
-                let localFile = syncFolderURL.appendingPathComponent(relPath)
+                let localFile = safeSyncURL(for: relPath)
                 if FileManager.default.fileExists(atPath: localFile.path) {
                     queueSingleFileOffer(url: localFile, relativePath: relPath, toDeviceId: devId, batchId: diff.syncRootId)
                 }
             }
+
+        case .deltaSig:
+            guard let remoteSig = try? envelope.decodePayload(DeltaSigPayload.self) else { return }
+            await handleIncomingDeltaSignature(remoteSig, fromDeviceId: devId)
+
+        case .deltaPatch:
+            guard let wirePatch = try? envelope.decodePayload(DeltaPatchPayload.self) else { return }
+            await handleIncomingDeltaPatch(wirePatch, fromDeviceId: devId)
+
+        case .deltaPatchAck:
+            guard let ack = try? envelope.decodePayload(DeltaPatchAckPayload.self) else { return }
+            if ack.success {
+                recordSyncedAncestor(relativePath: ack.relativePath, sha256: ack.verifiedSha256)
+                lastDeltaSummary = "Delta synced \(ack.relativePath)"
+            } else {
+                lastDeltaSummary = "Delta patch failed for \(ack.relativePath): \(ack.errorMessage ?? "mismatch")"
+            }
+
+        case .deltaConflict:
+            guard let conflict = try? envelope.decodePayload(DeltaConflictPayload.self) else { return }
+            upsertDeltaConflict(conflict)
+
+        case .cameraRollListResponse:
+            guard let resp = try? envelope.decodePayload(CameraRollListResponsePayload.self) else { return }
+            cameraRollItems = resp.items
+            let missingIds = resp.items.prefix(20).map(\.mediaId).filter { cameraRollThumbnails[$0] == nil }
+            if !missingIds.isEmpty {
+                requestCameraRollThumbnails(mediaIds: missingIds, deviceId: devId)
+            }
+
+        case .cameraRollThumbResponse:
+            guard let resp = try? envelope.decodePayload(CameraRollThumbResponsePayload.self) else { return }
+            for thumb in resp.thumbnails {
+                if let data = Data(base64Encoded: thumb.thumbnailBase64) {
+                    cameraRollThumbnails[thumb.mediaId] = data
+                }
+            }
+
+        case .cameraRollFetchResponse:
+            guard let resp = try? envelope.decodePayload(CameraRollFetchResponsePayload.self) else { return }
+            if resp.accepted, let transferId = resp.transferId {
+                pendingCameraRollFetchTransferIds[transferId] = resp.mediaId
+            }
+
+        case .apkInstallStatus:
+            guard let status = try? envelope.decodePayload(ApkInstallStatusPayload.self) else { return }
+            apkInstallStatuses[status.installId] = status
 
         case .openLink:
             guard let req = try? envelope.decodePayload(OpenLinkPayload.self) else { return }
@@ -446,6 +677,9 @@ public final class FileAndFolderSyncModule: ObservableObject, DroidLinkFeatureMo
 
                             Task { @MainActor in
                                 self.markTransferStatus(meta.offer.transferId, status: valid ? "completed" : "failed")
+                                if valid, let mediaId = self.pendingCameraRollFetchTransferIds.removeValue(forKey: meta.offer.transferId) {
+                                    self.fetchedCameraRollURLs[mediaId] = meta.destURL
+                                }
                                 if valid && meta.isPhotoBackup {
                                     self.backedUpSha256Set.insert(actualSha)
                                     self.backedUpPhotoCount = self.backedUpSha256Set.count
@@ -488,8 +722,32 @@ public final class FileAndFolderSyncModule: ObservableObject, DroidLinkFeatureMo
         var requestedFromPhone: [String] = []
         for rFile in remote.files where !rFile.deleted {
             if let lFile = localByPath[rFile.relativePath] {
-                if lFile.sha256 != rFile.sha256 && rFile.modifiedMs > lFile.modifiedMs {
-                    requestedFromPhone.append(rFile.relativePath)
+                if lFile.sha256.lowercased() == rFile.sha256.lowercased() {
+                    recordSyncedAncestor(relativePath: rFile.relativePath, sha256: lFile.sha256)
+                    continue
+                }
+                let report = DeltaSyncEngine.detectConflict(
+                    relativePath: rFile.relativePath,
+                    commonAncestorSha256: ancestorShaByPath[rFile.relativePath],
+                    localSha256: lFile.sha256,
+                    remoteSha256: rFile.sha256,
+                    localModifiedMs: lFile.modifiedMs,
+                    remoteModifiedMs: rFile.modifiedMs,
+                    localDeviceId: "mac",
+                    remoteDeviceId: deviceId
+                )
+                switch report.resolution {
+                case .identical:
+                    recordSyncedAncestor(relativePath: rFile.relativePath, sha256: lFile.sha256)
+                case .fastForwardLocal:
+                    await sendDeltaSignature(forRelativePath: rFile.relativePath, syncRootId: remote.syncRootId, deviceId: deviceId)
+                case .fastForwardRemote:
+                    let url = safeSyncURL(for: lFile.relativePath)
+                    queueSingleFileOffer(url: url, relativePath: lFile.relativePath, toDeviceId: deviceId, batchId: remote.syncRootId)
+                case .conflict:
+                    let payload = report.toWirePayload(syncRootId: remote.syncRootId)
+                    upsertDeltaConflict(payload)
+                    try? await router?.send(type: .deltaConflict, payload: payload, toDeviceId: deviceId)
                 }
             } else {
                 requestedFromPhone.append(rFile.relativePath)
@@ -508,13 +766,137 @@ public final class FileAndFolderSyncModule: ObservableObject, DroidLinkFeatureMo
             )
         }
 
-        // Push newer local files to phone
+        // Push local-only files to phone
         for lFile in localEntries where !lFile.deleted {
-            let rFile = remoteByPath[lFile.relativePath]
-            if rFile == nil || (rFile!.sha256 != lFile.sha256 && lFile.modifiedMs > rFile!.modifiedMs) {
-                let url = syncFolderURL.appendingPathComponent(lFile.relativePath)
+            if remoteByPath[lFile.relativePath] == nil {
+                let url = safeSyncURL(for: lFile.relativePath)
                 queueSingleFileOffer(url: url, relativePath: lFile.relativePath, toDeviceId: deviceId, batchId: remote.syncRootId)
             }
+        }
+    }
+
+    private func handleIncomingDeltaSignature(_ remoteSig: DeltaSigPayload, fromDeviceId deviceId: String) async {
+        let localURL = safeSyncURL(for: remoteSig.relativePath)
+        guard let localData = try? Data(contentsOf: localURL) else { return }
+        let localSha = DroidLinkCrypto.sha256Hex(localData, uppercase: false)
+        let localModMs = Int64(((try? localURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()).timeIntervalSince1970 * 1000)
+
+        let report = DeltaSyncEngine.detectConflict(
+            relativePath: remoteSig.relativePath,
+            commonAncestorSha256: ancestorShaByPath[remoteSig.relativePath],
+            localSha256: localSha,
+            remoteSha256: remoteSig.fileSha256,
+            localModifiedMs: localModMs,
+            remoteModifiedMs: remoteSig.modifiedMs,
+            localDeviceId: "mac",
+            remoteDeviceId: deviceId
+        )
+
+        if report.resolution == .conflict {
+            let payload = report.toWirePayload(syncRootId: remoteSig.syncRootId)
+            upsertDeltaConflict(payload)
+            try? await router?.send(type: .deltaConflict, payload: payload, toDeviceId: deviceId)
+            return
+        }
+        if report.resolution == .identical {
+            recordSyncedAncestor(relativePath: remoteSig.relativePath, sha256: localSha)
+            return
+        }
+
+        let baseSig = DeltaFileSignature.fromWirePayload(remoteSig)
+        let patch = DeltaSyncEngine.computePatch(
+            baseSignature: baseSig,
+            targetData: localData,
+            targetRevisionId: "mac-\(localModMs)"
+        )
+        lastDeltaSummary = "Sent delta for \(remoteSig.relativePath) (saved \(patch.savedBytes) B, sent \(patch.literalBytes) B)"
+        try? await router?.send(type: .deltaPatch, payload: patch.toWirePayload(syncRootId: remoteSig.syncRootId), toDeviceId: deviceId)
+    }
+
+    private func handleIncomingDeltaPatch(_ wirePatch: DeltaPatchPayload, fromDeviceId deviceId: String) async {
+        let localURL = safeSyncURL(for: wirePatch.relativePath)
+        let baseData = (try? Data(contentsOf: localURL)) ?? Data()
+        let localSha = DroidLinkCrypto.sha256Hex(baseData, uppercase: false)
+
+        if localSha != wirePatch.baseFileSha256.lowercased() {
+            let localModMs = Int64(((try? localURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? Date()).timeIntervalSince1970 * 1000)
+            let conflict = DeltaSyncEngine.detectConflict(
+                relativePath: wirePatch.relativePath,
+                commonAncestorSha256: ancestorShaByPath[wirePatch.relativePath],
+                localSha256: localSha,
+                remoteSha256: wirePatch.targetFileSha256,
+                localModifiedMs: localModMs,
+                remoteModifiedMs: Int64(Date().timeIntervalSince1970 * 1000),
+                localDeviceId: "mac",
+                remoteDeviceId: deviceId
+            ).toWirePayload(syncRootId: wirePatch.syncRootId)
+            upsertDeltaConflict(conflict)
+            try? await router?.send(type: .deltaConflict, payload: conflict, toDeviceId: deviceId)
+            return
+        }
+
+        do {
+            let patch = try DeltaPatch.fromWirePayload(wirePatch)
+            let reconstructed = try DeltaSyncEngine.applyPatch(patch, to: baseData)
+            try FileManager.default.createDirectory(at: localURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try reconstructed.write(to: localURL, options: [.atomic])
+            let verifiedSha = DroidLinkCrypto.sha256Hex(reconstructed, uppercase: false)
+            recordSyncedAncestor(relativePath: wirePatch.relativePath, sha256: verifiedSha)
+            lastDeltaSummary = "Applied delta patch to \(wirePatch.relativePath) (saved \(wirePatch.savedBytes) B)"
+            try? await router?.send(
+                type: .deltaPatchAck,
+                payload: DeltaPatchAckPayload(
+                    syncRootId: wirePatch.syncRootId,
+                    relativePath: wirePatch.relativePath,
+                    appliedRevisionId: wirePatch.targetRevisionId,
+                    verifiedSha256: verifiedSha,
+                    success: true,
+                    errorMessage: nil
+                ),
+                toDeviceId: deviceId
+            )
+        } catch {
+            try? await router?.send(
+                type: .deltaPatchAck,
+                payload: DeltaPatchAckPayload(
+                    syncRootId: wirePatch.syncRootId,
+                    relativePath: wirePatch.relativePath,
+                    appliedRevisionId: wirePatch.targetRevisionId,
+                    verifiedSha256: localSha,
+                    success: false,
+                    errorMessage: String(describing: error)
+                ),
+                toDeviceId: deviceId
+            )
+        }
+    }
+
+    private func upsertDeltaConflict(_ conflict: DeltaConflictPayload) {
+        if let idx = pendingDeltaConflicts.firstIndex(where: { $0.relativePath == conflict.relativePath }) {
+            pendingDeltaConflicts[idx] = conflict
+        } else {
+            pendingDeltaConflicts.insert(conflict, at: 0)
+        }
+        lastDeltaSummary = "Conflict detected on \(conflict.relativePath) — choose resolution"
+    }
+
+    private func safeSyncURL(for relativePath: String) -> URL {
+        let sanitized = relativePath
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            .replacingOccurrences(of: "..", with: "_")
+        return syncFolderURL.appendingPathComponent(sanitized)
+    }
+
+    private func loadAncestorIndex() {
+        if let data = try? Data(contentsOf: ancestorIndexURL),
+           let map = try? JSONDecoder().decode([String: String].self, from: data) {
+            ancestorShaByPath = map
+        }
+    }
+
+    private func persistAncestorIndex() {
+        if let data = try? JSONEncoder().encode(ancestorShaByPath) {
+            try? data.write(to: ancestorIndexURL, options: [.atomic])
         }
     }
 

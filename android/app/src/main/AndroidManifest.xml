@@ -66,6 +66,9 @@
     <!-- Do Not Disturb Sync -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
 
+    <!-- Zero-ADB User-Confirmed .apk Sideload Installer (PackageInstaller.Session) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
     <!-- Play-compliant visibility for user-installed launcher apps (Per-App Notification Filter) -->
     <queries>
         <intent>
@@ -254,6 +257,12 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/droidlink_widget_info" />
         </receiver>
+
+        <!-- v3.1.0 Zero-ADB Wireless .apk PackageInstaller Session Callback Receiver -->
+        <receiver
+            android:name="com.droidlink.app.installer.ApkInstallResultReceiver"
+            android:enabled="true"
+            android:exported="false" />
 
         <provider
             android:name="androidx.core.content.FileProvider"
