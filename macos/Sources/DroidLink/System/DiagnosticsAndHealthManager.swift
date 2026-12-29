@@ -269,7 +269,7 @@ public final class DiagnosticsAndHealthManager: ObservableObject, DroidLinkFeatu
 
     public init(
         router: DroidLinkTransportRouter? = nil,
-        circuitBreaker: ExtensionCircuitBreaker = ExtensionCircuitBreaker(),
+        circuitBreaker: ExtensionCircuitBreaker? = nil,
         accessibilityProbe: (() -> Bool)? = nil,
         screenRecordingProbe: (() -> Bool)? = nil,
         cameraExtensionStatusProvider: (() -> PermissionHealthLevel)? = nil,
@@ -279,7 +279,7 @@ public final class DiagnosticsAndHealthManager: ObservableObject, DroidLinkFeatu
         telemetryContextProvider: (() -> (Int, String, String, Bool, Int, Bool, Bool))? = nil
     ) {
         self.router = router
-        self.circuitBreaker = circuitBreaker
+        self.circuitBreaker = circuitBreaker ?? ExtensionCircuitBreaker()
         self.accessibilityProbe = accessibilityProbe ?? {
             #if os(macOS)
             return AXIsProcessTrusted()
