@@ -60,7 +60,15 @@ public final class DroidLinkAppState: ObservableObject {
         didSet { liveDictation.isEnabled = liveDictationActive }
     }
     @Published public var biometricConfirmationEnabled: Bool = true
-    @Published public var sudoUnlockEnabled: Bool = false
+    @Published public var sudoUnlockEnabled: Bool = false {
+        didSet {
+            if sudoUnlockEnabled {
+                biometricAuth.start()
+            } else {
+                biometricAuth.stop()
+            }
+        }
+    }
     @Published public var lastActionBanner: String?
 
     public let localDeviceId: String
@@ -108,6 +116,8 @@ public final class DroidLinkAppState: ObservableObject {
     public let webcamLiveControl: WebcamLiveControlClient
     public let bandwidthQos: BandwidthQosController
     public let liveDictation: LiveDictationReceiver
+    public let biometricAuth: BiometricAuthSocketServer
+    public let localIpcBridge: LocalIpcBridgeServer
 
     public init(
         localDeviceId: String = UserDefaults.standard.string(forKey: "droidlink.localDeviceId") ?? UUID().uuidString,
@@ -176,6 +186,8 @@ public final class DroidLinkAppState: ObservableObject {
         self.webcamLiveControl = WebcamLiveControlClient(router: engine)
         self.bandwidthQos = BandwidthQosController()
         self.liveDictation = LiveDictationReceiver()
+        self.biometricAuth = BiometricAuthSocketServer(router: engine)
+        self.localIpcBridge = LocalIpcBridgeServer(router: engine)
 
         self.webCompanion = LocalWebCompanionServer(
             clipboardModule: clipboard,
@@ -268,7 +280,9 @@ public final class DroidLinkAppState: ObservableObject {
             callAudioHelper,
             contextAutomation,
             webcamLiveControl,
-            liveDictation
+            liveDictation,
+            biometricAuth,
+            localIpcBridge
         ].forEach { engine.register(module: $0) }
 
         self.universalControl.targetDeviceIdProvider = { [weak self] in
@@ -331,6 +345,31 @@ public final class DroidLinkAppState: ObservableObject {
             }
         }
 
+        self.biometricAuth.targetDeviceIdProvider = { [weak self] in
+            self?.effectiveDeviceId
+        }
+        self.biometricAuth.peerCertificateProvider = { [weak self] devId in
+            guard let self, let rec = self.trustStore.device(for: devId),
+                  let der = BiometricAuthCrypto.parseCertificateDER(fromPEM: rec.certPem) else {
+                return nil
+            }
+            return BiometricAuthSocketServer.PeerCertificateMaterial(
+                deviceId: rec.deviceId,
+                certificateDER: der,
+                sha256Fingerprint: rec.certFingerprint
+            )
+        }
+        self.biometricAuth.proximitySnapshotProvider = { [weak self] maxAgeMs in
+            self?.proximityAutoLock.recentProximitySnapshot(maxAgeMs: maxAgeMs)
+        }
+        self.biometricAuth.onAuditEvent = { [weak self] category, summary, peerId in
+            self?.privacyShield.recordAudit(category: category, summary: summary, peerDeviceId: peerId)
+        }
+        self.localIpcBridge.serviceProvider = self
+        if LocalIpcActionRouter.shared.provider == nil {
+            LocalIpcActionRouter.shared.provider = self
+        }
+
         self.selectedDeviceId = trustStore.pairedDevices.first?.deviceId
         _ = self.diagnosticsHealth.refreshPermissionHealth()
     }
@@ -345,6 +384,10 @@ public final class DroidLinkAppState: ObservableObject {
         clipboard.startMonitoring()
         systemSync.startMonitoring()
         webCompanion.start()
+        localIpcBridge.start()
+        if sudoUnlockEnabled {
+            biometricAuth.start()
+        }
         contextAutomation.startObservingConferenceApps()
         instantHotspot.refreshWifiReachability()
         multiNetwork.refreshLocalInterfaces(publishToPeer: true)
@@ -481,6 +524,20 @@ public final class DroidLinkAppState: ObservableObject {
         lastActionBanner = "Session revoked and certificate pin removed"
     }
 
+    @discardableResult
+    public func launchSingleAppMirror(packageName: String, deviceId: String? = nil) -> Bool {
+        let targetId = deviceId ?? effectiveDeviceId
+        guard LocalIpcAllowlistValidator.isValidAndroidPackageName(packageName) else { return false }
+        lastActionBanner = "Single-App Mirror requested for \(packageName)"
+        zeroAdbMirror.startServerIfNeeded()
+        return localIpcBridge.sendSingleAppMirrorLaunch(
+            packageName: packageName,
+            toDeviceId: targetId,
+            fps: zeroAdbMirror.targetFps,
+            bitrateBps: zeroAdbMirror.bitrateBps
+        )
+    }
+
     public func transportPillText(for deviceId: String?) -> (label: String, isConnected: Bool, isUsb: Bool) {
         guard let id = deviceId, let state = reconnectEngine.connectionStates[id] else {
             return ("Offline", false, false)
@@ -494,6 +551,118 @@ public final class DroidLinkAppState: ObservableObject {
             return ("Re-Pair Needed", false, false)
         case .disconnected:
             return ("Searching…", false, false)
+        }
+    }
+}
+
+extension DroidLinkAppState: LocalIpcServiceProvider {
+    public func currentStatusSnapshot() -> LocalIpcStatusSnapshot {
+        let pill = transportPillText(for: effectiveDeviceId)
+        return LocalIpcStatusSnapshot(
+            version: "3.1.0",
+            connected: pill.isConnected,
+            peerName: activeContinuityPeerName,
+            peerDeviceId: effectiveDeviceId,
+            transport: pill.label,
+            mirrorActive: zeroAdbMirror.isStreaming || localIpcBridge.activeSingleAppMirror != nil,
+            singleAppPackage: localIpcBridge.activeSingleAppMirror?.packageName
+        )
+    }
+
+    public func searchContacts(query: String) -> [LocalIpcContactRecord] {
+        let devId = effectiveDeviceId ?? ""
+        let lowered = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var seen = Set<String>()
+        var results: [LocalIpcContactRecord] = []
+
+        for entry in smsAndCall.callHistoryByDevice[devId] ?? [] {
+            guard seen.insert(entry.phoneNumber).inserted else { continue }
+            let name = (entry.contactName?.isEmpty == false) ? entry.contactName! : entry.phoneNumber
+            if lowered.isEmpty || name.lowercased().contains(lowered) || entry.phoneNumber.lowercased().contains(lowered) {
+                results.append(LocalIpcContactRecord(name: name, phoneNumber: entry.phoneNumber))
+            }
+        }
+        for thread in smsAndCall.threadsByDevice[devId] ?? [] {
+            let addr = thread.addresses.first ?? thread.threadId
+            guard seen.insert(addr).inserted else { continue }
+            let name = (thread.contactName?.isEmpty == false) ? thread.contactName! : addr
+            if lowered.isEmpty || name.lowercased().contains(lowered) || addr.lowercased().contains(lowered) || thread.snippet.lowercased().contains(lowered) {
+                results.append(LocalIpcContactRecord(name: name, phoneNumber: addr, snippet: thread.snippet))
+            }
+        }
+        return results
+    }
+
+    public func recentClipboardItems(limit: Int) -> [LocalIpcClipboardRecord] {
+        clipboard.history.prefix(max(1, limit)).compactMap { item in
+            let preview = (item.text ?? "[Image/File]").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !preview.isEmpty else { return nil }
+            return LocalIpcClipboardRecord(entryId: item.entryId, preview: preview, mimeType: item.mimeType)
+        }
+    }
+
+    public func installedAndroidApps(query: String?) -> [LocalIpcAppRecord] {
+        let devId = effectiveDeviceId ?? ""
+        let lowered = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return (notifications.installedAppsByDevice[devId] ?? []).compactMap { app in
+            if !lowered.isEmpty && !app.appName.lowercased().contains(lowered) && !app.packageName.lowercased().contains(lowered) {
+                return nil
+            }
+            return LocalIpcAppRecord(packageName: app.packageName, appName: app.appName)
+        }
+    }
+
+    public func placeCall(phoneNumber: String) -> Bool {
+        smsAndCall.dial(deviceId: effectiveDeviceId, phoneNumber: phoneNumber, confirmed: true)
+        return true
+    }
+
+    public func sendSms(phoneNumber: String, body: String) -> Bool {
+        smsAndCall.sendSms(deviceId: effectiveDeviceId, address: phoneNumber, body: body)
+        return true
+    }
+
+    public func sendLocalFile(url: URL) -> Bool {
+        sendOrQueueFiles([url], deviceId: effectiveDeviceId)
+        return true
+    }
+
+    public func launchMirror(appPackage: String?) -> Bool {
+        if let pkg = appPackage, !pkg.isEmpty {
+            return launchSingleAppMirror(packageName: pkg, deviceId: effectiveDeviceId)
+        }
+        zeroAdbMirror.startMirrorSession(deviceId: effectiveDeviceId)
+        return true
+    }
+
+    public func performQuickAction(_ action: LocalIpcQuickAction) -> String {
+        switch action {
+        case .lockMac:
+            MacScreenLockExecutor.lockScreenNow()
+            return "Mac screen locked."
+        case .ringPhone:
+            findMyPhone.ringPhone(deviceId: effectiveDeviceId)
+            return "Ringing paired Android phone."
+        case .scanDocument:
+            triggerDocumentScanFromPhone()
+            return "Document Scanner launched on Android."
+        case .toggleBlackout:
+            let next = !privacyShield.mirrorPrivacyBlackoutActive
+            privacyShield.setMirrorPrivacyBlackout(enabled: next, blurLocally: true, deviceId: effectiveDeviceId)
+            return next ? "Mirroring Privacy Blackout enabled." : "Mirroring Privacy Blackout disabled."
+        case .sendClipboard:
+            if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+                let payload = ClipboardPushPayload(mimeType: "text/plain", text: text, sourceApp: "DroidLink IPC")
+                clipboard.copyItemToMacClipboard(payload, alsoPushToPhone: true)
+                return "Pushed Mac clipboard to Android."
+            }
+            return "Mac clipboard is empty."
+        case .toggleHotspot:
+            toggleInstantHotspot()
+            return instantHotspotRequested ? "Instant Hotspot requested." : "Instant Hotspot standby."
+        case .refreshApps:
+            notifications.requestInstalledApps(fromDeviceId: effectiveDeviceId, includeIcons: false)
+            return "Refreshing installed Android app list."
         }
     }
 }

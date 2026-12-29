@@ -15,7 +15,8 @@ let package = Package(
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "DroidLink", targets: ["DroidLink"])
+        .executable(name: "DroidLink", targets: ["DroidLink"]),
+        .executable(name: "droidlink-cli", targets: ["droidlink-cli"])
     ],
     dependencies: [
         .package(path: "../DroidLinkCore")
@@ -30,6 +31,10 @@ let package = Package(
             linkerSettings: [
                 .linkedLibrary("sqlite3")
             ]
+        ),
+        .executableTarget(
+            name: "droidlink-cli",
+            path: "Sources/DroidLinkCLI"
         ),
         .testTarget(
             name: "DroidLinkTests",

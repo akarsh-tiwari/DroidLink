@@ -53,4 +53,19 @@
     <string name="voice_dictation_start">Dictate to Mac</string>
     <string name="voice_dictation_stop">Stop Dictation</string>
     <string name="voice_dictation_offline_only">On-device speech recognition (zero cloud upload)</string>
+    <string name="remote_auth_title">Approve Mac Authentication</string>
+    <string name="remote_auth_biometric_unavailable">Strong biometric authentication is unavailable on this device.</string>
+    <string name="remote_auth_cancel">Cancel</string>
+    <string name="remote_auth_canceled">Biometric verification canceled.</string>
+    <string name="remote_auth_retry">Biometric check did not match. Try again or deny.</string>
+    <string name="remote_auth_no_active_request">No active Mac authentication request.</string>
+    <string name="remote_auth_close">Close</string>
+    <string name="remote_auth_kind_sudo">Mac sudo Request</string>
+    <string name="remote_auth_kind_ssh">Mac SSH Key Request</string>
+    <string name="remote_auth_host_label">Mac Host</string>
+    <string name="remote_auth_user_label">Account</string>
+    <string name="remote_auth_command_label">Command / Key Context</string>
+    <string name="remote_auth_security_footnote">Hardware-backed ECDSA P-256 signature bound strictly to this 30-second single-use nonce over mTLS 1.3.</string>
+    <string name="remote_auth_deny">Deny</string>
+    <string name="remote_auth_approve">Approve</string>
 </resources>

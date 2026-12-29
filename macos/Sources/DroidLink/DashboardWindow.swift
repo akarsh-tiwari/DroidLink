@@ -153,82 +153,7 @@ public struct CommandPaletteView: View {
     }
 
     private var allItems: [CommandPaletteItem] {
-        var results: [CommandPaletteItem] = [
-            CommandPaletteItem(id: "act.mirror", category: .quickAction, title: "Toggle Zero-ADB Screen Mirror", subtitle: "mTLS H.264 mirror stream", sfSymbol: "iphone.and.arrow.forward", badge: "Mirror"),
-            CommandPaletteItem(id: "act.blackout", category: .quickAction, title: "Toggle Privacy Blackout Shield", subtitle: "Blank phone screen for banking/passwords", sfSymbol: "eye.slash.fill", badge: "Privacy"),
-            CommandPaletteItem(id: "act.send_files", category: .quickAction, title: "Send Files or .apk Installer…", subtitle: "6-stream parallel SHA-256 transfer", sfSymbol: "arrow.up.doc.fill", badge: "Transfer"),
-            CommandPaletteItem(id: "act.hotspot", category: .quickAction, title: "Toggle Instant Hotspot Bridge", subtitle: "Direct local Wi-Fi handoff", sfSymbol: "personalhotspot", badge: "Network"),
-            CommandPaletteItem(id: "act.find_phone", category: .quickAction, title: "Ring / Find My Phone", subtitle: "Override silent mode & flash torch", sfSymbol: "bell.and.waves.left.and.right.fill", badge: "Alert"),
-            CommandPaletteItem(id: "act.export_diag", category: .quickAction, title: "Export Redacted Diagnostic Bundle", subtitle: "Privacy-safe JSON bundle to ~/Downloads", sfSymbol: "doc.badge.gearshape", badge: "Health"),
-            CommandPaletteItem(id: "act.nav_overview", category: .quickAction, title: "Go to Overview", subtitle: "Bento Dashboard & live RTT", sfSymbol: "square.grid.2x2.fill", badge: "⌘1"),
-            CommandPaletteItem(id: "act.nav_files", category: .quickAction, title: "Go to Files & Sync", subtitle: "Parallel transfers, Delta Sync & Camera Roll", sfSymbol: "folder.badge.gearshape", badge: "⌘2"),
-            CommandPaletteItem(id: "act.nav_mirror", category: .quickAction, title: "Go to Mirror & AV", subtitle: "Webcam, Virtual Mic, Reverse Audio, OCR", sfSymbol: "iphone.gen3.radiowaves.left.and.right", badge: "⌘3"),
-            CommandPaletteItem(id: "act.nav_input", category: .quickAction, title: "Go to Input & Control", subtitle: "Trackpad, Macro Deck & Universal Control", sfSymbol: "hand.point.up.left.and.text.fill", badge: "⌘4"),
-            CommandPaletteItem(id: "act.nav_security", category: .quickAction, title: "Go to Security & Health", subtitle: "Permissions, Audit Log & Offline License", sfSymbol: "checkmark.shield.fill", badge: "⌘5")
-        ]
-
-        // Contacts from Call History & SMS Threads (Call / SMS)
-        var seenContacts = Set<String>()
-        for entry in (appState.smsAndCall.callHistoryByDevice[deviceId] ?? []).prefix(12) {
-            let key = entry.phoneNumber
-            if seenContacts.insert(key).inserted {
-                let label = (entry.contactName?.isEmpty == false) ? entry.contactName! : entry.phoneNumber
-                results.append(CommandPaletteItem(
-                    id: "contact.call.\(entry.phoneNumber)",
-                    category: .contact,
-                    title: "Call \(label)",
-                    subtitle: "\(entry.phoneNumber) · Place call via paired Android",
-                    sfSymbol: "phone.fill",
-                    badge: "Call"
-                ))
-            }
-        }
-        for thread in (appState.smsAndCall.threadsByDevice[deviceId] ?? []).prefix(10) {
-            let primaryAddress = thread.addresses.first ?? thread.threadId
-            let label = (thread.contactName?.isEmpty == false) ? thread.contactName! : primaryAddress
-            results.append(CommandPaletteItem(
-                id: "contact.sms.\(primaryAddress)",
-                category: .contact,
-                title: "SMS \(label)",
-                subtitle: thread.snippet.isEmpty ? primaryAddress : thread.snippet,
-                sfSymbol: "message.fill",
-                badge: "SMS"
-            ))
-        }
-
-        // Clipboard History
-        for item in appState.clipboard.history.prefix(10) {
-            let preview = (item.text ?? "[Image/File]").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !preview.isEmpty else { continue }
-            results.append(CommandPaletteItem(
-                id: "clip.\(item.entryId)",
-                category: .clipboard,
-                title: String(preview.prefix(64)),
-                subtitle: "Copy & push to Universal Clipboard",
-                sfSymbol: "doc.on.clipboard",
-                badge: "Copy"
-            ))
-        }
-
-        // Installed Android Apps
-        for app in (appState.notifications.installedAppsByDevice[deviceId] ?? []).prefix(16) {
-            results.append(CommandPaletteItem(
-                id: "app.\(app.packageName)",
-                category: .app,
-                title: app.appName,
-                subtitle: "\(app.packageName) · Launch Single-App Mirror",
-                sfSymbol: "app.fill",
-                badge: "Mirror"
-            ))
-        }
-
-        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !trimmed.isEmpty else { return results }
-        return results.filter {
-            $0.title.lowercased().contains(trimmed)
-                || $0.subtitle.lowercased().contains(trimmed)
-                || $0.category.rawValue.lowercased().contains(trimmed)
-        }
+        appState.localIpcBridge.liveSearchItems(query: query)
     }
 
     public var body: some View {
@@ -390,6 +315,10 @@ public struct CommandPaletteView: View {
             appState.toggleInstantHotspot()
         case "act.find_phone":
             appState.findMyPhone.ringPhone(deviceId: deviceId.isEmpty ? nil : deviceId)
+        case "act.scan_doc":
+            appState.triggerDocumentScanFromPhone()
+        case "act.lock_mac":
+            MacScreenLockExecutor.lockScreenNow()
         case "act.export_diag":
             _ = try? appState.diagnosticsHealth.exportLocalDiagnosticBundle()
             onNavigate(.securityAndHealth)
@@ -411,8 +340,7 @@ public struct CommandPaletteView: View {
                 }
             } else if item.id.hasPrefix("app.") {
                 let pkg = String(item.id.dropFirst("app.".count))
-                appState.lastActionBanner = "Single-App Mirror requested for \(pkg)"
-                appState.zeroAdbMirror.startMirrorSession(deviceId: deviceId.isEmpty ? nil : deviceId)
+                _ = appState.launchSingleAppMirror(packageName: pkg, deviceId: deviceId.isEmpty ? nil : deviceId)
                 onNavigate(.mirrorAndAv)
             }
         }
@@ -2135,6 +2063,9 @@ public struct DashboardWindowView: View {
                                     .font(.caption)
                                 Toggle("sudo / SSH Touch/Phone Approval Bridge", isOn: $appState.sudoUnlockEnabled)
                                     .font(.caption)
+                                Text(appState.biometricAuth.lastStatusMessage)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
 
                                 Divider().overlay(ContinuityTheme.hairlineBorder)
 

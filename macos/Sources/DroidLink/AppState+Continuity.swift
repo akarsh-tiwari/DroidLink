@@ -148,6 +148,30 @@ extension AppState {
         }
         contextAutomation.startObservingConferenceApps()
         instantHotspot.refreshWifiReachability()
+        // [FEAT-8] & [FEAT-9] Wire Biometric sudo/SSH socket bridge & Local IPC / AppIntents service.
+        biometricAuthServer.targetDeviceIdProvider = { [weak self] in
+            self?.activeContinuityDevice?.deviceId
+        }
+        biometricAuthServer.peerCertificateProvider = { [weak self] devId in
+            guard let self, let rec = self.trustStore.device(for: devId),
+                  let der = BiometricAuthCrypto.parseCertificateDER(fromPEM: rec.certPem) else {
+                return nil
+            }
+            return BiometricAuthSocketServer.PeerCertificateMaterial(
+                deviceId: rec.deviceId,
+                certificateDER: der,
+                sha256Fingerprint: rec.certFingerprint
+            )
+        }
+        biometricAuthServer.proximitySnapshotProvider = { [weak self] maxAgeMs in
+            self?.proximityAutoLockManager.recentProximitySnapshot(maxAgeMs: maxAgeMs)
+        }
+        biometricAuthServer.onAuditEvent = { [weak self] category, summary, peerId in
+            self?.privacyShield.recordAudit(category: category, summary: summary, peerDeviceId: peerId)
+        }
+        localIpcBridge.serviceProvider = self
+        LocalIpcActionRouter.shared.provider = self
+        localIpcBridge.start()
         if bleProximityEnabled {
             bleProximityEngine.start()
         }
@@ -821,6 +845,12 @@ extension AppState {
                 }
                 if s.liveDictation.handledTypes.contains(envelope.type) {
                     await s.liveDictation.handle(envelope: envelope)
+                }
+                if s.biometricAuthServer.handledTypes.contains(envelope.type) {
+                    await s.biometricAuthServer.handle(envelope: envelope)
+                }
+                if s.localIpcBridge.handledTypes.contains(envelope.type) {
+                    await s.localIpcBridge.handle(envelope: envelope)
                 }
                 if envelope.type == .fsListResponse,
                    let vfsResp = try? envelope.decodePayload(FsListResponsePayload.self),
@@ -1746,3 +1776,130 @@ struct AirDropThumbnailBadge: View {
         return "doc.on.doc"
     }
 }
+
+// MARK: - Local IPC & AppIntents Provider (`[FEAT-9]`)
+
+extension AppState: LocalIpcServiceProvider {
+    public func currentStatusSnapshot() -> LocalIpcStatusSnapshot {
+        LocalIpcStatusSnapshot(
+            version: Self.appVersion,
+            connected: continuityConnected,
+            peerName: activeContinuityPeerName,
+            peerDeviceId: activeContinuityDevice?.deviceId,
+            transport: transportBadgeText,
+            mirrorActive: isMirroring || zeroAdbMirror.isStreaming || localIpcBridge.activeSingleAppMirror != nil,
+            singleAppPackage: localIpcBridge.activeSingleAppMirror?.packageName
+        )
+    }
+
+    public func searchContacts(query: String) -> [LocalIpcContactRecord] {
+        let devId = activeContinuityDevice?.deviceId ?? ""
+        let lowered = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        var seen = Set<String>()
+        var results: [LocalIpcContactRecord] = []
+
+        for entry in smsAndCallV2.callHistoryByDevice[devId] ?? [] {
+            guard seen.insert(entry.phoneNumber).inserted else { continue }
+            let name = (entry.contactName?.isEmpty == false) ? entry.contactName! : entry.phoneNumber
+            if lowered.isEmpty || name.lowercased().contains(lowered) || entry.phoneNumber.lowercased().contains(lowered) {
+                results.append(LocalIpcContactRecord(name: name, phoneNumber: entry.phoneNumber))
+            }
+        }
+        for thread in smsAndCallV2.threadsByDevice[devId] ?? [] {
+            let addr = thread.addresses.first ?? thread.threadId
+            guard seen.insert(addr).inserted else { continue }
+            let name = (thread.contactName?.isEmpty == false) ? thread.contactName! : addr
+            if lowered.isEmpty || name.lowercased().contains(lowered) || addr.lowercased().contains(lowered) || thread.snippet.lowercased().contains(lowered) {
+                results.append(LocalIpcContactRecord(name: name, phoneNumber: addr, snippet: thread.snippet))
+            }
+        }
+        return results
+    }
+
+    public func recentClipboardItems(limit: Int) -> [LocalIpcClipboardRecord] {
+        clipboardV2.history.prefix(max(1, limit)).compactMap { item in
+            let preview = (item.text ?? "[Image/File]").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !preview.isEmpty else { return nil }
+            return LocalIpcClipboardRecord(entryId: item.entryId, preview: preview, mimeType: item.mimeType)
+        }
+    }
+
+    public func installedAndroidApps(query: String?) -> [LocalIpcAppRecord] {
+        let devId = activeContinuityDevice?.deviceId ?? ""
+        let lowered = query?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return (notificationSyncV2.installedAppsByDevice[devId] ?? []).compactMap { app in
+            if !lowered.isEmpty && !app.appName.lowercased().contains(lowered) && !app.packageName.lowercased().contains(lowered) {
+                return nil
+            }
+            return LocalIpcAppRecord(packageName: app.packageName, appName: app.appName)
+        }
+    }
+
+    public func placeCall(phoneNumber: String) -> Bool {
+        smsAndCallV2.dial(deviceId: activeContinuityDevice?.deviceId, phoneNumber: phoneNumber, confirmed: true)
+        return true
+    }
+
+    public func sendSms(phoneNumber: String, body: String) -> Bool {
+        smsAndCallV2.sendSms(deviceId: activeContinuityDevice?.deviceId, address: phoneNumber, body: body)
+        return true
+    }
+
+    public func sendLocalFile(url: URL) -> Bool {
+        sendFilesViaContinuity([url])
+        return true
+    }
+
+    public func launchMirror(appPackage: String?) -> Bool {
+        let devId = activeContinuityDevice?.deviceId
+        if let pkg = appPackage, !pkg.isEmpty {
+            let launched = localIpcBridge.sendSingleAppMirrorLaunch(packageName: pkg, toDeviceId: devId)
+            if launched {
+                mirrorZeroAdb()
+            }
+            return launched
+        }
+        mirrorZeroAdb()
+        return true
+    }
+
+    public func performQuickAction(_ action: LocalIpcQuickAction) -> String {
+        let devId = activeContinuityDevice?.deviceId
+        switch action {
+        case .lockMac:
+            MacScreenLockExecutor.lockScreenNow()
+            return "Mac screen locked."
+        case .ringPhone:
+            Task {
+                try? await v2TransportRouter.send(
+                    type: .findPhoneRing,
+                    payload: FindPhoneRingPayload(
+                        durationSeconds: 60,
+                        maxVolume: true,
+                        flashTorch: true,
+                        message: "Ring triggered from Mac via DroidLink"
+                    ),
+                    toDeviceId: devId
+                )
+            }
+            return "Ringing paired Android phone."
+        case .scanDocument:
+            _ = continuityScanner.triggerDocumentScan(deviceId: devId)
+            return "Document Scanner launched on Android."
+        case .toggleBlackout:
+            let next = !privacyShield.mirrorPrivacyBlackoutActive
+            privacyShield.setMirrorPrivacyBlackout(enabled: next, blurLocally: true, deviceId: devId)
+            return next ? "Mirroring Privacy Blackout enabled." : "Mirroring Privacy Blackout disabled."
+        case .sendClipboard:
+            sendClipboardOneTap()
+            return "Pushed Mac clipboard to Android."
+        case .toggleHotspot:
+            instantHotspot.requestConnectToHotspot(deviceId: devId, peerName: activeContinuityPeerName)
+            return "Instant Hotspot requested."
+        case .refreshApps:
+            notificationSyncV2.requestInstalledApps(fromDeviceId: devId, includeIcons: false)
+            return "Refreshing installed Android app list."
+        }
+    }
+}
+

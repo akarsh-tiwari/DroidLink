@@ -1,0 +1,91 @@
+#!/bin/bash
+# Built with DroidLink by Vaibhav Tripathi.
+#
+# droidlink-ssh-askpass — Opt-in SSH_ASKPASS bridge for DroidLink v3.1.0 ([FEAT-8]).
+# Requests hardware-backed Android fingerprint approval over the local 0600 UID-verified
+# Unix-domain socket (~/Library/Application Support/DroidLink/auth.sock).
+#
+# SAFE FALLBACK GUARANTEE:
+# If DroidLink is not running, the phone is disconnected, or approval is denied/timed out,
+# this script exits cleanly with status 1 so OpenSSH falls back to standard password/key
+# prompting and NEVER locks you out of SSH.
+
+set -euo pipefail
+
+PROMPT_TEXT="${1:-SSH key authorization}"
+SOCK_PATH="${DROIDLINK_AUTH_SOCK:-$HOME/Library/Application Support/DroidLink/auth.sock}"
+KEYCHAIN_SERVICE="${DROIDLINK_SSH_KEYCHAIN_SERVICE:-com.droidlink.ssh.askpass}"
+KEYCHAIN_ACCOUNT="${DROIDLINK_SSH_KEYCHAIN_ACCOUNT:-$USER}"
+
+if [ ! -S "$SOCK_PATH" ] || [ ! -O "$SOCK_PATH" ]; then
+    exit 1
+fi
+
+PERM="$(stat -f '%Lp' "$SOCK_PATH" 2>/dev/null || echo "")"
+if [ "$PERM" != "600" ]; then
+    echo "droidlink-ssh-askpass: refusing insecure socket permissions ($PERM)" >&2
+    exit 1
+fi
+
+APPROVED="$(python3 - "$SOCK_PATH" "$PROMPT_TEXT" <<'PYEOF'
+import json
+import os
+import socket
+import sys
+
+sock_path = sys.argv[1]
+prompt_text = sys.argv[2][:220]
+
+payload = {
+    "kind": "ssh",
+    "commandSummary": prompt_text,
+    "hostName": socket.gethostname(),
+    "userName": os.environ.get("USER", ""),
+}
+
+s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+s.settimeout(33.0)
+try:
+    s.connect(sock_path)
+    s.sendall((json.dumps(payload) + "\n").encode("utf-8"))
+    chunks = []
+    while True:
+        chunk = s.recv(4096)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        if b"\n" in chunk:
+            break
+    raw = b"".join(chunks).split(b"\n", 1)[0]
+    resp = json.loads(raw.decode("utf-8"))
+    if resp.get("approved") is True:
+        print("APPROVED")
+        sys.exit(0)
+    sys.exit(1)
+except Exception:
+    sys.exit(1)
+finally:
+    s.close()
+PYEOF
+)" || exit 1
+
+if [ "$APPROVED" != "APPROVED" ]; then
+    exit 1
+fi
+
+# For OpenSSH yes/no confirmation prompts (SSH_ASKPASS_REQUIRE=prefer with confirm-on-use keys),
+# output "yes"; for passphrase prompts, retrieve the user's opt-in macOS Keychain secret if present.
+case "$PROMPT_TEXT" in
+    *"(yes/no"*|*"Allow use of key"*|*"confirm"*)
+        printf 'yes\n'
+        exit 0
+        ;;
+    *)
+        if SECRET="$(security find-generic-password -s "$KEYCHAIN_SERVICE" -a "$KEYCHAIN_ACCOUNT" -w 2>/dev/null)"; then
+            printf '%s\n' "$SECRET"
+            exit 0
+        fi
+        # No Keychain passphrase stored; exit non-zero so ssh prompts interactively.
+        exit 1
+        ;;
+esac

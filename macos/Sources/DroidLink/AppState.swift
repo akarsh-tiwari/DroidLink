@@ -232,6 +232,8 @@ final class AppState: ObservableObject {
     lazy var webcamLiveControl = WebcamLiveControlClient(router: v2TransportRouter)
     let bandwidthQos = BandwidthQosController()
     let liveDictation = LiveDictationReceiver()
+    lazy var biometricAuthServer = BiometricAuthSocketServer(router: v2TransportRouter)
+    lazy var localIpcBridge = LocalIpcBridgeServer(router: v2TransportRouter)
     lazy var discovery = DroidLinkDiscovery(localDeviceId: keychain.localDeviceId)
 
     var mirroredSerial: String?
@@ -819,6 +821,8 @@ final class AppState: ObservableObject {
         universalControl.stop(notifyPeer: false)
         sidecarDisplay.stopSession(notifyPeer: false)
         contextAutomation.stopObservingConferenceApps()
+        biometricAuthServer.stop()
+        localIpcBridge.stop()
         ActiveCallHudPanelController.shared.dismiss()
         discovery.stop()
         transferEngine.stop()

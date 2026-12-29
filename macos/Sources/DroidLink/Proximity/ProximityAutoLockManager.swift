@@ -151,6 +151,18 @@ public struct ProximityLockTransition: Equatable, Sendable {
     public let awayCountdownSeconds: Int
 }
 
+public struct ProximityRssiSnapshot: Equatable, Sendable {
+    public let peerDeviceId: String?
+    public let filteredRssiDbm: Double
+    public let updatedAtMs: Int64
+
+    public init(peerDeviceId: String?, filteredRssiDbm: Double, updatedAtMs: Int64) {
+        self.peerDeviceId = peerDeviceId
+        self.filteredRssiDbm = filteredRssiDbm
+        self.updatedAtMs = updatedAtMs
+    }
+}
+
 /// Deterministic BLE Proximity Auto-Lock & Auto-Unlock state machine matching Android byte-for-byte.
 public final class ProximityLockStateMachine: @unchecked Sendable {
     private let lock = NSLock()
@@ -527,6 +539,7 @@ public final class ProximityAutoLockManager: ObservableObject, DroidLinkFeatureM
     private let stateMachine: ProximityLockStateMachine
 
     private var activePeerDeviceId: String?
+    private var lastRssiUpdatedAtMs: Int64?
     private var pendingChallenge: ProximityUnlockChallengePayload?
     private var consumedChallengeIds = Set<String>()
     private var evalTimer: Timer?
@@ -594,7 +607,37 @@ public final class ProximityAutoLockManager: ObservableObject, DroidLinkFeatureM
         rawRssiDbm = rssiDbm
         let filtered = kalmanFilter.update(rawRssiDbm: rssiDbm)
         filteredRssiDbm = filtered
+        lastRssiUpdatedAtMs = nowMs
         evaluateStateMachine(filteredRssi: filtered, nowMs: nowMs)
+    }
+
+    /// `[FEAT-8]` Returns a fresh verified BLE RSSI snapshot when observed within `maxAgeMs`.
+    public func recentProximitySnapshot(
+        maxAgeMs: Int64 = 15_000,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> ProximityRssiSnapshot? {
+        guard let rssi = filteredRssiDbm,
+              let updatedAt = lastRssiUpdatedAtMs,
+              (nowMs - updatedAt) <= max(1_000, maxAgeMs) else {
+            return nil
+        }
+        return ProximityRssiSnapshot(
+            peerDeviceId: activePeerDeviceId,
+            filteredRssiDbm: rssi,
+            updatedAtMs: updatedAt
+        )
+    }
+
+    /// `[FEAT-8]` Checks whether the paired phone was recently seen at or above `minRssiDbm`.
+    public func meetsProximityThreshold(
+        minRssiDbm: Double = -68.0,
+        maxAgeMs: Int64 = 15_000,
+        nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
+    ) -> Bool {
+        guard let snap = recentProximitySnapshot(maxAgeMs: maxAgeMs, nowMs: nowMs) else {
+            return false
+        }
+        return snap.filteredRssiDbm >= minRssiDbm
     }
 
     public func handle(envelope: RawWireEnvelope) async {

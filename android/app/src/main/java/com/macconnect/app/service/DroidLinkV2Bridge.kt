@@ -20,6 +20,7 @@ import com.droidlink.app.input.VoiceDictationSender
 import com.droidlink.app.input.WirelessTrackpadClient
 import com.droidlink.app.installer.WirelessApkInstallerModule
 import com.droidlink.app.mirror.DroidLinkAccessibilityService
+import com.droidlink.app.mirror.SingleAppMirrorLauncher
 import com.droidlink.app.mirror.ZeroAdbMirrorModule
 import com.droidlink.app.network.MultiNetworkTransportManager
 import com.droidlink.app.ocr.OnDeviceOcrModule
@@ -44,6 +45,7 @@ import com.droidlink.app.proximity.ProximityHandoffPayloadDescriptor
 import com.droidlink.app.proximity.ProximityPeerCandidate
 import com.droidlink.app.scanner.DocumentScannerModule
 import com.droidlink.app.security.PrivacyShieldEngine
+import com.droidlink.app.security.RemoteAuthChallengeHandler
 import com.droidlink.app.sync.OfflineQueueEngine
 import com.droidlink.app.system.SystemSyncModule
 import com.droidlink.app.system.VirtualAvBridge
@@ -442,6 +444,39 @@ class DroidLinkV2Bridge(
         router = router
     )
 
+    val remoteAuth = RemoteAuthChallengeHandler(
+        context = appContext,
+        router = router,
+        privateKeyProvider = { identityStore.createKeyManager().getPrivateKey(null) },
+        certificateFingerprintProvider = { identityStore.certificateFingerprint },
+        onAuditEvent = { eventType, actor, details ->
+            privacyShield.recordAuditEvent(
+                eventType = eventType,
+                actor = actor,
+                details = details
+            )
+        }
+    )
+
+    val singleAppMirrorLauncher = SingleAppMirrorLauncher(
+        context = appContext,
+        router = router,
+        isSensitivePackage = { pkg -> privacyShield.isSensitivePackage(pkg) },
+        onRequestMirrorSession = { cfg, requestedBy ->
+            zeroAdbMirror.requestMirrorFromSingleApp(
+                config = cfg,
+                requestedByDeviceId = requestedBy
+            )
+        },
+        onAuditEvent = { eventType, actor, details ->
+            privacyShield.recordAuditEvent(
+                eventType = eventType,
+                actor = actor,
+                details = details
+            )
+        }
+    )
+
     private val modules: List<DroidLinkFeatureModule> = listOf(
         notificationSync,
         smsAndCall,
@@ -475,7 +510,9 @@ class DroidLinkV2Bridge(
         instantHotspot,
         documentScanner,
         contextAutomation,
-        webcamLiveControl
+        webcamLiveControl,
+        remoteAuth,
+        singleAppMirrorLauncher
     )
 
     @Volatile

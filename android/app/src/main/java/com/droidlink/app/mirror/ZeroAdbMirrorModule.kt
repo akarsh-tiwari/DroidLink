@@ -113,6 +113,37 @@ class ZeroAdbMirrorModule(
         _pendingStartRequest.value = null
     }
 
+    /**
+     * Coordinates a Single-App Mirror launch request (`[FEAT-9]`) with the Zero-ADB Mirror session.
+     * If a mirror stream is already active, updates its target FPS/bitrate in place; otherwise
+     * surfaces a pending MediaProjection request for one-tap user consent.
+     */
+    fun requestMirrorFromSingleApp(
+        config: MirrorStartPayload,
+        requestedByDeviceId: String
+    ) {
+        if (streamState.value.isActive) {
+            ScreenMirrorService.updateConfig(
+                fps = config.fps,
+                bitrateBps = config.bitrateBps,
+                includeAudio = config.includeAudio,
+                requestKeyFrame = true
+            )
+            return
+        }
+        _pendingStartRequest.value = PendingMirrorStartRequest(
+            requestedByDeviceId = requestedByDeviceId,
+            config = config
+        )
+        scope.launch {
+            publishStatus(
+                streamState.value.copy(
+                    lastError = "Tap 'Approve Mirroring' on your Android screen for Single-App Mirror"
+                )
+            )
+        }
+    }
+
     fun stopMirroring() {
         _pendingStartRequest.value = null
         ScreenMirrorService.stopMirroring(appContext)

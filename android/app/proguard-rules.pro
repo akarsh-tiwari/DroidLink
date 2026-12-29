@@ -94,12 +94,14 @@
 # ------------------------------------------------------------------------------
 -keep class com.droidlink.app.mirror.ScreenMirrorService { *; }
 -keep class com.droidlink.app.mirror.DroidLinkAccessibilityService { *; }
+-keep class com.droidlink.app.mirror.SingleAppMirrorLauncher { *; }
 -keep class com.droidlink.app.communication.DroidLinkNotificationListenerService { *; }
 -keep class com.droidlink.app.transfer.DroidLinkClipboardTileService { *; }
 -keep class com.droidlink.app.control.FindMyPhoneAlertActivity { *; }
 -keep class com.droidlink.app.display.SidecarDisplayActivity { *; }
 -keep class com.droidlink.app.scanner.DocumentScannerActivity { *; }
 -keep class com.droidlink.app.scanner.PdfMarkupActivity { *; }
+-keep class com.droidlink.app.security.RemoteAuthPromptActivity { *; }
 -keep class com.droidlink.app.installer.ApkInstallResultReceiver { *; }
 -keep class com.macconnect.app.MacConnectApplication { *; }
 -keep class com.macconnect.app.service.MacConnectService { *; }

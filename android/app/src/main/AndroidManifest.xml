@@ -69,7 +69,7 @@
     <!-- Zero-ADB User-Confirmed .apk Sideload Installer (PackageInstaller.Session) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- Play-compliant visibility for user-installed launcher apps (Per-App Notification Filter) -->
+    <!-- Play-compliant visibility for user-installed launcher apps (Per-App Notification Filter & Single-App Mirror) -->
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -175,6 +175,17 @@
             android:exported="false"
             android:label="@string/pdf_markup_title"
             android:launchMode="singleTop" />
+
+        <!-- v3.1.0 Biometric Mac sudo / SSH Remote Authentication Prompt Activity ([FEAT-8]) -->
+        <activity
+            android:name="com.droidlink.app.security.RemoteAuthPromptActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:label="@string/remote_auth_title"
+            android:launchMode="singleTop"
+            android:showOnLockScreen="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true" />
 
         <service
             android:name=".service.MacConnectService"
