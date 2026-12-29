@@ -1394,10 +1394,32 @@ public struct SmsThreadItem: Codable, Equatable, Identifiable, Sendable {
     public let timestamp: Int64
     public let unreadCount: Int
     public let isMms: Bool
+
+    public init(
+        threadId: String,
+        addresses: [String],
+        contactName: String? = nil,
+        snippet: String,
+        timestamp: Int64,
+        unreadCount: Int,
+        isMms: Bool
+    ) {
+        self.threadId = threadId
+        self.addresses = addresses
+        self.contactName = contactName
+        self.snippet = snippet
+        self.timestamp = timestamp
+        self.unreadCount = unreadCount
+        self.isMms = isMms
+    }
 }
 
 public struct SmsThreadsResponsePayload: Codable, Sendable {
     public let threads: [SmsThreadItem]
+
+    public init(threads: [SmsThreadItem]) {
+        self.threads = threads
+    }
 }
 
 public struct SmsMessagesRequestPayload: Codable, Sendable {
@@ -1424,11 +1446,40 @@ public struct SmsMessageItem: Codable, Equatable, Identifiable, Sendable {
     public let isMms: Bool
     public let status: String
     public let attachmentMimeTypes: [String]
+
+    public init(
+        messageId: String,
+        threadId: String,
+        address: String,
+        contactName: String? = nil,
+        body: String,
+        timestamp: Int64,
+        isIncoming: Bool,
+        isMms: Bool,
+        status: String,
+        attachmentMimeTypes: [String] = []
+    ) {
+        self.messageId = messageId
+        self.threadId = threadId
+        self.address = address
+        self.contactName = contactName
+        self.body = body
+        self.timestamp = timestamp
+        self.isIncoming = isIncoming
+        self.isMms = isMms
+        self.status = status
+        self.attachmentMimeTypes = attachmentMimeTypes
+    }
 }
 
 public struct SmsMessagesResponsePayload: Codable, Sendable {
     public let threadId: String
     public let messages: [SmsMessageItem]
+
+    public init(threadId: String, messages: [SmsMessageItem]) {
+        self.threadId = threadId
+        self.messages = messages
+    }
 }
 
 public struct SmsSendPayload: Codable, Sendable {
@@ -1459,6 +1510,20 @@ public struct SmsSendResultPayload: Codable, Sendable {
     public let messageId: String?
     public let threadId: String?
     public let errorMessage: String?
+
+    public init(
+        requestId: String,
+        success: Bool,
+        messageId: String? = nil,
+        threadId: String? = nil,
+        errorMessage: String? = nil
+    ) {
+        self.requestId = requestId
+        self.success = success
+        self.messageId = messageId
+        self.threadId = threadId
+        self.errorMessage = errorMessage
+    }
 }
 
 // MARK: - Call Payloads
@@ -1471,6 +1536,24 @@ public struct CallStatePayload: Codable, Equatable, Sendable {
     public let isIncoming: Bool
     public let startedAt: Int64?
     public let isMuted: Bool
+
+    public init(
+        callId: String,
+        state: String,
+        phoneNumber: String,
+        contactName: String? = nil,
+        isIncoming: Bool,
+        startedAt: Int64? = nil,
+        isMuted: Bool = false
+    ) {
+        self.callId = callId
+        self.state = state
+        self.phoneNumber = phoneNumber
+        self.contactName = contactName
+        self.isIncoming = isIncoming
+        self.startedAt = startedAt
+        self.isMuted = isMuted
+    }
 }
 
 public struct CallDialPayload: Codable, Sendable {
@@ -1523,6 +1606,18 @@ public struct CallMissedAlertPayload: Codable, Equatable, Identifiable, Sendable
     public let phoneNumber: String
     public let contactName: String?
     public let timestamp: Int64
+
+    public init(
+        callId: String,
+        phoneNumber: String,
+        contactName: String? = nil,
+        timestamp: Int64
+    ) {
+        self.callId = callId
+        self.phoneNumber = phoneNumber
+        self.contactName = contactName
+        self.timestamp = timestamp
+    }
 }
 
 // MARK: - Media, Presentation, Find My Phone, Clipboard, Files, Photo Backup, Link, Battery/DND, AV
@@ -1537,6 +1632,28 @@ public struct MediaStatePayload: Codable, Equatable, Sendable {
     public let durationMs: Int64
     public let volumePercent: Int
     public let artworkBase64: String?
+
+    public init(
+        isPlaying: Bool,
+        title: String,
+        artist: String,
+        album: String,
+        appName: String,
+        positionMs: Int64,
+        durationMs: Int64,
+        volumePercent: Int,
+        artworkBase64: String? = nil
+    ) {
+        self.isPlaying = isPlaying
+        self.title = title
+        self.artist = artist
+        self.album = album
+        self.appName = appName
+        self.positionMs = positionMs
+        self.durationMs = durationMs
+        self.volumePercent = volumePercent
+        self.artworkBase64 = artworkBase64
+    }
 }
 
 public struct MediaCommandPayload: Codable, Sendable {
@@ -1567,6 +1684,20 @@ public struct PresentationStatePayload: Codable, Sendable {
     public let slideIndex: Int?
     public let totalSlides: Int?
     public let speakerNotes: String?
+
+    public init(
+        active: Bool,
+        appName: String,
+        slideIndex: Int? = nil,
+        totalSlides: Int? = nil,
+        speakerNotes: String? = nil
+    ) {
+        self.active = active
+        self.appName = appName
+        self.slideIndex = slideIndex
+        self.totalSlides = totalSlides
+        self.speakerNotes = speakerNotes
+    }
 }
 
 public struct FindPhoneRingPayload: Codable, Sendable {
@@ -1721,18 +1852,44 @@ public struct FolderSyncFileEntry: Codable, Equatable, Sendable {
     public let modifiedMs: Int64
     public let sha256: String
     public let deleted: Bool
+
+    public init(
+        relativePath: String,
+        sizeBytes: Int64,
+        modifiedMs: Int64,
+        sha256: String,
+        deleted: Bool = false
+    ) {
+        self.relativePath = relativePath
+        self.sizeBytes = sizeBytes
+        self.modifiedMs = modifiedMs
+        self.sha256 = sha256
+        self.deleted = deleted
+    }
 }
 
 public struct FolderSyncManifestPayload: Codable, Sendable {
     public let syncRootId: String
     public let rootName: String
     public let files: [FolderSyncFileEntry]
+
+    public init(syncRootId: String, rootName: String, files: [FolderSyncFileEntry]) {
+        self.syncRootId = syncRootId
+        self.rootName = rootName
+        self.files = files
+    }
 }
 
 public struct FolderSyncDiffPayload: Codable, Sendable {
     public let syncRootId: String
     public let requestedPaths: [String]
     public let deletePaths: [String]
+
+    public init(syncRootId: String, requestedPaths: [String], deletePaths: [String] = []) {
+        self.syncRootId = syncRootId
+        self.requestedPaths = requestedPaths
+        self.deletePaths = deletePaths
+    }
 }
 
 public struct PhotoBackupStatusPayload: Codable, Sendable {
@@ -1802,6 +1959,13 @@ public struct PhotoBackupAckPayload: Codable, Sendable {
     public let transferId: String
     public let alreadyExists: Bool
     public let accepted: Bool
+
+    public init(mediaId: String, transferId: String, alreadyExists: Bool, accepted: Bool) {
+        self.mediaId = mediaId
+        self.transferId = transferId
+        self.alreadyExists = alreadyExists
+        self.accepted = accepted
+    }
 }
 
 public struct OpenLinkPayload: Codable, Sendable {
@@ -1942,6 +2106,13 @@ public struct AvStreamIcePayload: Codable, Sendable {
     public let sdpMid: String
     public let sdpMLineIndex: Int
     public let candidate: String
+
+    public init(sessionId: String, sdpMid: String, sdpMLineIndex: Int, candidate: String) {
+        self.sessionId = sessionId
+        self.sdpMid = sdpMid
+        self.sdpMLineIndex = sdpMLineIndex
+        self.candidate = candidate
+    }
 }
 
 public struct AvStreamConfigPayload: Codable, Sendable {

@@ -253,121 +253,146 @@ public struct DashboardWindowView: View {
                     onOpenPairing: { showPairingSheet = true }
                 )
 
-                // AirDrop Radar Card
-                ZStack {
-                    RoundedRectangle(cornerRadius: 18, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .background(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .fill(ContinuityTheme.cardSurface.opacity(0.75))
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                                .stroke(isRadarDropTargeted ? ContinuityTheme.skyBlue : ContinuityTheme.hairlineBorder, lineWidth: isRadarDropTargeted ? 1.5 : 1)
-                        )
-
-                    VStack(spacing: 16) {
-                        ZStack {
-                            ForEach([190.0, 130.0, 74.0], id: \.self) { diameter in
-                                Circle()
-                                    .stroke(Color.primary.opacity(0.07), lineWidth: 0.75)
-                                    .frame(width: diameter, height: diameter)
-                            }
-
-                            // Center Mac Node
-                            VStack(spacing: 4) {
-                                Image(systemName: "laptopcomputer")
-                                    .font(.system(size: 24, weight: .light))
-                                    .foregroundStyle(cobalt)
-                                Text(Host.current().localizedName ?? "This Mac")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                            }
-
-                            // Paired Android Device Nodes around radar
-                            ForEach(Array(trustStore.pairedDevices.enumerated()), id: \.element.id) { idx, dev in
-                                let angle = Double(idx) * (2.0 * .pi / Double(max(1, trustStore.pairedDevices.count))) - .pi / 4
-                                let radius: CGFloat = 86
-                                let pill = appState.transportPillText(for: dev.deviceId)
-
-                                VStack(spacing: 4) {
-                                    ZStack {
-                                        Circle()
-                                            .fill(pill.isConnected ? emerald.opacity(0.16) : Color.secondary.opacity(0.12))
-                                            .frame(width: 44, height: 44)
-                                            .overlay(Circle().stroke(pill.isConnected ? emerald : Color.secondary.opacity(0.3), lineWidth: 1))
-                                        Image(systemName: "iphone")
-                                            .font(.system(size: 18, weight: .medium))
-                                            .foregroundStyle(pill.isConnected ? emerald : .secondary)
-                                    }
-                                    Text(dev.deviceName)
-                                        .font(.caption2.weight(.semibold))
-                                        .lineLimit(1)
-                                }
-                                .offset(x: cos(angle) * radius, y: sin(angle) * radius)
-                                .onTapGesture {
-                                    appState.selectedDeviceId = dev.deviceId
-                                }
-                            }
-                        }
-                        .frame(height: 220)
-
-                        Text(isRadarDropTargeted
-                             ? "Drop files here to send immediately via AirDrop"
-                             : "Drag & drop files or folders anywhere onto the radar to transfer to your active Android phone.")
-                            .font(.subheadline)
-                            .foregroundStyle(isRadarDropTargeted ? cobalt : .secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .padding(20)
-                }
-                .onDrop(of: [.fileURL], isTargeted: $isRadarDropTargeted) { providers in
-                    guard !deviceId.isEmpty else { return false }
-                    for provider in providers where provider.canLoadObject(ofClass: URL.self) {
-                        _ = provider.loadObject(ofClass: URL.self) { url, _ in
-                            guard let url else { return }
-                            Task { @MainActor in
-                                appState.fileSync.sendFiles([url], toDeviceId: deviceId)
-                            }
-                        }
-                    }
-                    return true
-                }
+                airDropRadarCard(deviceId: deviceId)
 
                 // Continuity Status Row (Battery + DND + Quick Actions)
                 if !deviceId.isEmpty {
-                    HStack(alignment: .top, spacing: 14) {
-                        SystemStatusMenuView(module: appState.systemSync, deviceId: deviceId)
-                            .frame(maxWidth: .infinity)
-
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Quick Continuity")
-                                .font(.headline)
-                            HStack(spacing: 8) {
-                                Button("Sync Notifications") {
-                                    appState.notifications.requestSync(fromDeviceId: deviceId)
-                                }
-                                .buttonStyle(.bordered)
-                                Button("Backup Photos") {
-                                    appState.fileSync.triggerPhotoBackupNow(deviceId: deviceId)
-                                }
-                                .buttonStyle(.bordered)
-                                Button("iPhone Web QR") {
-                                    selectedSection = .iphoneWebShare
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .tint(cobalt)
-                            }
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
-                    }
+                    continuityQuickStatusRow(deviceId: deviceId)
                 } else {
                     emptyPairPrompt
                 }
             }
             .padding(20)
+        }
+    }
+
+    @ViewBuilder
+    private func airDropRadarCard(deviceId: String) -> some View {
+        let radarBorderColor: Color = isRadarDropTargeted ? ContinuityTheme.skyBlue : ContinuityTheme.hairlineBorder
+        let radarBorderWidth: CGFloat = isRadarDropTargeted ? 1.5 : 1.0
+        let radarShape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+
+        ZStack {
+            radarShape
+                .fill(.ultraThinMaterial)
+                .background(
+                    radarShape
+                        .fill(ContinuityTheme.cardSurface.opacity(0.75))
+                )
+                .overlay(
+                    radarShape
+                        .stroke(radarBorderColor, lineWidth: radarBorderWidth)
+                )
+
+            VStack(spacing: 16) {
+                radarCanvasView
+                Text(isRadarDropTargeted
+                     ? "Drop files here to send immediately via AirDrop"
+                     : "Drag & drop files or folders anywhere onto the radar to transfer to your active Android phone.")
+                    .font(.subheadline)
+                    .foregroundStyle(isRadarDropTargeted ? cobalt : Color.secondary)
+                    .multilineTextAlignment(.center)
+            }
+            .padding(20)
+        }
+        .onDrop(of: [.fileURL], isTargeted: $isRadarDropTargeted) { providers in
+            guard !deviceId.isEmpty else { return false }
+            for provider in providers where provider.canLoadObject(ofClass: URL.self) {
+                _ = provider.loadObject(ofClass: URL.self) { url, _ in
+                    guard let url else { return }
+                    Task { @MainActor in
+                        appState.fileSync.sendFiles([url], toDeviceId: deviceId)
+                    }
+                }
+            }
+            return true
+        }
+    }
+
+    private var radarCanvasView: some View {
+        let paired = trustStore.pairedDevices
+        let diameters: [CGFloat] = [190.0, 130.0, 74.0]
+        return ZStack {
+            ForEach(diameters, id: \.self) { diameter in
+                Circle()
+                    .stroke(Color.primary.opacity(0.07), lineWidth: 0.75)
+                    .frame(width: diameter, height: diameter)
+            }
+
+            // Center Mac Node
+            VStack(spacing: 4) {
+                Image(systemName: "laptopcomputer")
+                    .font(.system(size: 24, weight: .light))
+                    .foregroundStyle(cobalt)
+                Text(Host.current().localizedName ?? "This Mac")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+            }
+
+            // Paired Android Device Nodes around radar
+            ForEach(Array(paired.enumerated()), id: \.element.id) { idx, dev in
+                radarDeviceNode(idx: idx, totalCount: paired.count, dev: dev)
+            }
+        }
+        .frame(height: 220)
+    }
+
+    private func radarDeviceNode(idx: Int, totalCount: Int, dev: PairedDeviceRecord) -> some View {
+        let angle: Double = Double(idx) * (2.0 * .pi / Double(max(1, totalCount))) - (.pi / 4.0)
+        let radius: CGFloat = 86.0
+        let xOffset: CGFloat = CGFloat(cos(angle)) * radius
+        let yOffset: CGFloat = CGFloat(sin(angle)) * radius
+        let pill = appState.transportPillText(for: dev.deviceId)
+        let fillColor: Color = pill.isConnected ? emerald.opacity(0.16) : Color.secondary.opacity(0.12)
+        let strokeColor: Color = pill.isConnected ? emerald : Color.secondary.opacity(0.3)
+
+        return VStack(spacing: 4) {
+            ZStack {
+                Circle()
+                    .fill(fillColor)
+                    .frame(width: 44, height: 44)
+                    .overlay(Circle().stroke(strokeColor, lineWidth: 1))
+                Image(systemName: "iphone")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(pill.isConnected ? emerald : Color.secondary)
+            }
+            Text(dev.deviceName)
+                .font(.caption2.weight(.semibold))
+                .lineLimit(1)
+        }
+        .offset(x: xOffset, y: yOffset)
+        .onTapGesture {
+            appState.selectedDeviceId = dev.deviceId
+        }
+    }
+
+    private func continuityQuickStatusRow(deviceId: String) -> some View {
+        HStack(alignment: .top, spacing: 14) {
+            SystemStatusMenuView(module: appState.systemSync, deviceId: deviceId)
+                .frame(maxWidth: .infinity)
+
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Quick Continuity")
+                    .font(.headline)
+                HStack(spacing: 8) {
+                    Button("Sync Notifications") {
+                        appState.notifications.requestSync(fromDeviceId: deviceId)
+                    }
+                    .buttonStyle(.bordered)
+                    Button("Backup Photos") {
+                        appState.fileSync.triggerPhotoBackupNow(deviceId: deviceId)
+                    }
+                    .buttonStyle(.bordered)
+                    Button("iPhone Web QR") {
+                        selectedSection = .iphoneWebShare
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(cobalt)
+                }
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Color(nsColor: .controlBackgroundColor)))
         }
     }
 
