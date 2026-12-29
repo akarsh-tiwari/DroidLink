@@ -214,7 +214,11 @@ struct HotspotScannerAutomationTests {
             peerNameResolver: { _ in "Pixel 9 Pro" }
         )
         let failRes = await restrictedClient.joinHotspot(ssid: "DroidLink-5G", passphrase: "pw")
-        #expect(failRes == .failure(.locationPermissionMissing))
+        if case .failure(.locationPermissionMissing) = failRes {
+            // expected
+        } else {
+            Issue.record("Expected .failure(.locationPermissionMissing), got \(failRes)")
+        }
         #expect(restrictedClient.lastError?.localizedCaseInsensitiveContains("Location Services") == true)
     }
 
