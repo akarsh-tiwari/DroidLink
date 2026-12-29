@@ -27,6 +27,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.nio.charset.StandardCharsets
@@ -174,7 +176,7 @@ class PrivacyShieldEngine(
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    private val auditMutex = Any()
+    private val auditMutex = Mutex()
 
     override val handledTypes: Set<String> = setOf(
         MessageTypes.PRIVACY_BLACKOUT_SET,
@@ -444,7 +446,7 @@ class PrivacyShieldEngine(
         actor: String,
         details: String,
         timestampMs: Long = System.currentTimeMillis()
-    ): SecurityAuditLogEntity {
+    ): SecurityAuditLogEntity = auditMutex.withLock {
         val latest = dao.getLatest()
         val prevHash = latest?.entryHash ?: AuditChainVerifier.GENESIS_HASH
         val seq = (latest?.sequenceNumber ?: 0L) + 1L
@@ -467,7 +469,7 @@ class PrivacyShieldEngine(
             entryHash = entryHash
         )
         dao.insert(entity)
-        return entity
+        entity
     }
 
     suspend fun verifyAuditLogIntegrity(): Boolean {
