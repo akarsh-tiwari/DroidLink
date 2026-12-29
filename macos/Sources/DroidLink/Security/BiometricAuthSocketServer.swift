@@ -436,6 +436,7 @@ public final class BiometricAuthSocketServer: ObservableObject, DroidLinkFeature
     private weak var router: DroidLinkTransportRouter?
     private let tracker: BiometricAuthChallengeTracker
     private var waiters: [String: CheckedContinuation<BioAuthResponsePayload?, Never>] = [:]
+    private var earlyResponses: [String: BioAuthResponsePayload] = [:]
     private let acceptQueue = DispatchQueue(label: "com.droidlink.biometric.auth.sock", qos: .userInitiated)
     private nonisolated(unsafe) var serverFd: Int32 = -1
     private nonisolated(unsafe) var acceptSource: DispatchSourceRead?
@@ -554,6 +555,7 @@ public final class BiometricAuthSocketServer: ObservableObject, DroidLinkFeature
             cont.resume(returning: nil)
         }
         waiters.removeAll()
+        earlyResponses.removeAll()
         #endif
     }
 
@@ -564,6 +566,8 @@ public final class BiometricAuthSocketServer: ObservableObject, DroidLinkFeature
         }
         if let cont = waiters.removeValue(forKey: response.challengeId) {
             cont.resume(returning: response)
+        } else {
+            earlyResponses[response.challengeId] = response
         }
     }
 
@@ -639,6 +643,7 @@ public final class BiometricAuthSocketServer: ObservableObject, DroidLinkFeature
             try await router.send(type: .bioAuthChallenge, payload: challenge, toDeviceId: deviceId)
         } catch {
             tracker.cancelChallenge(challengeId: challenge.challengeId)
+            earlyResponses.removeValue(forKey: challenge.challengeId)
             lastStatusMessage = "Failed to reach paired Android device"
             onAuditEvent?("bio_auth_error", "mTLS send failed for \(challenge.challengeId): \(error.localizedDescription)", deviceId)
             return BiometricAuthSocketResponse(
@@ -705,10 +710,14 @@ public final class BiometricAuthSocketServer: ObservableObject, DroidLinkFeature
     }
 
     private func awaitResponse(challengeId: String, timeoutSeconds: TimeInterval) async -> BioAuthResponsePayload? {
-        await withCheckedContinuation { continuation in
+        if let early = earlyResponses.removeValue(forKey: challengeId) {
+            return early
+        }
+        return await withCheckedContinuation { continuation in
             waiters[challengeId] = continuation
             Task { @MainActor [weak self] in
                 try? await Task.sleep(nanoseconds: UInt64(timeoutSeconds * 1_000_000_000))
+                self?.earlyResponses.removeValue(forKey: challengeId)
                 if let pending = self?.waiters.removeValue(forKey: challengeId) {
                     pending.resume(returning: nil)
                 }
