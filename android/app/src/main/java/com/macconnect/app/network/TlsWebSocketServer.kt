@@ -25,7 +25,8 @@ import javax.net.ssl.SSLSocket
 class TlsWebSocketServer(
     private val identityStore: IdentityStore,
     private val preferredPort: Int = WireProtocol.DEFAULT_CONTROL_PORT,
-    private val listener: Listener
+    private val listener: Listener,
+    private val isHostAllowedPolicy: ((String) -> Boolean)? = null
 ) {
     interface Listener {
         fun onServerListening(actualPort: Int)
@@ -161,7 +162,11 @@ class TlsWebSocketServer(
             val hostAddr = socket.inetAddress?.hostAddress.orEmpty()
             val isLoopback = hostAddr == "127.0.0.1" || hostAddr == "::1" || hostAddr.startsWith("::ffff:127.")
             val cleanIp = hostAddr.substringBefore('%').removePrefix("::ffff:")
-            if (!isLoopback && !InputGuard.isAllowedPeerAddress(cleanIp)) {
+            if (!isLoopback && !InputGuard.isDirectContinuityPeerAddress(cleanIp, lanOnlyStrict = false)) {
+                socket.close()
+                return
+            }
+            if (!isLoopback && isHostAllowedPolicy?.invoke(cleanIp) == false) {
                 socket.close()
                 return
             }

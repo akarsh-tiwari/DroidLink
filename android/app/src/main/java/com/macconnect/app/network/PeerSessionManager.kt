@@ -175,7 +175,8 @@ class PeerSessionManager(
                 val wrapper = synchronized(lock) { inboundWrappers.remove(session.sessionId) }
                 handleTransportRemoved(wrapper)
             }
-        }
+        },
+        isHostAllowedPolicy = { host -> isHostAllowedPolicy?.invoke(host) != false }
     )
 
     val listeningPort: Int get() = wsServer.boundPort
@@ -327,7 +328,10 @@ class PeerSessionManager(
             disconnectActive()
         }
         val ip = mac.lastKnownIp
-        if (ip != null && InputGuard.isLoopbackOrLocalPeerIpv4(ip)) {
+        if (ip != null &&
+            InputGuard.isDirectContinuityPeerAddress(ip, lanOnlyStrict = false) &&
+            isHostAllowedPolicy?.invoke(ip) != false
+        ) {
             dialMac(
                 host = ip,
                 port = mac.controlPort,
@@ -413,7 +417,9 @@ class PeerSessionManager(
             return true
         }
         val invitation = com.droidlink.app.protocol.DroidLinkPairingInvitation.parse(rawUri) ?: return false
-        val targetHost = invitation.hosts.firstOrNull { InputGuard.isLoopbackOrLocalPeerIpv4(it) }
+        val targetHost = invitation.hosts.firstOrNull {
+            InputGuard.isDirectContinuityPeerAddress(it, lanOnlyStrict = false) && isHostAllowedPolicy?.invoke(it) != false
+        }
             ?: invitation.primaryHost
             ?: return false
         disconnectActive()
@@ -466,7 +472,8 @@ class PeerSessionManager(
     fun tryReconnectTrustedMac(mac: TrustedMacDevice, userInitiated: Boolean = false) {
         if (isConnected && !userInitiated) return
         val ip = mac.lastKnownIp ?: return
-        if (!InputGuard.isLocalPeerIpv4(ip)) return
+        if (!InputGuard.isDirectContinuityPeerAddress(ip, lanOnlyStrict = false)) return
+        if (isHostAllowedPolicy?.invoke(ip) == false) return
         dialMac(
             host = ip,
             port = mac.controlPort,
@@ -485,7 +492,7 @@ class PeerSessionManager(
         initiatePairing: Boolean,
         userInitiated: Boolean = initiatePairing
     ) {
-        if (!InputGuard.isLoopbackOrLocalPeerIpv4(host) || !InputGuard.isValidPort(port)) {
+        if (!InputGuard.isDirectContinuityPeerAddress(host, lanOnlyStrict = false) || !InputGuard.isValidPort(port)) {
             events.onPairingFailed("Refused non-local address $host:$port")
             return
         }
@@ -736,7 +743,7 @@ class PeerSessionManager(
                     deviceId = env.deviceId,
                     name = InputGuard.sanitizeLabel(env.payload.deviceName, trusted.name),
                     model = InputGuard.sanitizeLabel(env.payload.model, trusted.model),
-                    lastKnownIp = if (!transport.isUsb && InputGuard.isLocalPeerIpv4(transport.peerHost)) transport.peerHost else trusted.lastKnownIp,
+                    lastKnownIp = if (!transport.isUsb && InputGuard.isDirectContinuityPeerAddress(transport.peerHost, lanOnlyStrict = false)) transport.peerHost else trusted.lastKnownIp,
                     controlPort = env.payload.controlPort,
                     transferPort = env.payload.transferPort,
                     lastSeenAtMs = System.currentTimeMillis()
@@ -751,7 +758,7 @@ class PeerSessionManager(
                 val port = transport.peerPort
                 val shouldEscalate = transport.userInitiated
                 transport.close()
-                if (shouldEscalate && InputGuard.isLoopbackOrLocalPeerIpv4(host)) {
+                if (shouldEscalate && InputGuard.isDirectContinuityPeerAddress(host, lanOnlyStrict = false)) {
                     dialMac(
                         host = host,
                         port = port,
@@ -799,7 +806,7 @@ class PeerSessionManager(
                     deviceId = env.deviceId,
                     name = InputGuard.sanitizeLabel(env.payload.deviceName, trusted.name),
                     model = InputGuard.sanitizeLabel(env.payload.model, trusted.model),
-                    lastKnownIp = if (!transport.isUsb && InputGuard.isLocalPeerIpv4(transport.peerHost)) transport.peerHost else trusted.lastKnownIp,
+                    lastKnownIp = if (!transport.isUsb && InputGuard.isDirectContinuityPeerAddress(transport.peerHost, lanOnlyStrict = false)) transport.peerHost else trusted.lastKnownIp,
                     controlPort = env.payload.controlPort,
                     transferPort = env.payload.transferPort,
                     lastSeenAtMs = System.currentTimeMillis()
@@ -829,7 +836,7 @@ class PeerSessionManager(
                         name = InputGuard.sanitizeLabel(env.payload.deviceName, "Mac"),
                         model = InputGuard.sanitizeLabel(env.payload.model, "Mac"),
                         certFingerprint = actualPeerFp,
-                        lastKnownIp = if (!transport.isUsb && InputGuard.isLocalPeerIpv4(transport.peerHost)) transport.peerHost else null,
+                        lastKnownIp = if (!transport.isUsb && InputGuard.isDirectContinuityPeerAddress(transport.peerHost, lanOnlyStrict = false)) transport.peerHost else null,
                         controlPort = transport.peerPort,
                         transferPort = env.payload.transferPort,
                         pairedAtMs = now,
@@ -884,7 +891,7 @@ class PeerSessionManager(
             transport.sendText(WireProtocol.encodeEnvelope(WireProtocol.MessageType.PAIR_RESPONSE, identityStore.localDeviceId, resp))
             val updated = existingTrust.copy(
                 deviceId = env.deviceId,
-                lastKnownIp = if (!transport.isUsb && InputGuard.isLocalPeerIpv4(transport.peerHost)) transport.peerHost else existingTrust.lastKnownIp,
+                lastKnownIp = if (!transport.isUsb && InputGuard.isDirectContinuityPeerAddress(transport.peerHost, lanOnlyStrict = false)) transport.peerHost else existingTrust.lastKnownIp,
                 transferPort = env.payload.transferPort,
                 lastSeenAtMs = System.currentTimeMillis()
             )
@@ -936,7 +943,7 @@ class PeerSessionManager(
                         name = prompt.deviceName,
                         model = prompt.model,
                         certFingerprint = actualPeerFp,
-                        lastKnownIp = if (!transport.isUsb && InputGuard.isLocalPeerIpv4(transport.peerHost)) transport.peerHost else null,
+                        lastKnownIp = if (!transport.isUsb && InputGuard.isDirectContinuityPeerAddress(transport.peerHost, lanOnlyStrict = false)) transport.peerHost else null,
                         controlPort = WireProtocol.DEFAULT_CONTROL_PORT,
                         transferPort = env.payload.transferPort,
                         pairedAtMs = now,

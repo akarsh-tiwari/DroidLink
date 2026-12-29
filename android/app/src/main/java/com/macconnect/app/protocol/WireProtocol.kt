@@ -80,6 +80,7 @@ object WireProtocol {
         const val ECO_POWER_FSM_V3 = "eco_power_fsm_v3"
         const val OFFLINE_QUEUE_V3 = "offline_queue_v3"
         const val BLE_COMPACT_15M_V3 = "ble_compact_15m_v3"
+        const val MAC_REMOTE_DESKTOP_V3 = "mac_remote_desktop_v3"
 
         val defaultV2: List<String> = listOf(
             FILES, RESUME, FOLDERS, THUMBNAILS, CLIPBOARD_E2EE,
@@ -102,7 +103,7 @@ object WireProtocol {
             LIVE_WEBCAM_CONTROLS_V3, VOICE_DICTATION_V3, SMART_OTP_AUTOFILL_V3,
             BROWSER_TAB_HANDOFF_V3, MACRO_DECK_V3, PRIVACY_BLACKOUT_V3,
             CALL_AUDIO_AUTOMATION_V3, DIAGNOSTICS_HEALTH_V3, ECO_POWER_FSM_V3,
-            OFFLINE_QUEUE_V3, BLE_COMPACT_15M_V3
+            OFFLINE_QUEUE_V3, BLE_COMPACT_15M_V3, MAC_REMOTE_DESKTOP_V3
         )
     }
 
@@ -113,6 +114,7 @@ object WireProtocol {
     const val MIRROR_STREAM_PORT = 47925
     const val CHUNKED_TRANSFER_PORT = 47926
     const val EXTENDED_DISPLAY_STREAM_PORT = 47927
+    const val MAC_REMOTE_DESKTOP_STREAM_PORT = 47930
     const val USB_FORWARDED_CONTROL_PORT = 47931
     const val USB_FORWARDED_TRANSFER_PORT = 47932
 
@@ -279,6 +281,37 @@ object InputGuard {
             return lower.startsWith("fe80:") || lower.startsWith("fc") || lower.startsWith("fd")
         }
         return false
+    }
+
+    /**
+     * Accepts RFC 6598 CGNAT (`100.64.0.0/10`) used by private mesh VPNs such as Tailscale & Headscale.
+     */
+    fun isMeshVpnCgnatIpv4(ip: String): Boolean {
+        val parts = ip.split(".")
+        if (parts.size != 4) return false
+        val octets = IntArray(4)
+        for (i in 0..3) {
+            val p = parts[i]
+            if (p.isEmpty() || p.length > 3 || !p.all { it in '0'..'9' }) return false
+            if (p.length > 1 && p[0] == '0') return false
+            val v = p.toIntOrNull() ?: return false
+            if (v !in 0..255) return false
+            octets[i] = v
+        }
+        if (octets[0] != 100 || octets[1] !in 64..127) return false
+        if (octets[1] == 64 && octets[2] == 0 && octets[3] == 0) return false
+        if (octets[1] == 127 && octets[2] == 255 && octets[3] == 255) return false
+        return true
+    }
+
+    /**
+     * Direct Continuity peer validator supporting local LAN / loopback / IPv6 link-local (`isAllowedPeerAddress`)
+     * plus private Mesh VPN CGNAT (`100.64.0.0/10`) whenever `lanOnlyStrict` is false.
+     */
+    fun isDirectContinuityPeerAddress(rawHost: String, lanOnlyStrict: Boolean = false): Boolean {
+        val clean = rawHost.substringBefore('%').removePrefix("[").removeSuffix("]").removePrefix("::ffff:").trim()
+        if (isAllowedPeerAddress(clean)) return true
+        return !lanOnlyStrict && isMeshVpnCgnatIpv4(clean)
     }
 
     fun parseHostAndPort(raw: String, defaultPort: Int = WireProtocol.DEFAULT_CONTROL_PORT): Pair<String, Int>? {

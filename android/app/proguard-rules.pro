@@ -99,6 +99,7 @@
 -keep class com.droidlink.app.transfer.DroidLinkClipboardTileService { *; }
 -keep class com.droidlink.app.control.FindMyPhoneAlertActivity { *; }
 -keep class com.droidlink.app.display.SidecarDisplayActivity { *; }
+-keep class com.droidlink.app.display.MacRemoteDesktopActivity { *; }
 -keep class com.droidlink.app.scanner.DocumentScannerActivity { *; }
 -keep class com.droidlink.app.scanner.PdfMarkupActivity { *; }
 -keep class com.droidlink.app.security.RemoteAuthPromptActivity { *; }

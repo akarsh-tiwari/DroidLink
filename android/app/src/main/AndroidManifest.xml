@@ -160,6 +160,15 @@
             android:launchMode="singleTop"
             android:screenOrientation="sensorLandscape" />
 
+        <!-- v3.1.0 Mac Remote Desktop & Headless Mac mini Workstation Activity ([FEAT-23]) -->
+        <activity
+            android:name="com.droidlink.app.display.MacRemoteDesktopActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:label="@string/mac_remote_desktop_title"
+            android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- v3.1.0 Continuity Document Scanner (CameraX Edge-Detection & Multi-Page PDF Export) -->
         <activity
             android:name="com.droidlink.app.scanner.DocumentScannerActivity"

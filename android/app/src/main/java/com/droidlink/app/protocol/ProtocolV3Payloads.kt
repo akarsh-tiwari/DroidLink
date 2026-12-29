@@ -868,3 +868,65 @@ data class EcoPowerStatusPayload(
     val reason: String,
     val updatedAtMs: Long = System.currentTimeMillis()
 )
+
+// MARK: - [FEAT-23] Mac Remote Desktop & Headless Mac mini Mode Payloads
+
+@Keep
+@Serializable
+data class MacRemoteDesktopConfigPayload(
+    val sessionId: String = "",
+    val enabled: Boolean = false,
+    val displayMode: String = "auto",
+    val width: Int = 1920,
+    val height: Int = 1080,
+    val hiDpi: Boolean = true,
+    val fps: Int = 60,
+    val bitrateBps: Int = 14_000_000,
+    val streamPort: Int = DroidLinkPorts.MAC_REMOTE_DESKTOP_STREAM_PORT,
+    val codec: String = "hevc",
+    val privacyCurtainEnabled: Boolean = false,
+    val reverseAudioRequested: Boolean = false
+)
+
+@Keep
+@Serializable
+data class MacRemoteDesktopStatusPayload(
+    val sessionId: String = "",
+    val active: Boolean = false,
+    val usingVirtualDisplay: Boolean = false,
+    val headlessDetected: Boolean = false,
+    val physicalDisplayCount: Int = 0,
+    val actualWidth: Int = 0,
+    val actualHeight: Int = 0,
+    val hiDpi: Boolean = true,
+    val actualFps: Double = 0.0,
+    val bitrateBps: Int = 0,
+    val codec: String = "hevc",
+    val streamPort: Int = DroidLinkPorts.MAC_REMOTE_DESKTOP_STREAM_PORT,
+    val privacyCurtainActive: Boolean = false,
+    val powerAssertionActive: Boolean = false,
+    val unattendedAllowed: Boolean = false,
+    val screenRecordingGranted: Boolean = true,
+    val accessibilityGranted: Boolean = true,
+    val message: String? = null,
+    val fallbackGuidance: String? = null
+)
+
+@Keep
+@Serializable
+data class MacRemoteDesktopInputPayload(
+    val sessionId: String = "",
+    val seq: Long = 0L,
+    val kind: String = "move_rel",
+    val dx: Double = 0.0,
+    val dy: Double = 0.0,
+    val normX: Double = 0.5,
+    val normY: Double = 0.5,
+    val button: Int = 0,
+    val clickCount: Int = 1,
+    val isDown: Boolean = false,
+    val macKeyCode: Int? = null,
+    val modifiersMask: Int = 0,
+    val text: String? = null
+)
+

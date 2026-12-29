@@ -1,0 +1,142 @@
+You are implementing **Batch 7D-2 of 2 (`FEAT-23`: Mac Remote Desktop & Headless Mac mini Mode — Android Protocol Parity, Client Activity/Module, Routing, Manifest/ProGuard/Strings & Unit Tests)** for the **`akarsh-tiwari/droidlink`** repository targeting **DroidLink `v3.1.0`** (`versionCode = 310`, `versionName = "3.1.0"`).
+
+Batches 1 through 7C **and Batch 7D-1** (`protocol/protocol-spec-v2.json`, `DroidLinkCore`, macOS `MacRemoteDesktopManager.swift`, and Swift tests) are already merged and green on CI. **DO NOT edit any macOS, `DroidLinkCore`, or `protocol/protocol-spec-v2.json` files in this batch.** Batch 8 is NOT yet implemented — **zero forward references** to any Batch 8 types or files are permitted.
+
+---
+
+## 1. NON-NEGOTIABLE DROIDLINK v3.1.0 INVARIANTS & CI GATES
+
+1. **Privacy & Sovereignty:** Zero Cloud, Zero Accounts, Zero Telemetry, Zero Analytics, Zero third-party SDK bloat.
+2. **Zero Developer Options Required:** Never require `adb`, USB Debugging, or Wireless Debugging for Remote Desktop.
+3. **Mandatory Mutual-TLS 1.3 + 64-Hex SHA-256 Certificate Pinning:** Control envelopes travel over the existing mTLS 1.3 WebSocket control plane (`:47921` / `:47931`), and `DLE3` H.265/HEVC (with H.264 auto-fallback) video frames arrive via `SidecarVideoDecoder` on `DroidLinkPorts.MAC_REMOTE_DESKTOP_STREAM_PORT = 47930` using `mTlsSocketFactoryProvider`.
+4. **Zero Idle Battery/CPU Drain:** Zero background polling loops; tear down decoder and session cleanly on disconnect or activity destroy.
+5. **UI Design System & Attribution:**
+   - Default **Obsidian-Slate Dark Mode** (`#0B0F17` canvas, `#131A26` bento cards, `#1E293B` 1px borders, `#10B981` emerald live status, `#38BDF8` sky highlights) + Material 3 `ColorScheme` Alabaster Light Mode support (`>= 48dp` touch targets, TalkBack accessibility labels, `testTag`s on key controls).
+   - Preserve exact attribution `"Built with DroidLink by Vaibhav Tripathi"` in new file headers.
+6. **Quota-Friendly & Surgical Delivery Rules:**
+   - Emit new self-contained Kotlin files in full using `=== FILE: <relative/path> ===` ... `=== END FILE ===`.
+   - For existing large files (`DashboardScreen.kt`, `DroidLinkV2Bridge.kt`, etc.), DO NOT rewrite the entire file. Emit **concise, exact unified patches / `=== PATCH: <relative/path> ===` blocks** with exact anchor context lines so nothing in Batches 1–7D-1 is regressed.
+   - Mirror the Batch 7D-1 wire contract (`protocol/protocol-spec-v2.json` / `DroidLinkCore`) byte-for-byte in Kotlin with `@Keep` and `@Serializable`.
+   - Zero TODOs, zero stubs, zero `TODO()`, zero placeholder logic. Only use dependencies already present in `libs.versions.toml`.
+   - End your response with a complete **`CONTRACT LEDGER`** summarizing all new files, patched files, Manifest/ProGuard/string additions, and CI verification commands.
+
+---
+
+## 2. VERIFIED REPOSITORY SYMBOLS & SIGNATURES TO REUSE (DO NOT GUESS)
+
+- Gradle `namespace = "com.macconnect.app"` (`import com.macconnect.app.R`), `applicationId = "com.droidlink.app"`.
+- **Android protocol source of truth:**
+  - `android/app/src/main/java/com/droidlink/app/protocol/ProtocolV2.kt` (`DroidLinkAppMetadata`, `DroidLinkPorts`, `DroidLinkCapabilities`, `MessageTypes`, `RawWireEnvelope`, `ProtocolCodec`, `DroidLinkTransportRouter`, `DroidLinkFeatureModule`)
+  - `android/app/src/main/java/com/droidlink/app/protocol/ProtocolV3Payloads.kt` (all wire models annotated with `@Keep` and `@Serializable`)
+- `android/app/src/main/java/com/droidlink/app/display/SidecarVideoDecoder.kt`:
+  - `class SidecarVideoDecoder(socketFactoryProvider: () -> SSLSocketFactory, macHostsProvider: () -> List<String>, onStatsUpdated: (liveFps: Double, codecName: String, width: Int, height: Int) -> Unit, onError: (String) -> Unit)`
+  - `fun start(surface: Surface, port: Int = DroidLinkPorts.EXTENDED_DISPLAY_STREAM_PORT)` and `fun stop()`
+- `android/app/src/main/java/com/droidlink/app/input/TrackpadProtocol.kt`:
+  - `MacKeyCodes` (`KEY_RETURN = 36`, `KEY_TAB = 48`, `KEY_SPACE = 49`, `KEY_DELETE = 51`, `KEY_ESCAPE = 53`, `KEY_LEFT_ARROW = 123`, `KEY_RIGHT_ARROW = 124`, `KEY_DOWN_ARROW = 125`, `KEY_UP_ARROW = 126`, etc.)
+  - `MacKeyModifiers` (`NONE = 0`, `SHIFT = 1 shl 0`, `CONTROL = 1 shl 1`, `OPTION = 1 shl 2`, `COMMAND = 1 shl 3`)
+  - `class PointerAccelerationCurve(@Volatile var sensitivity: Float = 1.35f, ...)` (`fun transform(rawDxDp: Float, rawDyDp: Float, deltaTimeMs: Long): Pair<Float, Float>`)
+- `android/app/src/main/java/com/droidlink/app/audio/ReverseAudioPlayer.kt`:
+  - `reverseAudioPlayer.uiState: StateFlow<ReverseAudioUiState>` (`isStreaming`, `isMuted`, `volume`, `activeCodec`)
+  - `reverseAudioPlayer.startStreaming(preferredCodec: String = "opus", jitterTargetMs: Int = ...)`
+  - `reverseAudioPlayer.stopStreaming(notifyMac: Boolean = true)`
+  - `reverseAudioPlayer.setMuted(muted: Boolean)`
+- `android/app/src/main/java/com/macconnect/app/service/DroidLinkV2Bridge.kt`:
+  - `mTlsSocketFactoryProvider: () -> javax.net.ssl.SSLSocketFactory`
+  - `resolveMacCandidateHosts(): List<String>`
+  - `privacyShield: PrivacyShieldEngine` (`privacyShield.isHostPermitted(host)`, `privacyShield.recordAuditEvent(eventType, actor, details)`)
+  - `reverseAudioPlayer: ReverseAudioPlayer`
+  - `bandwidthQos: BandwidthQosController`
+- `android/app/src/main/java/com/macconnect/app/ui/DashboardScreen.kt`:
+  - `MacConnectDashboardScreen(repository: MacConnectRepository)` with 5 tabs (`NavSection.OVERVIEW`, `FILES_SYNC`, `MIRROR_AV`, `INPUT_CONTROL`, `SECURITY_HEALTH`).
+
+### Critical Existing Android Test Invariant (DO NOT BREAK)
+- **DO NOT** alter `LanStrictModeGuard.isHostAllowedInStrictLan` in `PrivacyShieldEngine.kt`, `InputGuard.isLocalPeerIpv4`, or `InputGuard.isAllowedPeerAddress` in `WireProtocol.kt` (`Batch2CoreEnginesTest.kt` explicitly asserts `assertFalse(LanStrictModeGuard.isHostAllowedInStrictLan("100.64.0.9"))`).
+- Add dedicated helpers `InputGuard.isMeshVpnCgnatIpv4(ip: String): Boolean` and `InputGuard.isDirectContinuityPeerAddress(rawHost: String, lanOnlyStrict: Boolean = false): Boolean`.
+
+---
+
+## 3. PROTOCOL V2 / V3 PARITY (MIRROR BATCH 7D-1 EXACTLY)
+
+1. **`ProtocolV2.kt`:**
+   - `DroidLinkPorts`: `const val MAC_REMOTE_DESKTOP_STREAM_PORT: Int = 47930`
+   - `DroidLinkCapabilities`: `const val MAC_REMOTE_DESKTOP_V3 = "mac_remote_desktop_v3"` (append to `defaultFullV3`)
+   - `MessageTypes`:
+     - `const val MAC_REMOTE_DESKTOP_CONFIG = "mac_remote_desktop_config"`
+     - `const val MAC_REMOTE_DESKTOP_STATUS = "mac_remote_desktop_status"`
+     - `const val MAC_REMOTE_DESKTOP_INPUT = "mac_remote_desktop_input"`
+2. **`ProtocolV3Payloads.kt`** (all `@Keep @Serializable` with default property values for partial-JSON resilience):
+   - `MacRemoteDesktopConfigPayload`: `sessionId: String`, `enabled: Boolean`, `displayMode: String = "auto"`, `width: Int = 1920`, `height: Int = 1080`, `hiDpi: Boolean = true`, `fps: Int = 60`, `bitrateBps: Int = 14_000_000`, `streamPort: Int = 47930`, `codec: String = "hevc"`, `privacyCurtainEnabled: Boolean = false`, `reverseAudioRequested: Boolean = false`.
+   - `MacRemoteDesktopStatusPayload`: `sessionId: String`, `active: Boolean`, `usingVirtualDisplay: Boolean = false`, `headlessDetected: Boolean = false`, `physicalDisplayCount: Int = 0`, `actualWidth: Int = 0`, `actualHeight: Int = 0`, `hiDpi: Boolean = true`, `actualFps: Double = 0.0`, `bitrateBps: Int = 0`, `codec: String = "hevc"`, `streamPort: Int = 47930`, `privacyCurtainActive: Boolean = false`, `powerAssertionActive: Boolean = false`, `unattendedAllowed: Boolean = false`, `screenRecordingGranted: Boolean = true`, `accessibilityGranted: Boolean = true`, `message: String? = null`, `fallbackGuidance: String? = null`.
+   - `MacRemoteDesktopInputPayload`: `sessionId: String`, `seq: Long = 0L`, `kind: String`, `dx: Double = 0.0`, `dy: Double = 0.0`, `normX: Double = 0.5`, `normY: Double = 0.5`, `button: Int = 0`, `clickCount: Int = 1`, `isDown: Boolean = false`, `macKeyCode: Int? = null`, `modifiersMask: Int = 0`, `text: String? = null`.
+
+---
+
+## 4. ANDROID CLIENT & ROUTING SPECIFICATIONS
+
+### A. New File: `android/app/src/main/java/com/droidlink/app/display/MacRemoteDesktopModule.kt`
+- Package: `com.droidlink.app.display` (public wire/UI models annotated `@Keep`).
+- Pure, unit-testable components:
+  - `enum class RemoteInputMode { TRACKPAD, DIRECT_TOUCH }`
+  - `data class RemoteResolutionPreset(val label: String, val width: Int, val height: Int)` (`1280×720`, `1920×1080`, `2560×1440`, plus `"Match Phone Aspect"` computing even dimensions from Android screen aspect ratio e.g. `1920 × evenHeight`).
+  - `class RemoteWorkstationViewport(minScale: Float = 1.0f, maxScale: Float = 5.0f)` — tracks `scale`, `panOffsetX`, `panOffsetY`; `applyTransform(zoomChange, panDxPx, panDyPx, containerWidthPx, containerHeightPx)` with strict bounds clamping; `reset()`; `screenToNormalizedDesktop(touchXPx, touchYPx, containerWidthPx, containerHeightPx, streamWidth, streamHeight): Pair<Double, Double>` accounting for letterbox/pillarbox aspect-fit rect AND active zoom + pan to return clamped `[0.0, 1.0]`.
+  - `class RemoteModifierToolbarState` — sticky `cmdActive`, `ctrlActive`, `optionActive`, `shiftActive`, `dragLocked`, `activeModifiersMask(): Int` (`MacKeyModifiers`), toggle and auto-clear after soft-keyboard key/combo dispatch.
+- `class MacRemoteDesktopModule(context: Context, router: DroidLinkTransportRouter, socketFactoryProvider: () -> SSLSocketFactory, macHostsProvider: () -> List<String>, reverseAudioPlayer: ReverseAudioPlayer, onAuditEvent: (String, String, String) -> Unit = { _, _, _ -> }) : DroidLinkFeatureModule`:
+  - Reuses `SidecarVideoDecoder` directly on `state.value.streamPort` (`DroidLinkPorts.MAC_REMOTE_DESKTOP_STREAM_PORT = 47930`).
+  - Reuses `PointerAccelerationCurve` for Trackpad Mode sub-pixel relative movement, maintaining local virtual cursor `(cursorNormX, cursorNormY)` while emitting `kind = "move_rel"` (`dx`, `dy`).
+  - Methods: `startSession(...)` / `reconfigureSession(...)` / `stopSession(notifyMac: Boolean = true)`, `attachSurfaceAndStartDecoder(surface: Surface)` / `detachSurface()`, `setInputMode(mode: RemoteInputMode)`, `sendTrackpadMove(rawDxDp, rawDyDp, dtMs)`, `sendDirectTouch(action, normX, normY, button = 0)`, `sendMouseClick(button = 0, clickCount = 1)`, `setDragLock(locked)` / `sendMouseButton(button, isDown)`, `sendTwoFingerScroll(dx, dy)`, `toggleModifier(modifierBit)`, `sendKeyCombo(macKeyCode, extraModifiers = 0, clearStickyModifiers = true)`, `sendQuickActionSpotlight()` (`KEY_SPACE` + `COMMAND`), `sendQuickActionAppSwitcher()` (`KEY_TAB` + `COMMAND`), `sendSoftKeyboardText(text)` + special Android keyCode mapping (`KEYCODE_DEL` → `KEY_DELETE`, `KEYCODE_ENTER` → `KEY_RETURN`, `KEYCODE_TAB` → `KEY_TAB`, `KEYCODE_ESCAPE` → `KEY_ESCAPE`, DPAD arrows → `KEY_*_ARROW`, ASCII A/S/Z/X/C/V/W/T when `Cmd`/`Ctrl` sticky modifier is active → `sendKeyCombo(...)`, else `kind = "text"`), and `toggleReverseAudio()` delegating to `reverseAudioPlayer.startStreaming()` / `stopStreaming(notifyMac = true)`.
+
+### B. New File: `android/app/src/main/java/com/droidlink/app/display/MacRemoteDesktopActivity.kt`
+- Fullscreen edge-to-edge immersive `ComponentActivity` (`FLAG_KEEP_SCREEN_ON`) retrieving `MacConnectApplication.repository(this).v2Bridge.macRemoteDesktop` and `reverseAudioPlayer`.
+- Hardware-decoded `SurfaceView` wrapped in Compose `graphicsLayer` (`scaleX`, `scaleY`, `translationX`, `translationY`) with:
+  - **Trackpad Mode:** 1-finger relative move + tap left-click + double-tap-drag, 2-finger tap right-click, 3-finger tap middle-click, 2-finger scroll, pinch-to-zoom viewport (when zoom-gesture pill or `>1.0x` zoom is active), and high-contrast virtual cursor crosshair/arrow indicator.
+  - **Direct Touch Mode:** 1-finger tap/drag mapped via `RemoteWorkstationViewport.screenToNormalizedDesktop`, long-press right-click, 2-finger pinch-to-zoom & pan.
+- **Compact Collapsible Obsidian-Slate Workstation Toolbar & Top HUD** (`>= 48dp` targets, TalkBack labels, `testTag`s):
+  - Live status pill (`1920×1080 · 60 FPS · HEVC`, `Headless Virtual` badge when `usingVirtualDisplay`, `Curtain On` badge when `privacyCurtainActive`), Mode switch (`Trackpad` / `Direct Touch`), Zoom reset (`1.0x`).
+  - Sticky Modifier Row: `⌘ Cmd`, `⌃ Ctrl`, `⌥ Opt`, `⇧ Shift`.
+  - Action Row: `Esc`, `Tab`, `⌘Space`, `⌘Tab`, `L-Click`, `M-Click`, `R-Click`, `Drag`.
+  - Utility Row: **Keyboard** toggle (focusable invisible key-interceptor IME field), **Res/FPS & Curtain** bottom sheet (`720p`, `1080p`, `1440p`, `Phone Aspect`, `30/60 FPS`, `HiDPI`, `Privacy Curtain` toggle), **Mac Audio** (`ReverseAudio`) live toggle pill, **Headless Setup Info** button, Collapse HUD button, and Disconnect button.
+- Also define `@Composable fun MacRemoteDesktopLaunchCard(...)` in `MacRemoteDesktopActivity.kt` (1-tap **"Open Mac Remote Desktop"**, **"Headless Auto"** / **"Privacy Curtain"** quick chips, live session status) so `DashboardScreen.kt` needs only a minimal patch in `NavSection.MIRROR_AV` and `NavSection.INPUT_CONTROL`.
+
+### C. Off-LAN / Tailscale / WireGuard + `lanOnlyStrictMode` Routing
+- Leave `InputGuard.isLocalPeerIpv4`, `InputGuard.isAllowedPeerAddress`, and `LanStrictModeGuard.isHostAllowedInStrictLan` **100% unchanged**.
+- In `WireProtocol.kt`: add `InputGuard.isMeshVpnCgnatIpv4(ip: String): Boolean` (`100.64.0.0/10`) and `InputGuard.isDirectContinuityPeerAddress(rawHost: String, lanOnlyStrict: Boolean = false): Boolean` (`isAllowedPeerAddress(rawHost) || (!lanOnlyStrict && isMeshVpnCgnatIpv4(clean))`).
+- In `TlsWebSocketServer.kt` (add optional `isHostAllowedPolicy: ((String) -> Boolean)? = null`) and `PeerSessionManager.kt` (`connectToTrustedMac` / `dialMac`): permit `InputGuard.isDirectContinuityPeerAddress(ip, lanOnlyStrict = false)` gated by `isHostAllowedPolicy?.invoke(ip) != false`.
+- In `DroidLinkV2Bridge.kt`: filter `resolveMacCandidateHosts()` (`USB Tethering -> Direct Wi-Fi/Hotspot -> Mesh VPN (Tailscale/WireGuard) -> P2P`) with `.filter { privacyShield.isHostPermitted(it) }` and stop `macRemoteDesktop` cleanly on disconnect.
+
+---
+
+## 5. EXACT FILES TO CREATE & PATCH (BATCH 7D-2)
+
+### A. Complete New Files (`=== FILE: <path> ===`)
+1. `android/app/src/main/java/com/droidlink/app/display/MacRemoteDesktopModule.kt`
+2. `android/app/src/main/java/com/droidlink/app/display/MacRemoteDesktopActivity.kt`
+3. `android/app/src/test/java/com/droidlink/app/MacRemoteDesktopTest.kt`
+
+### B. Minimal Targeted Patches (`=== PATCH: <path> ===` with Exact Context)
+1. `android/app/src/main/java/com/droidlink/app/protocol/ProtocolV2.kt`
+2. `android/app/src/main/java/com/droidlink/app/protocol/ProtocolV3Payloads.kt`
+3. `android/app/src/main/java/com/macconnect/app/protocol/WireProtocol.kt`
+4. `android/app/src/main/java/com/macconnect/app/network/TlsWebSocketServer.kt`
+5. `android/app/src/main/java/com/macconnect/app/network/PeerSessionManager.kt`
+6. `android/app/src/main/java/com/macconnect/app/service/DroidLinkV2Bridge.kt` — instantiate & register `macRemoteDesktop: MacRemoteDesktopModule`, filter `resolveMacCandidateHosts()` via `privacyShield.isHostPermitted`, stop cleanly on disconnect.
+7. `android/app/src/main/java/com/macconnect/app/ui/DashboardScreen.kt` — add `MacRemoteDesktopLaunchCard` in `NavSection.MIRROR_AV` and `NavSection.INPUT_CONTROL`.
+8. `android/app/src/main/AndroidManifest.xml` — register `com.droidlink.app.display.MacRemoteDesktopActivity` (`exported="false"`, `launchMode="singleTop"`, `configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"`, `windowSoftInputMode="adjustResize"`).
+9. `android/app/proguard-rules.pro` — add `-keep class com.droidlink.app.display.MacRemoteDesktopActivity { *; }`.
+10. `android/app/src/main/res/values/strings.xml` — define all `@string/mac_remote_desktop_*` resources in this batch.
+
+---
+
+## 6. MANDATORY ANDROID UNIT TESTS & CI VERIFICATION
+
+Create **`android/app/src/test/java/com/droidlink/app/MacRemoteDesktopTest.kt`** (JUnit4 + Robolectric `@Config(sdk = [35], application = android.app.Application::class)` + `@ConscryptMode(ConscryptMode.Mode.OFF)`):
+1. `ProtocolCodec` round-trip and partial-JSON default-field resilience for all 3 `MacRemoteDesktop*Payload` classes + `DroidLinkCapabilities.MAC_REMOTE_DESKTOP_V3 in DroidLinkCapabilities.defaultFullV3`.
+2. `RemoteWorkstationViewport` pinch-to-zoom (`1.0x..5.0x`), pan bounds clamping, and zoomed/panned screen tap → Mac normalized `(normX, normY)` inverse projection accuracy (including letterboxed aspect ratios).
+3. Trackpad Mode relative acceleration, left/right/middle click, drag-lock, and 2-finger scroll envelope emission.
+4. `RemoteModifierToolbarState` sticky `Cmd`/`Ctrl`/`Option`/`Shift` bitmask composition, `Esc` / `Tab` / `Cmd+Space` / `Cmd+Tab` combos, and sticky reset after key dispatch.
+5. `MacRemoteDesktopModule` start/status/stop lifecycle, Reverse Audio toggle delegation, and `InputGuard.isDirectContinuityPeerAddress` + `LanStrictModeGuard` enforcement for LAN, USB loopback, and Tailscale `100.64.0.0/10` (asserting `LanStrictModeGuard.isHostAllowedInStrictLan("100.64.0.9")` remains `false`).
+
+CI command that must pass:
+- `cd android && ./gradlew :app:testDebugUnitTest :app:assembleDebug :app:assembleRelease --stacktrace`
+
+Generate Batch 7D-2 now, ending with the **`CONTRACT LEDGER`** followed by:
+`[END OF BATCH 7D-2 — Push & verify Android CI Green Tick; Batch 7D complete, proceed to Batch 8 in Helium]`

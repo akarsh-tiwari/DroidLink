@@ -14,6 +14,7 @@ import com.droidlink.app.control.FindMyPhoneModule
 import com.droidlink.app.control.MediaAndRemoteModule
 import com.droidlink.app.diagnostics.DiagnosticsHealthModule
 import com.droidlink.app.diagnostics.DiagnosticsTelemetrySnapshot
+import com.droidlink.app.display.MacRemoteDesktopModule
 import com.droidlink.app.display.SidecarDisplayModule
 import com.droidlink.app.input.UniversalControlReceiver
 import com.droidlink.app.input.VoiceDictationSender
@@ -160,6 +161,7 @@ class DroidLinkV2Bridge(
             mac.lastKnownIp?.trim()?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
         }
         return multiNetwork.rankedPeerHosts(candidates.toList())
+            .filter { privacyShield.isHostPermitted(it) }
     }
 
     private val mTlsSocketFactoryProvider: () -> javax.net.ssl.SSLSocketFactory = {
@@ -382,6 +384,21 @@ class DroidLinkV2Bridge(
         macHostsProvider = { resolveMacCandidateHosts() }
     )
 
+    val macRemoteDesktop = MacRemoteDesktopModule(
+        context = appContext,
+        router = router,
+        socketFactoryProvider = mTlsSocketFactoryProvider,
+        macHostsProvider = { resolveMacCandidateHosts() },
+        reverseAudioPlayer = reverseAudioPlayer,
+        onAuditEvent = { eventType, actor, details ->
+            privacyShield.recordAuditEvent(
+                eventType = eventType,
+                actor = actor,
+                details = details
+            )
+        }
+    )
+
     val instantHotspot = InstantHotspotController(
         context = appContext,
         localFingerprintProvider = { identityStore.certificateFingerprint },
@@ -509,6 +526,7 @@ class DroidLinkV2Bridge(
         onDeviceOcr,
         universalControlReceiver,
         sidecarDisplay,
+        macRemoteDesktop,
         instantHotspot,
         documentScanner,
         contextAutomation,
@@ -639,6 +657,7 @@ class DroidLinkV2Bridge(
         trackpadClient.stopSession(notifyMac = false)
         universalControlReceiver.onDisconnected()
         sidecarDisplay.stopSession(notifyMac = false)
+        macRemoteDesktop.stopSession(notifyMac = false)
         voiceDictation.onDisconnected()
         bandwidthQos.clearAllAutomaticSignals()
         reverseAudioPlayer.stopStreaming(notifyMac = false)
@@ -670,6 +689,7 @@ class DroidLinkV2Bridge(
         } else {
             universalControlReceiver.onDisconnected()
             sidecarDisplay.stopSession(notifyMac = false)
+            macRemoteDesktop.stopSession(notifyMac = false)
             voiceDictation.onDisconnected()
             bandwidthQos.clearAllAutomaticSignals()
         }

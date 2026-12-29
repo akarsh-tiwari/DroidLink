@@ -32,6 +32,7 @@ object DroidLinkPorts {
     const val EXTENDED_DISPLAY_STREAM_PORT: Int = 47927
     const val TRACKPAD_UDP_PORT: Int = 47928
     const val REVERSE_AUDIO_PORT: Int = 47929
+    const val MAC_REMOTE_DESKTOP_STREAM_PORT: Int = 47930
     const val USB_WS_PORT: Int = 47931
     const val USB_FILE_PORT: Int = 47932
     const val MDNS_SERVICE_TYPE: String = "_droidlink._tcp."
@@ -97,6 +98,7 @@ object DroidLinkCapabilities {
     const val ECO_POWER_FSM_V3 = "eco_power_fsm_v3"
     const val OFFLINE_QUEUE_V3 = "offline_queue_v3"
     const val BLE_COMPACT_15M_V3 = "ble_compact_15m_v3"
+    const val MAC_REMOTE_DESKTOP_V3 = "mac_remote_desktop_v3"
 
     val defaultFullV3: List<String> = listOf(
         FILES, RESUME, FOLDERS, THUMBNAILS, CLIPBOARD_E2EE,
@@ -118,7 +120,7 @@ object DroidLinkCapabilities {
         LIVE_WEBCAM_CONTROLS_V3, VOICE_DICTATION_V3, SMART_OTP_AUTOFILL_V3,
         BROWSER_TAB_HANDOFF_V3, MACRO_DECK_V3, PRIVACY_BLACKOUT_V3,
         CALL_AUDIO_AUTOMATION_V3, DIAGNOSTICS_HEALTH_V3, ECO_POWER_FSM_V3,
-        OFFLINE_QUEUE_V3, BLE_COMPACT_15M_V3
+        OFFLINE_QUEUE_V3, BLE_COMPACT_15M_V3, MAC_REMOTE_DESKTOP_V3
     )
 
     val defaultFullV2: List<String> = defaultFullV3
@@ -431,6 +433,11 @@ object MessageTypes {
     const val DIAGNOSTICS_REPORT = "diagnostics_report"
     const val ECO_POWER_CONFIG = "eco_power_config"
     const val ECO_POWER_STATUS = "eco_power_status"
+
+    // v3.1.0: Mac Remote Desktop & Headless Mac mini Mode ([FEAT-23])
+    const val MAC_REMOTE_DESKTOP_CONFIG = "mac_remote_desktop_config"
+    const val MAC_REMOTE_DESKTOP_STATUS = "mac_remote_desktop_status"
+    const val MAC_REMOTE_DESKTOP_INPUT = "mac_remote_desktop_input"
 
     // Error
     const val ERROR = "error"

@@ -58,6 +58,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.droidlink.app.audio.AudioOutputRoute
 import com.droidlink.app.audio.ReverseAudioUiState
+import com.droidlink.app.display.MacRemoteDesktopLaunchCard
 import com.droidlink.app.proximity.ProximityAutoLockUiState
 import com.droidlink.app.proximity.ProximityLockPolicy
 import com.droidlink.app.system.WebcamResolutionPreset
@@ -141,6 +142,7 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     }.collectAsState(initial = emptyList())
     val qosStatus by repository.v2Bridge.bandwidthQos.status.collectAsState()
     val dictationState by repository.v2Bridge.voiceDictation.state.collectAsState()
+    val macRemoteDesktopState by repository.v2Bridge.macRemoteDesktop.state.collectAsState()
 
     val uiScope = rememberCoroutineScope()
 
@@ -698,6 +700,26 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                         )
                     }
                     item {
+                        MacRemoteDesktopLaunchCard(
+                            state = macRemoteDesktopState,
+                            isMacConnected = connectionState.isConnected,
+                            macName = connectionState.activeMac?.displayLabel ?: "Mac",
+                            onOpenRemoteDesktop = { mode, curtain ->
+                                repository.v2Bridge.macRemoteDesktop.startSession(
+                                    displayMode = mode,
+                                    privacyCurtainEnabled = curtain,
+                                    targetDeviceId = connectionState.activeMac?.deviceId
+                                )
+                            },
+                            onStopRemoteDesktop = {
+                                repository.v2Bridge.macRemoteDesktop.stopSession(
+                                    notifyMac = true,
+                                    targetDeviceId = connectionState.activeMac?.deviceId
+                                )
+                            }
+                        )
+                    }
+                    item {
                         MirrorAvExtensionsBentoCard(
                             isMacConnected = connectionState.isConnected,
                             onTriggerQuickAction = { repository.triggerMacQuickAction(it) }
@@ -744,6 +766,26 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                             isMacConnected = connectionState.isConnected,
                             macName = connectionState.activeMac?.displayLabel ?: "Mac",
                             onOpenTrackpad = { showTrackpadScreen = true }
+                        )
+                    }
+                    item {
+                        MacRemoteDesktopLaunchCard(
+                            state = macRemoteDesktopState,
+                            isMacConnected = connectionState.isConnected,
+                            macName = connectionState.activeMac?.displayLabel ?: "Mac",
+                            onOpenRemoteDesktop = { mode, curtain ->
+                                repository.v2Bridge.macRemoteDesktop.startSession(
+                                    displayMode = mode,
+                                    privacyCurtainEnabled = curtain,
+                                    targetDeviceId = connectionState.activeMac?.deviceId
+                                )
+                            },
+                            onStopRemoteDesktop = {
+                                repository.v2Bridge.macRemoteDesktop.stopSession(
+                                    notifyMac = true,
+                                    targetDeviceId = connectionState.activeMac?.deviceId
+                                )
+                            }
                         )
                     }
                     item {
