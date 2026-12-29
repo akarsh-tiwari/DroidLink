@@ -26,6 +26,12 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache Robolectric Android SDK jars
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-${{ runner.os }}-sdk35-4.14.1-v1
+
       - name: Decode Release Keystore from Secrets (if configured)
         id: keystore
         env:
@@ -41,6 +47,7 @@ jobs:
       - name: Run Unit Tests & Assemble R8 Release APK
         working-directory: android
         env:
+          JAVA_TOOL_OPTIONS: "-Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2"
           DROIDLINK_KEYSTORE_PATH: ${{ steps.keystore.outputs.keystore_path }}
           DROIDLINK_KEYSTORE_PASSWORD: ${{ secrets.DROIDLINK_KEYSTORE_PASSWORD }}
           DROIDLINK_KEY_ALIAS: ${{ secrets.DROIDLINK_KEY_ALIAS }}
