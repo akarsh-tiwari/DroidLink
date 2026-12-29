@@ -457,7 +457,10 @@ data class ExtDisplayTouchPayload(
     val pressure: Double = 1.0,
     val deltaX: Double = 0.0,
     val deltaY: Double = 0.0,
-    val scale: Double = 1.0
+    val scale: Double = 1.0,
+    val tiltX: Double = 0.0,
+    val tiltY: Double = 0.0,
+    val toolType: String = "finger"
 )
 
 // MARK: - BLE Instant Hotspot, Document Scanner & PDF Markup Payloads

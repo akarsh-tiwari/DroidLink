@@ -70,6 +70,7 @@ public final class IOSConnectionManager: ObservableObject {
     public let photoBackup: IOSPhotoBackupService
     public let reverseAudio: ReverseAudioReceiver
     public let continuityV3: SharedContinuityV3Controller
+    public let sidecarDisplay: IOSSidecarDisplayService
 
     private var wsClient: MTLSWebSocketClient?
     private var localIdentity: DroidLinkIdentityMaterial?
@@ -138,6 +139,7 @@ public final class IOSConnectionManager: ObservableObject {
             localPlatform: "ios",
             localDeviceNameProvider: { deviceName }
         )
+        self.sidecarDisplay = IOSSidecarDisplayService()
     }
 
     public var isConnected: Bool {
@@ -355,6 +357,7 @@ public final class IOSConnectionManager: ObservableObject {
         bleProximity.stop()
         reverseAudio.stop()
         continuityV3.stop()
+        sidecarDisplay.stopDisplaySession(notifyMac: false)
         connectionState = .disconnected
     }
 
@@ -542,6 +545,7 @@ public final class IOSConnectionManager: ObservableObject {
         photoBackup.attach(router: router)
         reverseAudio.attach(router: router)
         continuityV3.attach(router: router)
+        sidecarDisplay.attach(router: router, localIdentity: identity.secIdentity)
     }
 
     private func handleTransportStateChanged(_ newState: MTLSConnectionState) {
@@ -562,6 +566,12 @@ public final class IOSConnectionManager: ObservableObject {
                 )
                 trackpad.configureTarget(host: host, port: DroidLinkPorts.trackpadUdpPort)
                 cameraStream.configureTarget(host: host, port: DroidLinkPorts.virtualWebcamPort)
+                sidecarDisplay.configureTarget(
+                    host: host,
+                    port: DroidLinkPorts.extendedDisplayStreamPort,
+                    peerFingerprint: profile.pinnedCertFingerprint,
+                    macDeviceId: profile.deviceId
+                )
                 transferClient.startInboundDataListener(expectedPeerFingerprint: profile.pinnedCertFingerprint)
                 drainShareExtensionSpool()
             }
@@ -663,7 +673,8 @@ public final class IOSConnectionManager: ObservableObject {
             telemetry,
             photoBackup,
             reverseAudio,
-            continuityV3
+            continuityV3,
+            sidecarDisplay
         ]
         for module in modules where module.handledTypes.contains(envelope.type) {
             await module.handle(envelope: envelope)

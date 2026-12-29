@@ -3,11 +3,17 @@ package com.droidlink.app.mirror
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -23,6 +29,8 @@ import kotlin.math.hypot
  * Zero-ADB Remote Control AccessibilityService + opt-in v3.1.0 hooks:
  * - Translates normalized pointer, swipe, scroll, keyboard text, and system navigation
  *   events from the paired macOS mirror window into native Android gestures and global actions.
+ * - `[FEAT-4]` Hardware-accelerated floating Universal Control cursor overlay (`TYPE_ACCESSIBILITY_OVERLAY`)
+ *   and key/gesture dispatch without requiring `adb` or `SYSTEM_ALERT_WINDOW`.
  * - `[FEAT-18]` Reports top-window package changes to Privacy Shield (only when enabled).
  * - `[FIX-5]` Supports opt-in background clipboard copy trigger on Android 12–15 when enabled.
  * - `[FEAT-19]` Reads active browser URL bar for 1-tap Browser Tab Handoff (strictly opt-in).
@@ -48,6 +56,9 @@ class DroidLinkAccessibilityService : AccessibilityService() {
 
     @Volatile
     private var lastObservedUrl: String? = null
+
+    private var cursorOverlayView: UniversalCursorOverlayView? = null
+    private var cursorLayoutParams: WindowManager.LayoutParams? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -100,10 +111,11 @@ class DroidLinkAccessibilityService : AccessibilityService() {
     }
 
     override fun onInterrupt() {
-        // Nothing to tear down on interrupt.
+        removeUniversalCursorOverlay()
     }
 
     override fun onDestroy() {
+        removeUniversalCursorOverlay()
         if (instanceRef.get() === this) {
             instanceRef = WeakReference(null)
         }
@@ -333,6 +345,228 @@ class DroidLinkAccessibilityService : AccessibilityService() {
 
         fun handleMirrorInput(input: MirrorInputPayload): Boolean {
             return instanceRef.get()?.executeInput(input) ?: false
+        }
+
+        fun showUniversalCursor(x: Float, y: Float, dragging: Boolean = false): Boolean {
+            val svc = instanceRef.get() ?: return false
+            svc.showOrMoveUniversalCursor(x, y, dragging)
+            return true
+        }
+
+        fun updateUniversalCursor(x: Float, y: Float, dragging: Boolean = false): Boolean {
+            val svc = instanceRef.get() ?: return false
+            svc.showOrMoveUniversalCursor(x, y, dragging)
+            return true
+        }
+
+        fun hideUniversalCursor() {
+            instanceRef.get()?.removeUniversalCursorOverlay()
+        }
+
+        fun dispatchUniversalTap(x: Float, y: Float, durationMs: Long = 45L): Boolean {
+            val svc = instanceRef.get() ?: return false
+            return svc.dispatchSingleTap(x, y, durationMs.coerceIn(25L, 500L))
+        }
+
+        fun dispatchUniversalDrag(
+            x1: Float,
+            y1: Float,
+            x2: Float,
+            y2: Float,
+            durationMs: Long = 160L
+        ): Boolean {
+            val svc = instanceRef.get() ?: return false
+            return svc.dispatchSwipe(x1, y1, x2, y2, durationMs.coerceIn(60L, 1000L))
+        }
+
+        fun dispatchUniversalScroll(x: Float, y: Float, dx: Float, dy: Float): Boolean {
+            val svc = instanceRef.get() ?: return false
+            return svc.executeUniversalScroll(x, y, dx, dy)
+        }
+
+        fun dispatchUniversalGlobalAction(actionName: String): Boolean {
+            val svc = instanceRef.get() ?: return false
+            return svc.executeGlobalActionByName(actionName)
+        }
+
+        fun dispatchUniversalKey(keyCode: Int?, modifiersMask: Long, text: String?): Boolean {
+            val svc = instanceRef.get() ?: return false
+            return svc.executeUniversalKey(keyCode, modifiersMask, text)
+        }
+    }
+
+    internal fun showOrMoveUniversalCursor(x: Float, y: Float, dragging: Boolean) {
+        mainHandler.post {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager ?: return@post
+            val density = resources.displayMetrics.density.coerceAtLeast(1f)
+            val sizePx = (36f * density).toInt().coerceAtLeast(36)
+
+            val existingView = cursorOverlayView
+            val existingParams = cursorLayoutParams
+            if (existingView == null || existingParams == null) {
+                val view = UniversalCursorOverlayView(this).apply {
+                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                    isDraggingState = dragging
+                }
+                val params = WindowManager.LayoutParams(
+                    sizePx,
+                    sizePx,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    PixelFormat.TRANSLUCENT
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    this.x = x.toInt()
+                    this.y = y.toInt()
+                }
+                runCatching {
+                    wm.addView(view, params)
+                    cursorOverlayView = view
+                    cursorLayoutParams = params
+                }
+            } else {
+                existingParams.x = x.toInt()
+                existingParams.y = y.toInt()
+                existingView.isDraggingState = dragging
+                runCatching { wm.updateViewLayout(existingView, existingParams) }
+            }
+        }
+    }
+
+    internal fun removeUniversalCursorOverlay() {
+        mainHandler.post {
+            val view = cursorOverlayView ?: return@post
+            cursorOverlayView = null
+            cursorLayoutParams = null
+            val wm = getSystemService(Context.WINDOW_SERVICE) as? WindowManager
+            runCatching { wm?.removeViewImmediate(view) }
+        }
+    }
+
+    private fun executeUniversalScroll(x: Float, y: Float, dx: Float, dy: Float): Boolean {
+        val (w, h) = screenDimensions()
+        val startX = x.coerceIn(12f, (w - 12).coerceAtLeast(12).toFloat())
+        val startY = y.coerceIn(12f, (h - 12).coerceAtLeast(12).toFloat())
+        val clampedDx = dx.coerceIn(-w * 0.35f, w * 0.35f)
+        val clampedDy = dy.coerceIn(-h * 0.35f, h * 0.35f)
+        val endX = (startX + clampedDx).coerceIn(8f, (w - 8).coerceAtLeast(8).toFloat())
+        val endY = (startY + clampedDy).coerceIn(8f, (h - 8).coerceAtLeast(8).toFloat())
+        return dispatchSwipe(startX, startY, endX, endY, 130L)
+    }
+
+    private fun executeGlobalActionByName(actionName: String): Boolean {
+        val actionId = when (actionName.lowercase()) {
+            "back" -> GLOBAL_ACTION_BACK
+            "home" -> GLOBAL_ACTION_HOME
+            "recents", "overview" -> GLOBAL_ACTION_RECENTS
+            "notifications" -> GLOBAL_ACTION_NOTIFICATIONS
+            "quick_settings" -> GLOBAL_ACTION_QUICK_SETTINGS
+            "power_dialog" -> GLOBAL_ACTION_POWER_DIALOG
+            "lock" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) GLOBAL_ACTION_LOCK_SCREEN else GLOBAL_ACTION_HOME
+            "screenshot" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) GLOBAL_ACTION_TAKE_SCREENSHOT else return false
+            else -> return false
+        }
+        mainHandler.post { performGlobalAction(actionId) }
+        return true
+    }
+
+    private fun executeUniversalKey(keyCode: Int?, modifiersMask: Long, text: String?): Boolean {
+        val commandOrControl = (modifiersMask and ((1L shl 1) or (1L shl 3))) != 0L
+        if (commandOrControl && !text.isNullOrEmpty()) {
+            val shortcut = text.lowercase()
+            mainHandler.post {
+                val root = rootInActiveWindow ?: return@post
+                val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                    ?: findFirstEditableNode(root)
+                    ?: return@post
+                when (shortcut) {
+                    "c" -> focused.performAction(AccessibilityNodeInfo.ACTION_COPY)
+                    "v" -> focused.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+                    "x" -> focused.performAction(AccessibilityNodeInfo.ACTION_CUT)
+                    "a" -> {
+                        val len = focused.text?.length ?: 0
+                        val args = Bundle().apply {
+                            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                            putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, len)
+                        }
+                        focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, args)
+                    }
+                }
+            }
+            return true
+        }
+
+        val resolvedText = when (keyCode) {
+            36, 76 -> "\n" // Return / Enter
+            51 -> "\b"     // Backspace / Delete
+            48 -> "\t"     // Tab
+            53 -> {
+                mainHandler.post { performGlobalAction(GLOBAL_ACTION_BACK) }
+                return true
+            }
+            else -> text
+        } ?: return false
+
+        if (resolvedText.isEmpty()) return false
+        mainHandler.post { injectTextIntoFocusedNode(resolvedText) }
+        return true
+    }
+
+    private class UniversalCursorOverlayView(context: Context) : View(context) {
+        var isDraggingState: Boolean = false
+            set(value) {
+                if (field != value) {
+                    field = value
+                    invalidate()
+                }
+            }
+
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+            color = Color.parseColor("#0B0F17")
+        }
+
+        private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.5f
+            strokeJoin = Paint.Join.ROUND
+            color = Color.WHITE
+        }
+
+        private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.0f
+            color = Color.parseColor("#38BDF8")
+        }
+
+        private val pointerPath = Path()
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val d = resources.displayMetrics.density.coerceAtLeast(1f)
+            haloPaint.color = if (isDraggingState) {
+                Color.parseColor("#10B981")
+            } else {
+                Color.parseColor("#38BDF8")
+            }
+            haloPaint.alpha = if (isDraggingState) 230 else 170
+            canvas.drawCircle(6f * d, 6f * d, 4.5f * d, haloPaint)
+
+            pointerPath.reset()
+            pointerPath.moveTo(2f * d, 2f * d)
+            pointerPath.lineTo(2f * d, 22f * d)
+            pointerPath.lineTo(7.5f * d, 17f * d)
+            pointerPath.lineTo(11.5f * d, 25f * d)
+            pointerPath.lineTo(14.5f * d, 23.5f * d)
+            pointerPath.lineTo(10.5f * d, 15.5f * d)
+            pointerPath.lineTo(17.5f * d, 15.5f * d)
+            pointerPath.close()
+
+            canvas.drawPath(pointerPath, fillPaint)
+            canvas.drawPath(pointerPath, strokePaint)
         }
     }
 }

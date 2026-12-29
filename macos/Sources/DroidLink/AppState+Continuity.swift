@@ -92,6 +92,16 @@ extension AppState {
         clipboardManager.startMonitoring()
         virtualMicDriverManager.attach(router: v2TransportRouter)
         trackpadReceiver.start()
+        universalControl.targetDeviceIdProvider = { [weak self] in
+            self?.activeContinuityDevice?.deviceId
+        }
+        universalControl.onCrossEdgeClipboardHandoff = { [weak self] enteringRemote in
+            guard let self, enteringRemote, self.clipboardSyncEnabled else { return }
+            self.clipboardManager.pushCurrentClipboardNow()
+        }
+        sidecarDisplay.targetDeviceIdProvider = { [weak self] in
+            self?.activeContinuityDevice?.deviceId
+        }
         if bleProximityEnabled {
             bleProximityEngine.start()
         }
@@ -514,6 +524,8 @@ extension AppState {
                 s.diagnosticsHealth.recordEvent("Disconnected from peer")
                 s.parallelChunkedTransfer.onNetworkDropped()
                 s.reverseAudioStreamer.stopStreaming(notifyPeer: false)
+                s.universalControl.releaseCapture(reason: "disconnect", notifyPeer: false)
+                s.sidecarDisplay.stopSession(notifyPeer: false)
                 // [OPT-4] Exit connected standby and trigger a bounded 15s burst discovery.
                 s.discovery.setConnectedStandby(false)
                 s.discovery.triggerBurstDiscovery(reason: "disconnect")
@@ -732,6 +744,12 @@ extension AppState {
                 }
                 if s.onDeviceOcr.handledTypes.contains(envelope.type) {
                     await s.onDeviceOcr.handle(envelope: envelope)
+                }
+                if s.universalControl.handledTypes.contains(envelope.type) {
+                    await s.universalControl.handle(envelope: envelope)
+                }
+                if s.sidecarDisplay.handledTypes.contains(envelope.type) {
+                    await s.sidecarDisplay.handle(envelope: envelope)
                 }
                 if envelope.type == .fsListResponse,
                    let vfsResp = try? envelope.decodePayload(FsListResponsePayload.self),

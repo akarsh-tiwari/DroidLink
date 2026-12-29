@@ -6,6 +6,7 @@ import SwiftUI
 
 public struct CameraStreamView: View {
     @EnvironmentObject private var manager: IOSConnectionManager
+    @State private var showingSidecarDisplay = false
 
     public init() {}
 
@@ -105,14 +106,28 @@ public struct CameraStreamView: View {
                     .buttonStyle(.borderedProminent)
                     .tint(manager.cameraStream.isStreaming ? DroidLinkTheme.crimson : DroidLinkTheme.emerald)
                     .disabled(!manager.isConnected && !manager.cameraStream.isStreaming)
+                    Button {
+                        showingSidecarDisplay = true
+                    } label: {
+                        Label("Launch Wireless Second Display (Sidecar)", systemImage: "display")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(DroidLinkTheme.skyBlue)
+                    .disabled(!manager.isConnected)
                 }
             }
             .padding(.horizontal)
             .padding(.bottom, 8)
         }
         .background(Color(.systemGroupedBackground))
-        .navigationTitle("Mac Virtual Webcam")
+        .navigationTitle("Mirror & Virtual AV")
         .navigationBarTitleDisplayMode(.inline)
+        .fullScreenCover(isPresented: $showingSidecarDisplay) {
+            SidecarDisplayView()
+                .environmentObject(manager)
+        }
         .task {
             await manager.cameraStream.requestPermissionsAndPreparePreview()
         }

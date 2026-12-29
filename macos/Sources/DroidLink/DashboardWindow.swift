@@ -1644,12 +1644,48 @@ public struct DashboardWindowView: View {
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text("Extended Second Display (Sidecar)")
                                         .font(.subheadline.weight(.semibold))
-                                    Text("Use Android tablet/phone as wireless secondary display (runtime-safe display bridge)")
+                                    Text(appState.sidecarDisplay.statusText)
                                         .font(.caption2)
-                                        .foregroundStyle(.secondary)
+                                        .foregroundStyle(appState.sidecarDisplay.isActive ? ContinuityTheme.emerald : .secondary)
                                 }
                             }
                             .toggleStyle(.switch)
+                            .onChange(of: appState.extendedDisplayEnabled) { _, enabled in
+                                if enabled {
+                                    Task {
+                                        let ok = await appState.sidecarDisplay.startSession(deviceId: deviceId.isEmpty ? nil : deviceId)
+                                        if !ok {
+                                            appState.extendedDisplayEnabled = false
+                                        }
+                                    }
+                                } else {
+                                    appState.sidecarDisplay.stopSession(notifyPeer: true)
+                                }
+                            }
+
+                            HStack(spacing: 8) {
+                                Picker("Refresh", selection: Binding(
+                                    get: { appState.sidecarDisplay.selectedFps },
+                                    set: { appState.sidecarDisplay.selectedFps = $0 }
+                                )) {
+                                    Text("60 Hz").tag(60)
+                                    Text("120 Hz").tag(120)
+                                }
+                                .pickerStyle(.segmented)
+                                .controlSize(.small)
+
+                                ContinuityStatusPill(
+                                    title: appState.sidecarDisplay.activeCodec.wireName.uppercased(),
+                                    tint: appState.sidecarDisplay.isActive ? ContinuityTheme.emerald : ContinuityTheme.skyBlue
+                                )
+                            }
+
+                            if let sidecarError = appState.sidecarDisplay.statusError {
+                                Text(sidecarError)
+                                    .font(.caption2)
+                                    .foregroundStyle(ContinuityTheme.amber)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                     .frame(maxWidth: 340)
@@ -1849,8 +1885,26 @@ public struct DashboardWindowView: View {
                                     .font(.headline)
                                     .foregroundStyle(ContinuityTheme.emerald)
                                 Spacer()
-                                ContinuityStatusPill(title: "Edge: \(appState.universalControlEdge.rawValue)", tint: ContinuityTheme.skyBlue)
+                                ContinuityStatusPill(
+                                    title: appState.universalControl.isCapturingRemote
+                                        ? "Controlling Peer"
+                                        : (appState.universalControl.isEventTapActive ? "Edge: \(appState.universalControlEdge.rawValue)" : "Standby"),
+                                    tint: appState.universalControl.isCapturingRemote ? ContinuityTheme.emerald : ContinuityTheme.skyBlue
+                                )
                             }
+
+                            Toggle(isOn: Binding(
+                                get: { appState.universalControl.isEnabled },
+                                set: { enabled in
+                                    appState.universalControl.arrangedEdge = appState.universalControlEdge.arrangementEdge
+                                    appState.universalControl.setEnabled(enabled, promptForPermission: enabled)
+                                }
+                            )) {
+                                Text("Enable Edge-Cursor Flow (Mac → Android/iPad)")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            .toggleStyle(.switch)
+                            .controlSize(.small)
 
                             Picker("Phone Screen Edge", selection: $appState.universalControlEdge) {
                                 ForEach(UniversalControlEdge.allCases) { edge in
@@ -1858,10 +1912,20 @@ public struct DashboardWindowView: View {
                                 }
                             }
                             .pickerStyle(.segmented)
+                            .onChange(of: appState.universalControlEdge) { _, nextEdge in
+                                appState.universalControl.arrangedEdge = nextEdge.arrangementEdge
+                            }
 
-                            Text("Push your Mac cursor past the \(appState.universalControlEdge.rawValue.lowercased()) display edge to seamlessly control your paired Android device.")
+                            Text("\(appState.universalControl.lastEventSummary) · Push cursor past the \(appState.universalControlEdge.rawValue.lowercased()) edge; press ⌃⌥Esc anytime to return.")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
+
+                            if let ucError = appState.universalControl.statusError {
+                                Text(ucError)
+                                    .font(.caption2)
+                                    .foregroundStyle(ContinuityTheme.amber)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                     }
                 }

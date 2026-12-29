@@ -151,6 +151,15 @@
             android:showWhenLocked="true"
             android:turnScreenOn="true" />
 
+        <!-- v3.1.0 Wireless Second Display ("Sidecar") Fullscreen Hardware HEVC Receiver Activity -->
+        <activity
+            android:name="com.droidlink.app.display.SidecarDisplayActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:label="@string/sidecar_display_title"
+            android:launchMode="singleTop"
+            android:screenOrientation="sensorLandscape" />
+
         <service
             android:name=".service.MacConnectService"
             android:enabled="true"

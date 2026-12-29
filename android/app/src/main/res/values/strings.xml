@@ -33,4 +33,10 @@
     <string name="continuity_otp_title">Smart 2FA OTP Auto-Bridge</string>
     <string name="continuity_otp_subtitle">Streams verification codes ephemerally over mTLS (90s auto-expire)</string>
     <string name="continuity_focus_title">Shared Focus Timer</string>
+    <string name="universal_control_title">Universal Control</string>
+    <string name="sidecar_display_title">Sidecar Extended Display</string>
+    <string name="sidecar_stylus_active">Stylus Pressure Active</string>
+    <string name="sidecar_hide_hud">Hide Display Controls</string>
+    <string name="sidecar_show_hud">Show Display Controls</string>
+    <string name="sidecar_disconnect">Disconnect Extended Display</string>
 </resources>

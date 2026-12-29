@@ -25,13 +25,21 @@ public enum TransportPreferenceMode: String, CaseIterable, Identifiable, Codable
     }
 }
 
-/// Edge placement for Universal Control cursor crossing (capability-gated for Batch 5–7 handoff).
+/// Edge placement for Universal Control cursor crossing.
 public enum UniversalControlEdge: String, CaseIterable, Identifiable, Codable, Sendable {
     case left = "Left"
     case right = "Right"
     case bottom = "Bottom"
 
     public var id: String { rawValue }
+
+    public var arrangementEdge: DisplayArrangementEdge {
+        switch self {
+        case .left: return .left
+        case .right: return .right
+        case .bottom: return .bottom
+        }
+    }
 }
 
 /// Central macOS coordinator wiring all v3.1.0 modules together for both Menu Bar & 5-View Dashboard Window.
@@ -87,6 +95,8 @@ public final class DroidLinkAppState: ObservableObject {
     public let wirelessVfs: WirelessVfsClient
     public let quickShareSender: QuickShareSender
     public let onDeviceOcr: OnDeviceOcrEngine
+    public let universalControl: UniversalControlManager
+    public let sidecarDisplay: SidecarVirtualDisplayManager
 
     public init(
         localDeviceId: String = UserDefaults.standard.string(forKey: "droidlink.localDeviceId") ?? UUID().uuidString,
@@ -146,6 +156,8 @@ public final class DroidLinkAppState: ObservableObject {
         self.wirelessVfs = WirelessVfsClient(router: engine)
         self.quickShareSender = QuickShareSender()
         self.onDeviceOcr = OnDeviceOcrEngine(router: engine)
+        self.universalControl = UniversalControlManager(router: engine, arrangedEdge: .right)
+        self.sidecarDisplay = SidecarVirtualDisplayManager(router: engine)
 
         self.webCompanion = LocalWebCompanionServer(
             clipboardModule: clipboard,
@@ -230,8 +242,24 @@ public final class DroidLinkAppState: ObservableObject {
             trackpadReceiver,
             proximityAutoLock,
             wirelessVfs,
-            onDeviceOcr
+            onDeviceOcr,
+            universalControl,
+            sidecarDisplay
         ].forEach { engine.register(module: $0) }
+
+        self.universalControl.targetDeviceIdProvider = { [weak self] in
+            self?.effectiveDeviceId
+        }
+        self.universalControl.onCrossEdgeClipboardHandoff = { [weak self] enteringRemote in
+            guard let self, enteringRemote else { return }
+            if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+                let entry = ClipboardPushPayload(mimeType: "text/plain", text: text, sourceApp: "Universal Control")
+                self.clipboard.copyItemToMacClipboard(entry, alsoPushToPhone: true)
+            }
+        }
+        self.sidecarDisplay.targetDeviceIdProvider = { [weak self] in
+            self?.effectiveDeviceId
+        }
 
         self.selectedDeviceId = trustStore.pairedDevices.first?.deviceId
         _ = self.diagnosticsHealth.refreshPermissionHealth()

@@ -13,6 +13,8 @@ import com.droidlink.app.control.FindMyPhoneModule
 import com.droidlink.app.control.MediaAndRemoteModule
 import com.droidlink.app.diagnostics.DiagnosticsHealthModule
 import com.droidlink.app.diagnostics.DiagnosticsTelemetrySnapshot
+import com.droidlink.app.display.SidecarDisplayModule
+import com.droidlink.app.input.UniversalControlReceiver
 import com.droidlink.app.input.WirelessTrackpadClient
 import com.droidlink.app.installer.WirelessApkInstallerModule
 import com.droidlink.app.mirror.DroidLinkAccessibilityService
@@ -354,6 +356,21 @@ class DroidLinkV2Bridge(
         router = router
     )
 
+    val universalControlReceiver = UniversalControlReceiver(
+        context = appContext,
+        router = router,
+        onCrossEdgeClipboardSync = {
+            clipboardHistory.pushCurrentClipboardToMac(force = false)
+        }
+    )
+
+    val sidecarDisplay = SidecarDisplayModule(
+        context = appContext,
+        router = router,
+        socketFactoryProvider = mTlsSocketFactoryProvider,
+        macHostsProvider = { resolveMacCandidateHosts() }
+    )
+
     private val modules: List<DroidLinkFeatureModule> = listOf(
         notificationSync,
         smsAndCall,
@@ -381,7 +398,9 @@ class DroidLinkV2Bridge(
         diagnostics,
         vfsModule,
         wirelessApkInstaller,
-        onDeviceOcr
+        onDeviceOcr,
+        universalControlReceiver,
+        sidecarDisplay
     )
 
     @Volatile
@@ -474,6 +493,8 @@ class DroidLinkV2Bridge(
         multiNetwork.release()
         continuityV3.stopAll()
         trackpadClient.stopSession(notifyMac = false)
+        universalControlReceiver.onDisconnected()
+        sidecarDisplay.stopSession(notifyMac = false)
         reverseAudioPlayer.stopStreaming(notifyMac = false)
         findMyPhone.stopRinging(notifyMac = false)
         bleProximity.stop()
@@ -499,6 +520,9 @@ class DroidLinkV2Bridge(
                 actor = activeDeviceId ?: "mac_peer",
                 details = "Authenticated mTLS session active"
             )
+        } else {
+            universalControlReceiver.onDisconnected()
+            sidecarDisplay.stopSession(notifyMac = false)
         }
     }
 

@@ -991,6 +991,9 @@ public struct ExtDisplayTouchPayload: Codable, Equatable, Sendable {
     public let deltaX: Double
     public let deltaY: Double
     public let scale: Double
+    public let tiltX: Double
+    public let tiltY: Double
+    public let toolType: String
 
     public init(
         sessionId: String,
@@ -1001,7 +1004,10 @@ public struct ExtDisplayTouchPayload: Codable, Equatable, Sendable {
         pressure: Double = 1.0,
         deltaX: Double = 0,
         deltaY: Double = 0,
-        scale: Double = 1.0
+        scale: Double = 1.0,
+        tiltX: Double = 0,
+        tiltY: Double = 0,
+        toolType: String = "finger"
     ) {
         self.sessionId = sessionId
         self.action = action
@@ -1012,6 +1018,29 @@ public struct ExtDisplayTouchPayload: Codable, Equatable, Sendable {
         self.deltaX = deltaX
         self.deltaY = deltaY
         self.scale = scale
+        self.tiltX = tiltX
+        self.tiltY = tiltY
+        self.toolType = toolType
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionId, action, pointerId, normX, normY, pressure, deltaX, deltaY, scale, tiltX, tiltY, toolType
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.sessionId = try c.decode(String.self, forKey: .sessionId)
+        self.action = try c.decode(String.self, forKey: .action)
+        self.pointerId = try c.decodeIfPresent(Int.self, forKey: .pointerId) ?? 0
+        self.normX = try c.decode(Double.self, forKey: .normX)
+        self.normY = try c.decode(Double.self, forKey: .normY)
+        self.pressure = try c.decodeIfPresent(Double.self, forKey: .pressure) ?? 1.0
+        self.deltaX = try c.decodeIfPresent(Double.self, forKey: .deltaX) ?? 0
+        self.deltaY = try c.decodeIfPresent(Double.self, forKey: .deltaY) ?? 0
+        self.scale = try c.decodeIfPresent(Double.self, forKey: .scale) ?? 1.0
+        self.tiltX = try c.decodeIfPresent(Double.self, forKey: .tiltX) ?? 0
+        self.tiltY = try c.decodeIfPresent(Double.self, forKey: .tiltY) ?? 0
+        self.toolType = try c.decodeIfPresent(String.self, forKey: .toolType) ?? "finger"
     }
 }
 

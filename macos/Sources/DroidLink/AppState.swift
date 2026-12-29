@@ -223,6 +223,8 @@ final class AppState: ObservableObject {
     lazy var fileSyncV2 = FileAndFolderSyncModule(router: v2TransportRouter)
     let quickShareSender = QuickShareSender()
     lazy var onDeviceOcr = OnDeviceOcrEngine(router: v2TransportRouter)
+    lazy var universalControl = UniversalControlManager(router: v2TransportRouter)
+    lazy var sidecarDisplay = SidecarVirtualDisplayManager(router: v2TransportRouter, keychain: keychain)
     lazy var discovery = DroidLinkDiscovery(localDeviceId: keychain.localDeviceId)
 
     var mirroredSerial: String?
@@ -807,6 +809,8 @@ final class AppState: ObservableObject {
         if virtualAvBridge.isStreaming {
             virtualAvBridge.stopStream(deviceId: activeContinuityDevice?.deviceId ?? "")
         }
+        universalControl.stop(notifyPeer: false)
+        sidecarDisplay.stopSession(notifyPeer: false)
         discovery.stop()
         transferEngine.stop()
         sessionManager.stopAndWait()
