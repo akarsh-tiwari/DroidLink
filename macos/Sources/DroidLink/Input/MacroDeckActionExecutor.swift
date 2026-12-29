@@ -137,13 +137,15 @@ public final class MacroDeckActionExecutor: ObservableObject, DroidLinkFeatureMo
         self.router = router
         self.defaults = defaults
         self.customPerformer = customPerformer
+        let resolvedAllowedShortcuts: Set<String>
         if let initialAllowedShortcuts {
-            self.allowedShortcuts = Set(initialAllowedShortcuts.filter { MacroDeckAllowlistValidator.isSafeShortcutName($0) })
+            resolvedAllowedShortcuts = Set(initialAllowedShortcuts.filter { MacroDeckAllowlistValidator.isSafeShortcutName($0) })
         } else {
             let stored = defaults.stringArray(forKey: Self.allowedShortcutsKey) ?? ["Morning Workspace"]
-            self.allowedShortcuts = Set(stored.filter { MacroDeckAllowlistValidator.isSafeShortcutName($0) })
+            resolvedAllowedShortcuts = Set(stored.filter { MacroDeckAllowlistValidator.isSafeShortcutName($0) })
         }
-        self.deckState = Self.buildDefaultDeck(activeStates: [:], allowedShortcuts: self.allowedShortcuts)
+        self.allowedShortcuts = resolvedAllowedShortcuts
+        self.deckState = Self.buildDefaultDeck(activeStates: [:], allowedShortcuts: resolvedAllowedShortcuts)
     }
 
     public func attach(router: DroidLinkTransportRouter) {

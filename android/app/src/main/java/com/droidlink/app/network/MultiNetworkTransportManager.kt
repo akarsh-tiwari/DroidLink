@@ -564,12 +564,17 @@ class MultiNetworkTransportManager(
             fallbackHosts: List<String> = emptyList(),
             lanOnlyStrictMode: Boolean = false
         ): List<String> {
-            val resolved = VpnPeerEndpointResolver.resolvePrioritizedEndpoints(
+            val resolvedPeers = VpnPeerEndpointResolver.resolvePrioritizedEndpoints(
                 endpoints = peerEndpoints.filter { it.host.isNotBlank() && it.host != "127.0.0.1" },
+                fallbackHosts = emptyList(),
+                lanOnlyStrictMode = lanOnlyStrictMode
+            )
+            val resolvedFallbacks = VpnPeerEndpointResolver.resolvePrioritizedEndpoints(
+                endpoints = emptyList(),
                 fallbackHosts = fallbackHosts.filter { it.isNotBlank() && it != "127.0.0.1" },
                 lanOnlyStrictMode = lanOnlyStrictMode
             )
-            return resolved.map { it.host }.distinct()
+            return (resolvedPeers.map { it.host } + resolvedFallbacks.map { it.host }).distinct()
         }
 
         /**
