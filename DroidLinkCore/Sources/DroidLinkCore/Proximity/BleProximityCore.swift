@@ -20,13 +20,65 @@ public enum ProximityRangeBand: String, Equatable, Sendable {
     }
 }
 
-/// Shared BLE Proximity ("Chipkao-Transfer") protocol specification matching Android & macOS byte-for-byte.
+/// Paired peer identity descriptor used for multi-peer BLE rotation & inbound matching.
+public struct BlePairedPeer: Equatable, Hashable, Codable, Sendable {
+    public let peerId: String
+    public let certFingerprint: String
+    public let displayName: String?
+
+    public init(peerId: String, certFingerprint: String, displayName: String? = nil) {
+        self.peerId = peerId
+        self.certFingerprint = DroidLinkCrypto.normalizeFingerprint(certFingerprint)
+        self.displayName = displayName
+    }
+}
+
+/// Verified inbound BLE beacon match linking a discovered advertisement back to its paired peer.
+public struct BleMatchedPeer: Equatable, Sendable {
+    public let peer: BlePairedPeer
+    public let payload: Data
+    public let windowIndex: Int64
+
+    public init(peer: BlePairedPeer, payload: Data, windowIndex: Int64) {
+        self.peer = peer
+        self.payload = payload
+        self.windowIndex = windowIndex
+    }
+}
+
+/// Prepared BLE advertisement bundle for a single paired peer within a 15-minute rotation window.
+public struct BlePeerAdvertisement: Equatable, Sendable {
+    public let peer: BlePairedPeer
+    public let payload: Data
+    public let compactLocalName: String
+    public let windowIndex: Int64
+
+    public init(peer: BlePairedPeer, payload: Data, compactLocalName: String, windowIndex: Int64) {
+        self.peer = peer
+        self.payload = payload
+        self.compactLocalName = compactLocalName
+        self.windowIndex = windowIndex
+    }
+}
+
+/// Shared BLE Proximity ("Chipkao-Transfer") protocol specification matching Android, macOS, and iOS byte-for-byte.
+/// `[OPT-1]` & `[FIX-1]`:
+/// - 15-minute (`900s`) rotation window to reduce wakeups and BLE churn.
+/// - Compact URL-safe Base64 without padding (`"DL:"` + 22 chars = 25 ASCII bytes) fitting cleanly
+///   within the 31-byte legacy BLE advertisement packet alongside the 128-bit service UUID.
+/// - Parses BOTH `ServiceData` and `LocalName` (`"DL:<22-b64url>"` and legacy `"DL2:<32-hex>"`).
+/// - Rotates and matches across ALL paired peers (never only the first peer).
 public enum DroidLinkBleSpec {
     public static let serviceUUIDString = "D401D110-7A42-4B9E-8C53-2F1E9D6A4B00"
     public static let serviceUUID = CBUUID(string: serviceUUIDString)
     public static let payloadVersion: UInt8 = 0x02
     public static let payloadLengthBytes: Int = 16
-    public static let rotationWindowSeconds: Int64 = 30
+    public static let rotationWindowSeconds: Int64 = 900
+    public static let compactLocalNamePrefix: String = "DL:"
+    public static let legacyLocalNamePrefix: String = "DL2:"
+    public static let compactBase64UrlLength: Int = 22
+    public static let compactLocalNameLength: Int = 25 // "DL:" (3) + 22 Base64URL chars
+    public static let maxBleLegacyAdvPayloadBytes: Int = 31
     public static let triggerRssiDbm: Double = -52.0
     public static let releaseRssiDbm: Double = -62.0
     public static let triggerSustainSeconds: TimeInterval = 1.5
@@ -35,6 +87,13 @@ public enum DroidLinkBleSpec {
     public static let dismissCooldownSeconds: TimeInterval = 8.0
 
     private static let kdfDomain = Data("droidlink-ble-proximity-v2".utf8)
+
+    public static func windowIndex(forEpochSeconds epochSeconds: Int64) -> Int64 {
+        if epochSeconds >= 0 {
+            return epochSeconds / rotationWindowSeconds
+        }
+        return (epochSeconds - rotationWindowSeconds + 1) / rotationWindowSeconds
+    }
 
     public static func deriveSharedProximityKey(fingerprintA: String, fingerprintB: String) -> SymmetricKey {
         let a = DroidLinkCrypto.normalizeFingerprint(fingerprintA).uppercased()
@@ -56,7 +115,7 @@ public enum DroidLinkBleSpec {
         epochSeconds: Int64 = Int64(Date().timeIntervalSince1970)
     ) -> Data {
         let key = deriveSharedProximityKey(fingerprintA: localFingerprint, fingerprintB: peerFingerprint)
-        var windowBE = UInt32(truncatingIfNeeded: epochSeconds / rotationWindowSeconds).bigEndian
+        var windowBE = UInt32(truncatingIfNeeded: windowIndex(forEpochSeconds: epochSeconds)).bigEndian
         let tag = deviceTag(forFingerprint: localFingerprint)
 
         var header = Data(capacity: 8)
@@ -71,22 +130,32 @@ public enum DroidLinkBleSpec {
         return payload
     }
 
+    public static func extractWindowIndex(from payload: Data) -> Int64? {
+        guard payload.count == payloadLengthBytes,
+              payload[payload.startIndex] == payloadVersion else {
+            return nil
+        }
+        let base = payload.startIndex
+        let b0 = UInt32(payload[base + 1]) << 24
+        let b1 = UInt32(payload[base + 2]) << 16
+        let b2 = UInt32(payload[base + 3]) << 8
+        let b3 = UInt32(payload[base + 4])
+        return Int64(Int32(bitPattern: b0 | b1 | b2 | b3))
+    }
+
     public static func verifyEphemeralPayload(
         _ payload: Data,
         localFingerprint: String,
         candidatePeerFingerprint: String,
         nowEpochSeconds: Int64 = Int64(Date().timeIntervalSince1970)
     ) -> Bool {
-        guard payload.count == payloadLengthBytes, payload[payload.startIndex] == payloadVersion else {
+        guard let advertisedWindow = extractWindowIndex(from: payload) else {
             return false
         }
-        let base = payload.startIndex
-        let advertisedWindow = payload.subdata(in: (base + 1)..<(base + 5)).withUnsafeBytes {
-            Int64(Int32(bitPattern: $0.loadUnaligned(as: UInt32.self).bigEndian))
-        }
-        let currentWindow = nowEpochSeconds / rotationWindowSeconds
+        let currentWindow = windowIndex(forEpochSeconds: nowEpochSeconds)
         guard abs(advertisedWindow - currentWindow) <= 1 else { return false }
 
+        let base = payload.startIndex
         let advertisedTag = payload.subdata(in: (base + 5)..<(base + 8))
         guard advertisedTag == deviceTag(forFingerprint: candidatePeerFingerprint) else { return false }
 
@@ -95,6 +164,64 @@ public enum DroidLinkBleSpec {
         let advertisedMac = payload.subdata(in: (base + 8)..<(base + 16))
         let expectedMac = Data(HMAC<SHA256>.authenticationCode(for: header, using: key).prefix(8))
         return DroidLinkCrypto.constantTimeEqual(advertisedMac, expectedMac)
+    }
+
+    // MARK: - Compact Base64URL & Legacy Hex Codecs
+
+    public static func encodeBase64URLNoPadding(_ data: Data) -> String {
+        data.base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+    }
+
+    public static func decodeBase64URLNoPadding(_ encoded: String) -> Data? {
+        let trimmed = encoded.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard trimmed.unicodeScalars.allSatisfy({ scalar in
+            (scalar >= "A" && scalar <= "Z") ||
+            (scalar >= "a" && scalar <= "z") ||
+            (scalar >= "0" && scalar <= "9") ||
+            scalar == "-" || scalar == "_"
+        }) else {
+            return nil
+        }
+        var standard = trimmed
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        let remainder = standard.count % 4
+        if remainder == 1 { return nil }
+        if remainder > 0 {
+            standard.append(String(repeating: "=", count: 4 - remainder))
+        }
+        return Data(base64Encoded: standard)
+    }
+
+    /// Encodes the 16-byte rotating HMAC beacon into `"DL:"` + 22 URL-safe Base64 characters (25 bytes total),
+    /// ensuring the complete LocalName AD record (2-byte header + 25 bytes = 27 bytes) fits cleanly in a 31-byte BLE packet.
+    public static func encodeCompactLocalName(_ payload: Data) -> String {
+        "\(compactLocalNamePrefix)\(encodeBase64URLNoPadding(payload))"
+    }
+
+    /// Parses either compact `"DL:<22-char Base64URL>"` or backward-compatible legacy `"DL2:<32-char hex>"`.
+    public static func decodeLocalName(_ localName: String) -> Data? {
+        let trimmed = localName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix(compactLocalNamePrefix) {
+            let body = String(trimmed.dropFirst(compactLocalNamePrefix.count))
+            guard body.count == compactBase64UrlLength,
+                  let decoded = decodeBase64URLNoPadding(body),
+                  decoded.count == payloadLengthBytes else {
+                return nil
+            }
+            return decoded
+        }
+        if trimmed.hasPrefix(legacyLocalNamePrefix) {
+            let hex = String(trimmed.dropFirst(legacyLocalNamePrefix.count))
+            if let decoded = dataFromHex(hex), decoded.count == payloadLengthBytes {
+                return decoded
+            }
+        }
+        return nil
     }
 
     public static func hexString(_ data: Data) -> String {
@@ -115,21 +242,185 @@ public enum DroidLinkBleSpec {
         return result
     }
 
-    /// Parses the 16-byte beacon either from BLE service data or from the `"DL2:<32-hex>"` local-name advertisement used by CoreBluetooth peripherals on Apple platforms.
-    public static func extractPayload(fromAdvertisementData advertisementData: [String: Any]) -> Data? {
-        if let serviceData = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data],
-           let raw = serviceData[serviceUUID],
-           raw.count == payloadLengthBytes {
+    /// Pure platform-neutral extractor supporting BOTH raw 16-byte `ServiceData` and compact/legacy `LocalName`.
+    public static func extractPayload(serviceData: Data?, localName: String?) -> Data? {
+        if let raw = serviceData, raw.count == payloadLengthBytes {
             return raw
         }
-        if let localName = advertisementData[CBAdvertisementDataLocalNameKey] as? String,
-           localName.hasPrefix("DL2:") {
-            let hex = String(localName.dropFirst(4))
-            if let decoded = dataFromHex(hex), decoded.count == payloadLengthBytes {
-                return decoded
+        if let localName, let decoded = decodeLocalName(localName) {
+            return decoded
+        }
+        return nil
+    }
+
+    /// Parses the 16-byte beacon from CoreBluetooth advertisement dictionary (`ServiceData` or `LocalName`).
+    public static func extractPayload(fromAdvertisementData advertisementData: [String: Any]) -> Data? {
+        let serviceMap = advertisementData[CBAdvertisementDataServiceDataKey] as? [CBUUID: Data]
+        let serviceRaw = serviceMap?[serviceUUID]
+        let localName = advertisementData[CBAdvertisementDataLocalNameKey] as? String
+        return extractPayload(serviceData: serviceRaw, localName: localName)
+    }
+
+    /// Builds a CoreBluetooth advertisement dictionary using the compact 25-byte `"DL:<b64url>"` local name.
+    public static func buildAdvertisementData(payload: Data) -> [String: Any] {
+        [
+            CBAdvertisementDataServiceUUIDsKey: [serviceUUID],
+            CBAdvertisementDataLocalNameKey: encodeCompactLocalName(payload)
+        ]
+    }
+
+    // MARK: - Multi-Peer Beacon Generation & Matching
+
+    /// Generates rotating 15-minute beacons for EVERY paired peer (never only the first peer).
+    public static func generateAdvertisementsForAllPeers(
+        localFingerprint: String,
+        pairedPeers: [BlePairedPeer],
+        epochSeconds: Int64 = Int64(Date().timeIntervalSince1970)
+    ) -> [BlePeerAdvertisement] {
+        let window = windowIndex(forEpochSeconds: epochSeconds)
+        return pairedPeers.map { peer in
+            let payload = generateEphemeralPayload(
+                localFingerprint: localFingerprint,
+                peerFingerprint: peer.certFingerprint,
+                epochSeconds: epochSeconds
+            )
+            return BlePeerAdvertisement(
+                peer: peer,
+                payload: payload,
+                compactLocalName: encodeCompactLocalName(payload),
+                windowIndex: window
+            )
+        }
+    }
+
+    /// Matches a raw 16-byte BLE payload against ALL paired peers (never stopping at only the first peer).
+    public static func matchPayload(
+        _ payload: Data,
+        localFingerprint: String,
+        pairedPeers: [BlePairedPeer],
+        nowEpochSeconds: Int64 = Int64(Date().timeIntervalSince1970)
+    ) -> BleMatchedPeer? {
+        guard let window = extractWindowIndex(from: payload) else { return nil }
+        for peer in pairedPeers {
+            if verifyEphemeralPayload(
+                payload,
+                localFingerprint: localFingerprint,
+                candidatePeerFingerprint: peer.certFingerprint,
+                nowEpochSeconds: nowEpochSeconds
+            ) {
+                return BleMatchedPeer(peer: peer, payload: payload, windowIndex: window)
             }
         }
         return nil
+    }
+
+    /// Extracts from either `ServiceData` or `LocalName` and matches across ALL paired peers.
+    public static func matchAdvertisement(
+        serviceData: Data?,
+        localName: String?,
+        localFingerprint: String,
+        pairedPeers: [BlePairedPeer],
+        nowEpochSeconds: Int64 = Int64(Date().timeIntervalSince1970)
+    ) -> BleMatchedPeer? {
+        guard let payload = extractPayload(serviceData: serviceData, localName: localName) else {
+            return nil
+        }
+        return matchPayload(
+            payload,
+            localFingerprint: localFingerprint,
+            pairedPeers: pairedPeers,
+            nowEpochSeconds: nowEpochSeconds
+        )
+    }
+
+    /// Extracts from CoreBluetooth advertisement dictionary (`ServiceData` or `LocalName`) and matches across ALL paired peers.
+    public static func matchAdvertisement(
+        fromAdvertisementData advertisementData: [String: Any],
+        localFingerprint: String,
+        pairedPeers: [BlePairedPeer],
+        nowEpochSeconds: Int64 = Int64(Date().timeIntervalSince1970)
+    ) -> BleMatchedPeer? {
+        guard let payload = extractPayload(fromAdvertisementData: advertisementData) else {
+            return nil
+        }
+        return matchPayload(
+            payload,
+            localFingerprint: localFingerprint,
+            pairedPeers: pairedPeers,
+            nowEpochSeconds: nowEpochSeconds
+        )
+    }
+}
+
+/// Deterministic multi-peer round-robin BLE advertisement scheduler (`[FIX-1]`).
+/// Ensures peripheral broadcasting cycles fairly through ALL paired peers instead of pinning only the first peer.
+public final class MultiPeerBleRotationScheduler: @unchecked Sendable {
+    private let lock = NSLock()
+    private var localFingerprint: String
+    private var peers: [BlePairedPeer]
+    private var currentPeerIndex: Int = 0
+
+    public init(localFingerprint: String, pairedPeers: [BlePairedPeer] = []) {
+        self.localFingerprint = DroidLinkCrypto.normalizeFingerprint(localFingerprint)
+        self.peers = pairedPeers
+    }
+
+    public func updatePairedPeers(_ newPeers: [BlePairedPeer]) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.peers = newPeers
+        if peers.isEmpty {
+            currentPeerIndex = 0
+        } else {
+            currentPeerIndex = currentPeerIndex % peers.count
+        }
+    }
+
+    public func pairedPeersSnapshot() -> [BlePairedPeer] {
+        lock.lock()
+        defer { lock.unlock() }
+        return peers
+    }
+
+    /// Returns the advertisement for the active peer slot and advances to the next peer for subsequent rotation ticks.
+    public func nextAdvertisement(epochSeconds: Int64 = Int64(Date().timeIntervalSince1970)) -> BlePeerAdvertisement? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !peers.isEmpty else { return nil }
+        let idx = currentPeerIndex % peers.count
+        let peer = peers[idx]
+        currentPeerIndex = (idx + 1) % peers.count
+
+        let payload = DroidLinkBleSpec.generateEphemeralPayload(
+            localFingerprint: localFingerprint,
+            peerFingerprint: peer.certFingerprint,
+            epochSeconds: epochSeconds
+        )
+        return BlePeerAdvertisement(
+            peer: peer,
+            payload: payload,
+            compactLocalName: DroidLinkBleSpec.encodeCompactLocalName(payload),
+            windowIndex: DroidLinkBleSpec.windowIndex(forEpochSeconds: epochSeconds)
+        )
+    }
+
+    /// Matches an inbound advertisement (`ServiceData` or `LocalName`) against ALL configured paired peers.
+    public func matchInbound(
+        serviceData: Data?,
+        localName: String?,
+        nowEpochSeconds: Int64 = Int64(Date().timeIntervalSince1970)
+    ) -> BleMatchedPeer? {
+        lock.lock()
+        let fp = localFingerprint
+        let snapshot = peers
+        lock.unlock()
+        return DroidLinkBleSpec.matchAdvertisement(
+            serviceData: serviceData,
+            localName: localName,
+            localFingerprint: fp,
+            pairedPeers: snapshot,
+            nowEpochSeconds: nowEpochSeconds
+        )
     }
 }
 

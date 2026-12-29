@@ -49,8 +49,8 @@ import Testing
     #expect(beacon[0] == DroidLinkBleSpec.payloadVersion)
 
     #expect(DroidLinkBleSpec.verifyEphemeralPayload(beacon, localFingerprint: fpMac, candidatePeerFingerprint: fpAndroid, nowEpochSeconds: epoch))
-    #expect(DroidLinkBleSpec.verifyEphemeralPayload(beacon, localFingerprint: fpMac, candidatePeerFingerprint: fpAndroid, nowEpochSeconds: epoch + 28))
-    #expect(!DroidLinkBleSpec.verifyEphemeralPayload(beacon, localFingerprint: fpMac, candidatePeerFingerprint: fpAndroid, nowEpochSeconds: epoch + 90))
+    #expect(DroidLinkBleSpec.verifyEphemeralPayload(beacon, localFingerprint: fpMac, candidatePeerFingerprint: fpAndroid, nowEpochSeconds: epoch + 900))
+    #expect(!DroidLinkBleSpec.verifyEphemeralPayload(beacon, localFingerprint: fpMac, candidatePeerFingerprint: fpAndroid, nowEpochSeconds: epoch + 2_700))
 
     var tampered = beacon
     tampered[14] ^= 0xFF

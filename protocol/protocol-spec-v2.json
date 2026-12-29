@@ -1,12 +1,20 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "DroidLink Wire Protocol v2",
+  "title": "DroidLink Wire Protocol v2/v3",
   "version": 2,
-  "description": "Unified JSON wire protocol for DroidLink supporting multi-device routing (1 Mac <-> N Android devices) over mutual-TLS 1.3 WebSocket (47921/47931), File TCP (47922/47932), and mDNS/UDP discovery (47923).",
+  "maxVersion": 3,
+  "specVersion": "3.1.0",
+  "description": "Unified JSON wire protocol for DroidLink supporting multi-device routing (1 Host <-> N Peers across android, macos, ios, windows, linux) over mutual-TLS 1.3 WebSocket (47921/47931), File TCP (47922/47932), and mDNS/UDP discovery (47923). 100% backward compatible with v2 peers via auth_hello/auth_ack capability negotiation.",
+  "platforms": ["android", "macos", "ios", "windows", "linux"],
   "transport": {
     "wsPort": 47921,
     "filePort": 47922,
     "discoveryUdpPort": 47923,
+    "virtualWebcamPort": 47924,
+    "mirrorStreamPort": 47925,
+    "chunkedTransferPort": 47926,
+    "trackpadUdpPort": 47928,
+    "reverseAudioPort": 47929,
     "usbWsPort": 47931,
     "usbFilePort": 47932,
     "mdnsServiceType": "_droidlink._tcp",
@@ -17,7 +25,7 @@
     "type": "object",
     "required": ["v", "id", "ts", "deviceId", "type", "payload"],
     "properties": {
-      "v": { "type": "integer", "const": 2 },
+      "v": { "type": "integer", "enum": [2, 3], "default": 2 },
       "id": { "type": "string", "format": "uuid" },
       "ts": { "type": "integer", "description": "Unix epoch milliseconds" },
       "deviceId": { "type": "string", "description": "Originating device UUID" },
@@ -30,23 +38,32 @@
     "uriScheme": "dl2://",
     "encoding": "Base64URL-no-padding of compact JSON",
     "fields": {
-      "v": "integer (2)",
-      "id": "string (Mac deviceId)",
-      "n": "string (Mac display name)",
+      "v": "integer (2 or 3)",
+      "id": "string (Host deviceId)",
+      "n": "string (Host display name)",
       "h": "array<string> (Candidate IPv4/host addresses ordered by priority)",
       "p": "integer (wsPort, default 47921)",
       "fp": "string (Full 64-hex SHA-256 X.509 certificate fingerprint)",
       "t": "string (Single-use 128-bit hex pairing token valid for 180s)"
     }
   },
+  "bleProximitySpec": {
+    "serviceUuid": "D401D110-7A42-4B9E-8C53-2F1E9D6A4B00",
+    "payloadVersion": 2,
+    "payloadLengthBytes": 16,
+    "rotationWindowSeconds": 900,
+    "compactLocalNameFormat": "DL:<22-char Base64URL-no-padding> (25 bytes total; fits inside 31-byte BLE advertisement packet)",
+    "legacyLocalNameFormat": "DL2:<32-char uppercase hex> (read-only backward compatibility)",
+    "multiPeerMatching": true
+  },
   "messageTypes": {
     "pair_request": {
-      "direction": "android->mac | mac->android",
+      "direction": "bidirectional",
       "payload": {
         "deviceId": "string",
         "deviceName": "string",
         "deviceModel": "string",
-        "platform": "android | ios | macos",
+        "platform": "android | macos | ios | windows | linux",
         "osVersion": "string",
         "appVersion": "string",
         "certFingerprint": "string",
@@ -64,7 +81,7 @@
         "deviceId": "string",
         "deviceName": "string",
         "deviceModel": "string",
-        "platform": "android | ios | macos",
+        "platform": "android | macos | ios | windows | linux",
         "certFingerprint": "string",
         "certPem": "string",
         "wsPort": "integer",
@@ -83,24 +100,31 @@
     "auth_hello": {
       "direction": "bidirectional",
       "payload": {
-        "protocolVersion": "integer (2)",
+        "protocolVersion": "integer (2 or 3)",
+        "minProtocolVersion": "integer | null (optional, default 2)",
+        "maxProtocolVersion": "integer | null (optional, default 3)",
         "deviceId": "string",
         "deviceName": "string",
         "deviceModel": "string",
-        "platform": "android | ios | macos",
+        "platform": "android | macos | ios | windows | linux",
         "osVersion": "string",
         "appVersion": "string",
         "certFingerprint": "string",
-        "capabilities": "array<string> (includes virtual_webcam_v2, ble_proximity_chipkao_v2, parallel_chunked_transfer_v2, multi_host_pairing_v2, ios_companion_v2)"
+        "ecoPowerProfile": "Performance | Balanced Auto | Ultra Eco | null",
+        "capabilities": "array<string> (v2 + v3.0.0 + v3.1.0 capabilities: vfs_v3, delta_sync_v3, camera_roll_lazy_v3, quick_share_outbound_v3, apk_install_v3, universal_control_v3, extended_display_v3, ble_instant_hotspot_v3, doc_scanner_pdf_v3, biometric_sudo_ssh_v3, single_app_mirror_v3, on_device_ocr_v3, live_webcam_controls_v3, voice_dictation_v3, smart_otp_autofill_v3, browser_tab_handoff_v3, macro_deck_v3, privacy_blackout_v3, call_audio_automation_v3, diagnostics_health_v3, eco_power_fsm_v3, offline_queue_v3, ble_compact_15m_v3)"
       }
     },
     "auth_ack": {
       "direction": "bidirectional",
       "payload": {
-        "protocolVersion": "integer (2)",
+        "protocolVersion": "integer (negotiated 2 or 3)",
+        "minProtocolVersion": "integer | null",
+        "maxProtocolVersion": "integer | null",
         "authenticated": "boolean",
         "deviceId": "string",
         "deviceName": "string",
+        "platform": "android | macos | ios | windows | linux | null",
+        "ecoPowerProfile": "Performance | Balanced Auto | Ultra Eco | null",
         "negotiatedCapabilities": "array<string>",
         "reason": "string | null",
         "requiresRepair": "boolean"
@@ -125,12 +149,12 @@
         "deviceId": "string",
         "deviceName": "string",
         "deviceModel": "string",
-        "platform": "android | macos",
+        "platform": "android | macos | ios | windows | linux",
         "osVersion": "string",
         "ipAddresses": "array<string>",
         "wsPort": "integer",
         "filePort": "integer",
-        "transportMode": "wifi | usb"
+        "transportMode": "wifi | usb | p2p"
       }
     },
     "notification_post": {
@@ -779,6 +803,330 @@
     "scheduled_backup_manifest_sync": {
       "direction": "bidirectional",
       "payload": { "entries": "array<{ mediaKey: string, fileName: string, relativePath: string, sha256: string, sizeBytes: integer, modifiedMs: integer, backedUpAtMs: integer }>", "totalBackedUpCount": "integer", "lastRunTimestampMs": "integer | null" }
+    },
+    "mirror_start": {
+      "direction": "host->mobile",
+      "payload": { "streamPort": "integer", "maxWidth": "integer", "maxHeight": "integer", "fps": "integer", "bitrateBps": "integer", "includeAudio": "boolean" }
+    },
+    "mirror_stop": {
+      "direction": "bidirectional",
+      "payload": { "reason": "string | null" }
+    },
+    "mirror_config": {
+      "direction": "host->mobile",
+      "payload": { "bitrateBps": "integer | null", "fps": "integer | null", "requestKeyFrame": "boolean", "includeAudio": "boolean | null", "scaleMode": "string | null", "rotationOverrideDeg": "integer | null" }
+    },
+    "mirror_status": {
+      "direction": "mobile->host",
+      "payload": { "active": "boolean", "width": "integer", "height": "integer", "rotationDegrees": "integer", "fps": "number", "accessibilityReady": "boolean", "encryptedTls": "boolean", "message": "string | null", "audioActive": "boolean", "targetFps": "integer", "bitrateBps": "integer" }
+    },
+    "mirror_input": {
+      "direction": "host->mobile",
+      "payload": { "action": "string", "normX": "number", "normY": "number", "endNormX": "number | null", "endNormY": "number | null", "deltaX": "number", "deltaY": "number", "durationMs": "integer", "text": "string | null", "globalAction": "string | null" }
+    },
+    "mirror_file_drop": {
+      "direction": "host->mobile",
+      "payload": { "fileNames": "array<string>", "totalBytes": "integer", "normX": "number", "normY": "number" }
+    },
+    "network_endpoints": {
+      "direction": "bidirectional",
+      "payload": { "endpoints": "array<{ mode: string, host: string, port: integer, priority: integer, interfaceName: string | null }>", "activeMode": "string", "stunReflexiveIp": "string | null", "stunReflexivePort": "integer | null" }
+    },
+    "p2p_ice_signal": {
+      "direction": "bidirectional",
+      "payload": { "sessionId": "string", "kind": "string", "candidateIp": "string | null", "candidatePort": "integer | null", "ufrag": "string | null", "keyMaterialB64": "string | null" }
+    },
+    "handoff_activity": {
+      "direction": "bidirectional",
+      "payload": { "activityId": "string", "kind": "string", "title": "string", "url": "string | null", "textSnippet": "string | null", "sourceDeviceName": "string", "sourcePlatform": "android | macos | ios | windows | linux", "expiresAtMs": "integer" }
+    },
+    "handoff_resume": {
+      "direction": "bidirectional",
+      "payload": { "activityId": "string", "accepted": "boolean", "targetPlatform": "android | macos | ios | windows | linux" }
+    },
+    "mac_action_exec": {
+      "direction": "bidirectional",
+      "payload": { "actionId": "string", "actionKind": "string", "argument": "string | null" }
+    },
+    "mac_action_result": {
+      "direction": "bidirectional",
+      "payload": { "actionId": "string", "actionKind": "string", "success": "boolean", "message": "string", "caffeineActive": "boolean | null", "muted": "boolean | null", "darkModeEnabled": "boolean | null" }
+    },
+    "otp_code_bridge": {
+      "direction": "mobile->host",
+      "payload": { "otpId": "string", "code": "string", "sender": "string", "appName": "string", "receivedAtMs": "integer", "expiresAtMs": "integer" }
+    },
+    "focus_timer_sync": {
+      "direction": "bidirectional",
+      "payload": { "sessionId": "string", "label": "string", "phase": "string", "durationSeconds": "integer", "remainingSeconds": "integer", "isRunning": "boolean", "updatedAtMs": "integer", "autoDndEnabled": "boolean" }
+    },
+    "fs_list": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "path": "string", "includeHidden": "boolean", "cursor": "string | null", "limit": "integer" }
+    },
+    "fs_list_response": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "path": "string", "entries": "array<{ name: string, path: string, isDirectory: boolean, sizeBytes: integer, modifiedMs: integer, mimeType: string | null, isReadable: boolean, isWritable: boolean, sha256: string | null }>", "nextCursor": "string | null", "errorMessage": "string | null" }
+    },
+    "fs_stat": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "path": "string", "computeSha256": "boolean" }
+    },
+    "fs_stat_response": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "exists": "boolean", "entry": "VfsEntry | null", "errorMessage": "string | null" }
+    },
+    "fs_thumbnail": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "path": "string", "maxWidth": "integer", "maxHeight": "integer", "quality": "integer" }
+    },
+    "fs_thumbnail_response": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "path": "string", "mimeType": "string", "width": "integer", "height": "integer", "thumbnailBase64": "string | null", "errorMessage": "string | null" }
+    },
+    "fs_mkdir": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "path": "string", "createIntermediates": "boolean" }
+    },
+    "fs_rename": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "sourcePath": "string", "destinationPath": "string", "overwrite": "boolean" }
+    },
+    "fs_delete": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "path": "string", "recursive": "boolean", "moveToTrash": "boolean" }
+    },
+    "fs_op_result": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "operation": "mkdir | rename | delete", "success": "boolean", "resultingPath": "string | null", "errorMessage": "string | null" }
+    },
+    "fs_range_pull": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "path": "string", "offsetBytes": "integer", "lengthBytes": "integer" }
+    },
+    "fs_range_pull_response": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "path": "string", "offsetBytes": "integer", "totalBytes": "integer", "dataBase64": "string", "chunkSha256": "string", "eof": "boolean", "errorMessage": "string | null" }
+    },
+    "fs_range_push": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "path": "string", "offsetBytes": "integer", "totalBytes": "integer", "dataBase64": "string", "chunkSha256": "string", "truncate": "boolean", "commit": "boolean" }
+    },
+    "fs_range_push_ack": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "path": "string", "acceptedOffsetBytes": "integer", "bytesWritten": "integer", "verifiedSha256": "string | null", "success": "boolean", "errorMessage": "string | null" }
+    },
+    "delta_sig": {
+      "direction": "bidirectional",
+      "payload": { "syncRootId": "string", "relativePath": "string", "blockSizeBytes": "integer", "totalBytes": "integer", "fileSha256": "string", "modifiedMs": "integer", "revisionId": "string", "blocks": "array<{ blockIndex: integer, offsetBytes: integer, lengthBytes: integer, weakRollingHash: integer, strongSha256: string }>" }
+    },
+    "delta_patch": {
+      "direction": "bidirectional",
+      "payload": { "syncRootId": "string", "relativePath": "string", "baseFileSha256": "string", "targetFileSha256": "string", "baseRevisionId": "string", "targetRevisionId": "string", "blockSizeBytes": "integer", "targetTotalBytes": "integer", "operations": "array<{ kind: copy | literal, blockIndex: integer | null, offsetBytes: integer | null, lengthBytes: integer, dataBase64: string | null }>", "savedBytes": "integer", "literalBytes": "integer" }
+    },
+    "delta_patch_ack": {
+      "direction": "bidirectional",
+      "payload": { "syncRootId": "string", "relativePath": "string", "appliedRevisionId": "string", "verifiedSha256": "string", "success": "boolean", "errorMessage": "string | null" }
+    },
+    "delta_conflict": {
+      "direction": "bidirectional",
+      "payload": { "syncRootId": "string", "relativePath": "string", "commonAncestorSha256": "string | null", "localSha256": "string", "remoteSha256": "string", "localModifiedMs": "integer", "remoteModifiedMs": "integer", "localDeviceId": "string", "remoteDeviceId": "string", "resolution": "fastForwardLocal | fastForwardRemote | identical | conflict", "conflictCopyPath": "string | null" }
+    },
+    "camera_roll_list": {
+      "direction": "host->mobile",
+      "payload": { "requestId": "string", "bucketId": "string | null", "cursor": "string | null", "limit": "integer", "includeVideos": "boolean" }
+    },
+    "camera_roll_list_response": {
+      "direction": "mobile->host",
+      "payload": { "requestId": "string", "items": "array<{ mediaId: string, fileName: string, mimeType: string, sizeBytes: integer, width: integer, height: integer, durationMs: integer | null, takenAtMs: integer, bucketName: string }>", "nextCursor": "string | null" }
+    },
+    "camera_roll_thumb": {
+      "direction": "host->mobile",
+      "payload": { "requestId": "string", "mediaIds": "array<string>", "maxDimensionPx": "integer", "quality": "integer" }
+    },
+    "camera_roll_thumb_response": {
+      "direction": "mobile->host",
+      "payload": { "requestId": "string", "thumbnails": "array<{ mediaId: string, mimeType: string, width: integer, height: integer, thumbnailBase64: string }>" }
+    },
+    "camera_roll_fetch": {
+      "direction": "host->mobile",
+      "payload": { "requestId": "string", "mediaId": "string", "originalQuality": "boolean", "preferredTransferPort": "integer | null" }
+    },
+    "camera_roll_fetch_response": {
+      "direction": "mobile->host",
+      "payload": { "requestId": "string", "mediaId": "string", "transferId": "string | null", "fileName": "string", "mimeType": "string", "sizeBytes": "integer", "sha256": "string | null", "accepted": "boolean", "errorMessage": "string | null" }
+    },
+    "quick_share_send": {
+      "direction": "host->mobile",
+      "payload": { "shareId": "string", "targetNearbyName": "string | null", "fileNames": "array<string>", "mimeTypes": "array<string>", "totalBytes": "integer", "transferIds": "array<string>" }
+    },
+    "quick_share_status": {
+      "direction": "mobile->host",
+      "payload": { "shareId": "string", "state": "discovering | awaiting_accept | transferring | completed | rejected | failed", "targetNearbyName": "string | null", "progressFraction": "number", "message": "string | null" }
+    },
+    "apk_install_request": {
+      "direction": "host->android",
+      "payload": { "installId": "string", "transferId": "string", "fileName": "string", "packageName": "string | null", "sha256": "string", "sizeBytes": "integer", "allowDowngrade": "boolean" }
+    },
+    "apk_install_status": {
+      "direction": "android->host",
+      "payload": { "installId": "string", "packageName": "string | null", "state": "verifying | awaiting_user_confirmation | installing | installed | cancelled | failed", "errorMessage": "string | null" }
+    },
+    "uc_edge_enter": {
+      "direction": "bidirectional",
+      "payload": { "sessionId": "string", "edge": "left | right | top | bottom", "normPosition": "number (0.0..1.0)", "sourcePlatform": "android | macos | ios | windows | linux", "targetDeviceId": "string", "cursorSpeedScale": "number" }
+    },
+    "uc_input": {
+      "direction": "bidirectional",
+      "payload": { "sessionId": "string", "seq": "integer", "eventKind": "move | button_down | button_up | scroll | key_down | key_up | unicode", "dx": "number", "dy": "number", "button": "integer | null", "keyCode": "integer | null", "modifiersMask": "integer", "text": "string | null" }
+    },
+    "uc_edge_exit": {
+      "direction": "bidirectional",
+      "payload": { "sessionId": "string", "edge": "left | right | top | bottom", "normPosition": "number (0.0..1.0)", "reason": "string | null" }
+    },
+    "uc_state": {
+      "direction": "bidirectional",
+      "payload": { "sessionId": "string", "active": "boolean", "focusedDeviceId": "string", "arrangedEdge": "left | right | top | bottom" }
+    },
+    "ext_display_config": {
+      "direction": "host->mobile",
+      "payload": { "sessionId": "string", "enabled": "boolean", "width": "integer", "height": "integer", "scaleFactor": "number", "fps": "integer", "bitrateBps": "integer", "streamPort": "integer", "arrangementEdge": "left | right | top | bottom", "codec": "h264 | hevc" }
+    },
+    "ext_display_status": {
+      "direction": "bidirectional",
+      "payload": { "sessionId": "string", "active": "boolean", "actualWidth": "integer", "actualHeight": "integer", "actualFps": "number", "bitrateBps": "integer", "latencyMs": "number", "message": "string | null" }
+    },
+    "ext_display_touch": {
+      "direction": "mobile->host",
+      "payload": { "sessionId": "string", "action": "down | move | up | cancel | scroll | pinch", "pointerId": "integer", "normX": "number", "normY": "number", "pressure": "number", "deltaX": "number", "deltaY": "number", "scale": "number" }
+    },
+    "hotspot_request": {
+      "direction": "host->mobile",
+      "payload": { "requestId": "string", "action": "enable | disable | status", "prefer5Ghz": "boolean", "bleEphemeralTokenHex": "string | null" }
+    },
+    "hotspot_status": {
+      "direction": "mobile->host",
+      "payload": { "requestId": "string", "enabled": "boolean", "ssid": "string | null", "passphrase": "string | null", "band": "2.4GHz | 5GHz | 6GHz | null", "batteryPercent": "integer | null", "cellularSignalBars": "integer | null", "requiresUserPrompt": "boolean", "errorMessage": "string | null" }
+    },
+    "doc_scan_request": {
+      "direction": "host->mobile",
+      "payload": { "scanId": "string", "outputFormat": "pdf | jpeg | png", "autoCrop": "boolean", "enhanceContrast": "boolean", "runOcr": "boolean", "maxPages": "integer" }
+    },
+    "doc_scan_result": {
+      "direction": "mobile->host",
+      "payload": { "scanId": "string", "pageCount": "integer", "fileName": "string", "mimeType": "string", "sizeBytes": "integer", "sha256": "string", "transferId": "string | null", "extractedText": "string | null", "success": "boolean", "errorMessage": "string | null" }
+    },
+    "pdf_markup_sync": {
+      "direction": "bidirectional",
+      "payload": { "documentId": "string", "fileSha256": "string", "pageIndex": "integer", "annotations": "array<{ annotationId: string, kind: ink | highlight | text | signature | redact, colorHex: string, strokeWidth: number, normPoints: array<number>, text: string | null, updatedAtMs: integer, isDeleted: boolean }>" }
+    },
+    "bio_auth_challenge": {
+      "direction": "host->mobile",
+      "payload": { "challengeId": "string", "kind": "sudo | ssh | keychain | custom", "promptTitle": "string", "commandSummary": "string", "hostName": "string", "userName": "string", "nonceBase64URL": "string", "expiresAtMs": "integer" }
+    },
+    "bio_auth_response": {
+      "direction": "mobile->host",
+      "payload": { "challengeId": "string", "approved": "boolean", "signatureBase64URL": "string | null", "publicKeyFingerprint": "string | null", "biometricMethod": "fingerprint | face | device_credential | none", "reason": "string | null" }
+    },
+    "single_app_mirror_launch": {
+      "direction": "host->android",
+      "payload": { "sessionId": "string", "packageName": "string", "activityName": "string | null", "virtualDisplayWidth": "integer", "virtualDisplayHeight": "integer", "densityDpi": "integer", "fps": "integer", "bitrateBps": "integer", "streamPort": "integer" }
+    },
+    "single_app_mirror_status": {
+      "direction": "android->host",
+      "payload": { "sessionId": "string", "packageName": "string", "active": "boolean", "virtualDisplayId": "integer | null", "width": "integer", "height": "integer", "fallbackFullScreen": "boolean", "errorMessage": "string | null" }
+    },
+    "ocr_request": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "sourceKind": "camera | screenshot | clipboard_image | file", "imageBase64": "string | null", "transferId": "string | null", "languageHints": "array<string>" }
+    },
+    "ocr_result": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "fullText": "string", "blocks": "array<{ text: string, confidence: number, normX: number, normY: number, normWidth: number, normHeight: number }>", "detectedLanguage": "string | null", "engine": "mlkit | vision | tesseract", "latencyMs": "integer", "errorMessage": "string | null" }
+    },
+    "webcam_control_update": {
+      "direction": "host->mobile",
+      "payload": { "sessionId": "string", "cameraFacing": "back | front | ultrawide | null", "zoomRatio": "number | null", "exposureBias": "number | null", "torchEnabled": "boolean | null", "autoFraming": "boolean | null", "portraitBlur": "boolean | null", "studioLight": "boolean | null", "micGainDb": "number | null", "noiseSuppression": "boolean | null" }
+    },
+    "webcam_control_state": {
+      "direction": "mobile->host",
+      "payload": { "sessionId": "string", "cameraFacing": "back | front | ultrawide", "zoomRatio": "number", "minZoomRatio": "number", "maxZoomRatio": "number", "exposureBias": "number", "torchEnabled": "boolean", "autoFraming": "boolean", "portraitBlur": "boolean", "studioLight": "boolean", "micGainDb": "number", "noiseSuppression": "boolean" }
+    },
+    "voice_dictation_start": {
+      "direction": "bidirectional",
+      "payload": { "sessionId": "string", "locale": "string", "autoPunctuate": "boolean", "insertMode": "type_active_field | clipboard | return_only" }
+    },
+    "voice_dictation_chunk": {
+      "direction": "mobile->host",
+      "payload": { "sessionId": "string", "seq": "integer", "text": "string", "isFinal": "boolean", "confidence": "number | null", "locale": "string" }
+    },
+    "voice_dictation_stop": {
+      "direction": "bidirectional",
+      "payload": { "sessionId": "string", "finalText": "string | null", "reason": "string | null" }
+    },
+    "otp_autofill_request": {
+      "direction": "host->mobile",
+      "payload": { "requestId": "string", "domain": "string | null", "appName": "string | null", "maxAgeSeconds": "integer" }
+    },
+    "otp_autofill_result": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "otpId": "string", "code": "string", "sender": "string", "domainHint": "string | null", "autoTyped": "boolean", "expiresAtMs": "integer", "errorMessage": "string | null" }
+    },
+    "browser_tab_handoff": {
+      "direction": "bidirectional",
+      "payload": { "handoffId": "string", "url": "string", "title": "string", "browserName": "string", "scrollFraction": "number | null", "faviconBase64": "string | null", "sourcePlatform": "android | macos | ios | windows | linux", "openImmediately": "boolean" }
+    },
+    "browser_tab_ack": {
+      "direction": "bidirectional",
+      "payload": { "handoffId": "string", "opened": "boolean", "targetBrowser": "string | null", "errorMessage": "string | null" }
+    },
+    "macro_deck_state": {
+      "direction": "host->mobile",
+      "payload": { "deckId": "string", "profileName": "string", "columns": "integer", "rows": "integer", "buttons": "array<{ buttonId: string, label: string, iconName: string, accentHex: string | null, actionKind: string, isToggle: boolean, isActive: boolean, badgeText: string | null }>" }
+    },
+    "macro_deck_trigger": {
+      "direction": "mobile->host",
+      "payload": { "invocationId": "string", "deckId": "string", "buttonId": "string", "pressKind": "tap | long_press | double_tap", "argument": "string | null" }
+    },
+    "macro_deck_result": {
+      "direction": "host->mobile",
+      "payload": { "invocationId": "string", "buttonId": "string", "success": "boolean", "isActive": "boolean | null", "feedbackMessage": "string | null" }
+    },
+    "privacy_blackout_set": {
+      "direction": "host->mobile",
+      "payload": { "enabled": "boolean", "dimBrightnessPercent": "integer", "lockScreenOnExit": "boolean", "reason": "string | null" }
+    },
+    "privacy_blackout_status": {
+      "direction": "mobile->host",
+      "payload": { "active": "boolean", "previousBrightnessPercent": "integer | null", "supported": "boolean", "message": "string | null" }
+    },
+    "call_audio_route": {
+      "direction": "bidirectional",
+      "payload": { "callId": "string", "route": "phone_earpiece | phone_speaker | host_mic_speaker | bluetooth", "hostAudioPort": "integer | null", "sampleRateHz": "integer", "isActive": "boolean" }
+    },
+    "automation_trigger": {
+      "direction": "bidirectional",
+      "payload": { "triggerId": "string", "ruleId": "string", "eventKind": "connected | disconnected | battery_low | charging_started | ble_near | ble_away | call_ringing | dnd_changed | custom", "parameters": "map<string, string>", "triggeredAtMs": "integer" }
+    },
+    "automation_result": {
+      "direction": "bidirectional",
+      "payload": { "triggerId": "string", "ruleId": "string", "executed": "boolean", "message": "string | null" }
+    },
+    "diagnostics_request": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "includeTransportMetrics": "boolean", "includeRecentLogs": "boolean" }
+    },
+    "diagnostics_report": {
+      "direction": "bidirectional",
+      "payload": { "requestId": "string", "appVersion": "string", "protocolVersion": "integer", "platform": "android | macos | ios | windows | linux", "transportMode": "wifi | usb | p2p | offline", "rttMs": "number | null", "packetLossPercent": "number | null", "throughputMbps": "number | null", "ecoPowerState": "ACTIVE_SESSION | CONNECTED_IDLE | SCREEN_OFF_STANDBY | AWAY_DEEP_SLEEP", "ecoPowerProfile": "Performance | Balanced Auto | Ultra Eco", "bleActive": "boolean", "pendingOfflineQueueCount": "integer", "uptimeSeconds": "integer", "warnings": "array<string>", "sampledAtMs": "integer" }
+    },
+    "eco_power_config": {
+      "direction": "bidirectional",
+      "payload": { "profile": "Performance | Balanced Auto | Ultra Eco", "autoSleepEnabled": "boolean", "lowBatteryThresholdPercent": "integer" }
+    },
+    "eco_power_status": {
+      "direction": "bidirectional",
+      "payload": { "state": "ACTIVE_SESSION | CONNECTED_IDLE | SCREEN_OFF_STANDBY | AWAY_DEEP_SLEEP", "profile": "Performance | Balanced Auto | Ultra Eco", "heartbeatIntervalMs": "integer", "bleScanIntervalMs": "integer", "reason": "string", "updatedAtMs": "integer" }
     },
     "error": {
       "direction": "bidirectional",

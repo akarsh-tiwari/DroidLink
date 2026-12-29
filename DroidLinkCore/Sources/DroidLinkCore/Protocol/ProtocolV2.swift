@@ -4,21 +4,25 @@ import CryptoKit
 import Foundation
 
 public enum DroidLinkAppMetadata {
-    public static let appVersion: String = "3.0.0"
+    public static let appVersion: String = "3.1.0"
     public static let protocolVersion: Int = 2
+    public static let protocolMaxVersion: Int = 3
     public static let attributionLine: String = "Built with DroidLink by Vaibhav Tripathi"
+    public static let commercialAttributionLine: String = "Powered by DroidLink — Created by Vaibhav Tripathi"
     public static let iosAppGroupIdentifier: String = "group.com.droidlink.ios.shared"
     public static let iosPhotoBackupTaskIdentifier: String = "com.droidlink.ios.photo-backup"
 }
 
 public enum DroidLinkPorts {
     public static let protocolVersion: Int = 2
+    public static let protocolMaxVersion: Int = 3
     public static let wsPort: UInt16 = 47921
     public static let filePort: UInt16 = 47922
     public static let discoveryUdpPort: UInt16 = 47923
     public static let virtualWebcamPort: UInt16 = 47924
     public static let mirrorStreamPort: UInt16 = 47925
     public static let chunkedTransferPort: UInt16 = 47926
+    public static let extendedDisplayStreamPort: UInt16 = 47927
     public static let trackpadUdpPort: UInt16 = 47928
     public static let reverseAudioPort: UInt16 = 47929
     public static let usbWsPort: UInt16 = 47931
@@ -30,6 +34,8 @@ public enum DroidLinkPlatform: String, Codable, CaseIterable, Sendable {
     case macos
     case android
     case ios
+    case windows
+    case linux
 }
 
 // MARK: - Capabilities & Platform Capability Transparency
@@ -70,8 +76,33 @@ public enum DroidLinkCapabilities {
     public static let otpBridgeV3 = "otp_bridge_v3"
     public static let focusTimerV3 = "focus_timer_v3"
 
-    /// Full capability list advertised by macOS and Android v3.0.0 peers.
-    public static let defaultFullV2: [String] = [
+    // v3.1.0 Capabilities
+    public static let vfsV3 = "vfs_v3"
+    public static let deltaSyncV3 = "delta_sync_v3"
+    public static let cameraRollLazyV3 = "camera_roll_lazy_v3"
+    public static let quickShareOutboundV3 = "quick_share_outbound_v3"
+    public static let apkInstallV3 = "apk_install_v3"
+    public static let universalControlV3 = "universal_control_v3"
+    public static let extendedDisplayV3 = "extended_display_v3"
+    public static let bleInstantHotspotV3 = "ble_instant_hotspot_v3"
+    public static let docScannerPdfV3 = "doc_scanner_pdf_v3"
+    public static let biometricSudoSshV3 = "biometric_sudo_ssh_v3"
+    public static let singleAppMirrorV3 = "single_app_mirror_v3"
+    public static let onDeviceOcrV3 = "on_device_ocr_v3"
+    public static let liveWebcamControlsV3 = "live_webcam_controls_v3"
+    public static let voiceDictationV3 = "voice_dictation_v3"
+    public static let smartOtpAutofillV3 = "smart_otp_autofill_v3"
+    public static let browserTabHandoffV3 = "browser_tab_handoff_v3"
+    public static let macroDeckV3 = "macro_deck_v3"
+    public static let privacyBlackoutV3 = "privacy_blackout_v3"
+    public static let callAudioAutomationV3 = "call_audio_automation_v3"
+    public static let diagnosticsHealthV3 = "diagnostics_health_v3"
+    public static let ecoPowerFsmV3 = "eco_power_fsm_v3"
+    public static let offlineQueueV3 = "offline_queue_v3"
+    public static let bleCompact15mV3 = "ble_compact_15m_v3"
+
+    /// Full v3.1.0 capability list advertised by desktop hosts (macOS / Windows / Linux) and Android peers.
+    public static let defaultFullV3: [String] = [
         files, resume, folders, thumbnails, clipboardE2EE,
         notifications, calls, sms, battery,
         virtualWebcamV2, bleProximityChipkaoV2,
@@ -84,8 +115,18 @@ public enum DroidLinkCapabilities {
         findMyMacV2, screenshotAutoPushV2,
         quickNotesV2, scheduledBackupV2,
         iosCompanionV2, zeroAdbMirrorV3, encryptedWebcamV3,
-        continuityHandoffV3, macQuickActionsV3, otpBridgeV3, focusTimerV3
+        continuityHandoffV3, macQuickActionsV3, otpBridgeV3, focusTimerV3,
+        vfsV3, deltaSyncV3, cameraRollLazyV3, quickShareOutboundV3,
+        apkInstallV3, universalControlV3, extendedDisplayV3, bleInstantHotspotV3,
+        docScannerPdfV3, biometricSudoSshV3, singleAppMirrorV3, onDeviceOcrV3,
+        liveWebcamControlsV3, voiceDictationV3, smartOtpAutofillV3,
+        browserTabHandoffV3, macroDeckV3, privacyBlackoutV3,
+        callAudioAutomationV3, diagnosticsHealthV3, ecoPowerFsmV3,
+        offlineQueueV3, bleCompact15mV3
     ]
+
+    /// Backward-compatible alias advertising all v2 & v3.1.0 capabilities.
+    public static let defaultFullV2: [String] = defaultFullV3
 
     /// Capabilities natively supported by iOS 16+ without private APIs or broken affordances.
     public static let defaultIOSV2: [String] = [
@@ -109,8 +150,27 @@ public enum DroidLinkCapabilities {
         encryptedWebcamV3,
         continuityHandoffV3,
         macQuickActionsV3,
-        focusTimerV3
+        focusTimerV3,
+        vfsV3,
+        deltaSyncV3,
+        cameraRollLazyV3,
+        universalControlV3,
+        extendedDisplayV3,
+        docScannerPdfV3,
+        biometricSudoSshV3,
+        onDeviceOcrV3,
+        liveWebcamControlsV3,
+        voiceDictationV3,
+        browserTabHandoffV3,
+        macroDeckV3,
+        diagnosticsHealthV3,
+        ecoPowerFsmV3,
+        offlineQueueV3,
+        bleCompact15mV3
     ]
+
+    /// Capabilities advertised by Windows and Linux desktop host peers.
+    public static let defaultDesktopCrossPlatformV3: [String] = defaultFullV3
 
     /// Android-only capabilities gracefully omitted from iOS negotiation because iOS restricts them at the OS sandbox level.
     public static let androidOnlyCapabilities: Set<String> = [
@@ -120,7 +180,11 @@ public enum DroidLinkCapabilities {
         sms,
         calls,
         callHistoryDialerV2,
-        dndBidirectionalV2
+        dndBidirectionalV2,
+        apkInstallV3,
+        singleAppMirrorV3,
+        privacyBlackoutV3,
+        quickShareOutboundV3
     ]
 }
 
@@ -181,9 +245,37 @@ public struct PlatformCapabilityProfile: Equatable, Sendable {
 
     public static let macosDefault = PlatformCapabilityProfile(
         platform: .macos,
-        supportedCapabilities: Set(DroidLinkCapabilities.defaultFullV2),
+        supportedCapabilities: Set(DroidLinkCapabilities.defaultFullV3),
         unsupportedFeatures: []
     )
+
+    public static let androidDefault = PlatformCapabilityProfile(
+        platform: .android,
+        supportedCapabilities: Set(DroidLinkCapabilities.defaultFullV3),
+        unsupportedFeatures: []
+    )
+
+    public static let windowsDefault = PlatformCapabilityProfile(
+        platform: .windows,
+        supportedCapabilities: Set(DroidLinkCapabilities.defaultDesktopCrossPlatformV3),
+        unsupportedFeatures: []
+    )
+
+    public static let linuxDefault = PlatformCapabilityProfile(
+        platform: .linux,
+        supportedCapabilities: Set(DroidLinkCapabilities.defaultDesktopCrossPlatformV3),
+        unsupportedFeatures: []
+    )
+
+    public static func defaultProfile(for platform: DroidLinkPlatform) -> PlatformCapabilityProfile {
+        switch platform {
+        case .ios: return .iosDefault
+        case .macos: return .macosDefault
+        case .android: return .androidDefault
+        case .windows: return .windowsDefault
+        case .linux: return .linuxDefault
+        }
+    }
 }
 
 // MARK: - Protocol Negotiation
@@ -204,6 +296,7 @@ public struct SharedNegotiatedCapabilities: Equatable, Sendable {
     }
 
     public var isV2: Bool { negotiatedVersion >= 2 }
+    public var isV3: Bool { negotiatedVersion >= 3 }
 }
 
 public enum SharedProtocolNegotiator {
@@ -216,8 +309,26 @@ public enum SharedProtocolNegotiator {
         let effectivePeer = max(1, peerVersion ?? 1)
         let version = min(localVersion, effectivePeer)
         let shared = Set(localCapabilities).intersection(Set(peerCapabilities ?? []))
-        let filtered: Set<String> = version < 2 ? shared.filter { !$0.hasSuffix("_v2") } : shared
+        let filtered: Set<String> = version < 2
+            ? shared.filter { !$0.hasSuffix("_v2") && !$0.hasSuffix("_v3") }
+            : shared
         return SharedNegotiatedCapabilities(negotiatedVersion: version, activeCapabilities: filtered)
+    }
+
+    /// Negotiates protocol version (supporting v2/v3 range negotiation while remaining 100% backward compatible
+    /// with v1/v2 `AuthHelloPayload` peers) and returns the intersecting capability set.
+    public static func negotiateHandshake(
+        localHello: AuthHelloPayload,
+        peerHello: AuthHelloPayload
+    ) -> SharedNegotiatedCapabilities {
+        let localMax = max(localHello.protocolVersion, localHello.maxProtocolVersion ?? localHello.protocolVersion)
+        let peerMax = max(peerHello.protocolVersion, peerHello.maxProtocolVersion ?? peerHello.protocolVersion)
+        return negotiate(
+            localVersion: localMax,
+            peerVersion: peerMax,
+            localCapabilities: localHello.capabilities,
+            peerCapabilities: peerHello.capabilities
+        )
     }
 }
 
@@ -501,6 +612,93 @@ public enum MessageType: String, Codable, CaseIterable, Sendable {
     case macActionResult = "mac_action_result"
     case otpCodeBridge = "otp_code_bridge"
     case focusTimerSync = "focus_timer_sync"
+
+    // v3.1.0: Virtual File System (VFS)
+    case fsList = "fs_list"
+    case fsListResponse = "fs_list_response"
+    case fsStat = "fs_stat"
+    case fsStatResponse = "fs_stat_response"
+    case fsThumbnail = "fs_thumbnail"
+    case fsThumbnailResponse = "fs_thumbnail_response"
+    case fsMkdir = "fs_mkdir"
+    case fsRename = "fs_rename"
+    case fsDelete = "fs_delete"
+    case fsOpResult = "fs_op_result"
+    case fsRangePull = "fs_range_pull"
+    case fsRangePullResponse = "fs_range_pull_response"
+    case fsRangePush = "fs_range_push"
+    case fsRangePushAck = "fs_range_push_ack"
+
+    // v3.1.0: Delta Sync
+    case deltaSig = "delta_sig"
+    case deltaPatch = "delta_patch"
+    case deltaPatchAck = "delta_patch_ack"
+    case deltaConflict = "delta_conflict"
+
+    // v3.1.0: Camera Roll Lazy Preview
+    case cameraRollList = "camera_roll_list"
+    case cameraRollListResponse = "camera_roll_list_response"
+    case cameraRollThumb = "camera_roll_thumb"
+    case cameraRollThumbResponse = "camera_roll_thumb_response"
+    case cameraRollFetch = "camera_roll_fetch"
+    case cameraRollFetchResponse = "camera_roll_fetch_response"
+
+    // v3.1.0: Outbound Quick Share & APK Install
+    case quickShareSend = "quick_share_send"
+    case quickShareStatus = "quick_share_status"
+    case apkInstallRequest = "apk_install_request"
+    case apkInstallStatus = "apk_install_status"
+
+    // v3.1.0: Universal Control & Extended Display
+    case ucEdgeEnter = "uc_edge_enter"
+    case ucInput = "uc_input"
+    case ucEdgeExit = "uc_edge_exit"
+    case ucState = "uc_state"
+    case extDisplayConfig = "ext_display_config"
+    case extDisplayStatus = "ext_display_status"
+    case extDisplayTouch = "ext_display_touch"
+
+    // v3.1.0: BLE Instant Hotspot, Document Scanner & PDF Markup
+    case hotspotRequest = "hotspot_request"
+    case hotspotStatus = "hotspot_status"
+    case docScanRequest = "doc_scan_request"
+    case docScanResult = "doc_scan_result"
+    case pdfMarkupSync = "pdf_markup_sync"
+
+    // v3.1.0: Biometric sudo/SSH Challenge-Response & Single-App Mirror
+    case bioAuthChallenge = "bio_auth_challenge"
+    case bioAuthResponse = "bio_auth_response"
+    case singleAppMirrorLaunch = "single_app_mirror_launch"
+    case singleAppMirrorStatus = "single_app_mirror_status"
+
+    // v3.1.0: On-Device OCR, Live Webcam Controls & Voice Dictation
+    case ocrRequest = "ocr_request"
+    case ocrResult = "ocr_result"
+    case webcamControlUpdate = "webcam_control_update"
+    case webcamControlState = "webcam_control_state"
+    case voiceDictationStart = "voice_dictation_start"
+    case voiceDictationChunk = "voice_dictation_chunk"
+    case voiceDictationStop = "voice_dictation_stop"
+
+    // v3.1.0: Smart OTP Auto-Fill, Browser Tab Handoff, Macro Deck & Privacy Blackout
+    case otpAutofillRequest = "otp_autofill_request"
+    case otpAutofillResult = "otp_autofill_result"
+    case browserTabHandoff = "browser_tab_handoff"
+    case browserTabAck = "browser_tab_ack"
+    case macroDeckState = "macro_deck_state"
+    case macroDeckTrigger = "macro_deck_trigger"
+    case macroDeckResult = "macro_deck_result"
+    case privacyBlackoutSet = "privacy_blackout_set"
+    case privacyBlackoutStatus = "privacy_blackout_status"
+
+    // v3.1.0: Call Audio, Automation Triggers, Diagnostics & Eco Power Sync
+    case callAudioRoute = "call_audio_route"
+    case automationTrigger = "automation_trigger"
+    case automationResult = "automation_result"
+    case diagnosticsRequest = "diagnostics_request"
+    case diagnosticsReport = "diagnostics_report"
+    case ecoPowerConfig = "eco_power_config"
+    case ecoPowerStatus = "eco_power_status"
 
     // Error
     case error = "error"
@@ -894,8 +1092,10 @@ public struct PairConfirmPayload: Codable, Sendable {
     }
 }
 
-public struct AuthHelloPayload: Codable, Sendable {
+public struct AuthHelloPayload: Codable, Equatable, Sendable {
     public let protocolVersion: Int
+    public let minProtocolVersion: Int?
+    public let maxProtocolVersion: Int?
     public let deviceId: String
     public let deviceName: String
     public let deviceModel: String
@@ -903,10 +1103,17 @@ public struct AuthHelloPayload: Codable, Sendable {
     public let osVersion: String
     public let appVersion: String
     public let certFingerprint: String
+    public let ecoPowerProfile: String?
     public let capabilities: [String]
+
+    public var resolvedPlatform: DroidLinkPlatform? {
+        DroidLinkPlatform(rawValue: platform.lowercased())
+    }
 
     public init(
         protocolVersion: Int = DroidLinkPorts.protocolVersion,
+        minProtocolVersion: Int? = nil,
+        maxProtocolVersion: Int? = nil,
         deviceId: String,
         deviceName: String,
         deviceModel: String,
@@ -914,9 +1121,12 @@ public struct AuthHelloPayload: Codable, Sendable {
         osVersion: String,
         appVersion: String,
         certFingerprint: String,
+        ecoPowerProfile: String? = nil,
         capabilities: [String]
     ) {
         self.protocolVersion = protocolVersion
+        self.minProtocolVersion = minProtocolVersion
+        self.maxProtocolVersion = maxProtocolVersion
         self.deviceId = deviceId
         self.deviceName = deviceName
         self.deviceModel = deviceModel
@@ -924,12 +1134,15 @@ public struct AuthHelloPayload: Codable, Sendable {
         self.osVersion = osVersion
         self.appVersion = appVersion
         self.certFingerprint = certFingerprint
+        self.ecoPowerProfile = ecoPowerProfile
         self.capabilities = capabilities
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.protocolVersion = try c.decodeIfPresent(Int.self, forKey: .protocolVersion) ?? 1
+        self.minProtocolVersion = try c.decodeIfPresent(Int.self, forKey: .minProtocolVersion)
+        self.maxProtocolVersion = try c.decodeIfPresent(Int.self, forKey: .maxProtocolVersion)
         self.deviceId = try c.decode(String.self, forKey: .deviceId)
         self.deviceName = try c.decode(String.self, forKey: .deviceName)
         self.deviceModel = try c.decode(String.self, forKey: .deviceModel)
@@ -937,32 +1150,49 @@ public struct AuthHelloPayload: Codable, Sendable {
         self.osVersion = try c.decode(String.self, forKey: .osVersion)
         self.appVersion = try c.decode(String.self, forKey: .appVersion)
         self.certFingerprint = try c.decode(String.self, forKey: .certFingerprint)
+        self.ecoPowerProfile = try c.decodeIfPresent(String.self, forKey: .ecoPowerProfile)
         self.capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities) ?? []
     }
 }
 
-public struct AuthAckPayload: Codable, Sendable {
+public struct AuthAckPayload: Codable, Equatable, Sendable {
     public let protocolVersion: Int
+    public let minProtocolVersion: Int?
+    public let maxProtocolVersion: Int?
     public let authenticated: Bool
     public let deviceId: String
     public let deviceName: String
+    public let platform: String?
+    public let ecoPowerProfile: String?
     public let reason: String?
     public let requiresRepair: Bool
     public let negotiatedCapabilities: [String]
 
+    public var resolvedPlatform: DroidLinkPlatform? {
+        platform.flatMap { DroidLinkPlatform(rawValue: $0.lowercased()) }
+    }
+
     public init(
         protocolVersion: Int = DroidLinkPorts.protocolVersion,
+        minProtocolVersion: Int? = nil,
+        maxProtocolVersion: Int? = nil,
         authenticated: Bool,
         deviceId: String,
         deviceName: String,
+        platform: String? = nil,
+        ecoPowerProfile: String? = nil,
         reason: String? = nil,
         requiresRepair: Bool = false,
         negotiatedCapabilities: [String] = []
     ) {
         self.protocolVersion = protocolVersion
+        self.minProtocolVersion = minProtocolVersion
+        self.maxProtocolVersion = maxProtocolVersion
         self.authenticated = authenticated
         self.deviceId = deviceId
         self.deviceName = deviceName
+        self.platform = platform
+        self.ecoPowerProfile = ecoPowerProfile
         self.reason = reason
         self.requiresRepair = requiresRepair
         self.negotiatedCapabilities = negotiatedCapabilities
@@ -971,9 +1201,13 @@ public struct AuthAckPayload: Codable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.protocolVersion = try c.decodeIfPresent(Int.self, forKey: .protocolVersion) ?? 1
+        self.minProtocolVersion = try c.decodeIfPresent(Int.self, forKey: .minProtocolVersion)
+        self.maxProtocolVersion = try c.decodeIfPresent(Int.self, forKey: .maxProtocolVersion)
         self.authenticated = try c.decode(Bool.self, forKey: .authenticated)
         self.deviceId = try c.decode(String.self, forKey: .deviceId)
         self.deviceName = try c.decode(String.self, forKey: .deviceName)
+        self.platform = try c.decodeIfPresent(String.self, forKey: .platform)
+        self.ecoPowerProfile = try c.decodeIfPresent(String.self, forKey: .ecoPowerProfile)
         self.reason = try c.decodeIfPresent(String.self, forKey: .reason)
         self.requiresRepair = try c.decodeIfPresent(Bool.self, forKey: .requiresRepair) ?? false
         self.negotiatedCapabilities = try c.decodeIfPresent([String].self, forKey: .negotiatedCapabilities) ?? []
