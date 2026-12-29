@@ -64,13 +64,18 @@ import Testing
     var snap = filter.onSample(peerId: peerId, rssiDbm: -74, now: 0.0)
     #expect(!snap.isTriggered)
 
-    snap = filter.onSample(peerId: peerId, rssiDbm: -45, now: 0.3)
-    snap = filter.onSample(peerId: peerId, rssiDbm: -44, now: 0.7)
-    snap = filter.onSample(peerId: peerId, rssiDbm: -44, now: 1.2)
+    // Bring phone next to Mac -> EMA crosses -52 dBm on the 4th near-field sample, then must sustain >= 1.5s
+    snap = filter.onSample(peerId: peerId, rssiDbm: -45, now: 0.2)
+    snap = filter.onSample(peerId: peerId, rssiDbm: -44, now: 0.5)
+    snap = filter.onSample(peerId: peerId, rssiDbm: -44, now: 0.8)
+    snap = filter.onSample(peerId: peerId, rssiDbm: -44, now: 1.0)
     #expect(snap.smoothedRssi > -52.0)
     #expect(!snap.isTriggered)
 
-    snap = filter.onSample(peerId: peerId, rssiDbm: -44, now: 2.4)
+    snap = filter.onSample(peerId: peerId, rssiDbm: -44, now: 2.0)
+    #expect(!snap.isTriggered)
+
+    snap = filter.onSample(peerId: peerId, rssiDbm: -44, now: 2.6)
     #expect(snap.isTriggered)
 
     // Hold inside hysteresis dead-band (-57 dBm)
@@ -80,7 +85,9 @@ import Testing
 
     // Drop below -62 dBm for >= 2.0s -> releases
     snap = filter.onSample(peerId: peerId, rssiDbm: -76, now: 6.0)
-    snap = filter.onSample(peerId: peerId, rssiDbm: -76, now: 8.5)
+    snap = filter.onSample(peerId: peerId, rssiDbm: -76, now: 6.5)
+    #expect(snap.isTriggered)
+    snap = filter.onSample(peerId: peerId, rssiDbm: -76, now: 8.6)
     #expect(!snap.isTriggered)
 }
 
