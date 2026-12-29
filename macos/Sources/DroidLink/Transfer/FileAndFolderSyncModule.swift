@@ -352,7 +352,7 @@ public final class FileAndFolderSyncModule: ObservableObject, DroidLinkFeatureMo
 
     private func handleIncomingFileSocket(_ connection: NWConnection) {
         connection.start(queue: ioQueue)
-        readHeaderLine(on: connection, accumulated: Data()) { [weak self] transferId, initialBody in
+        Self.readHeaderLine(on: connection, accumulated: Data()) { [weak self] transferId, initialBody in
             guard let self, let transferId else {
                 connection.cancel()
                 return
@@ -371,7 +371,7 @@ public final class FileAndFolderSyncModule: ObservableObject, DroidLinkFeatureMo
         }
     }
 
-    private func readHeaderLine(
+    nonisolated private static func readHeaderLine(
         on connection: NWConnection,
         accumulated: Data,
         completion: @escaping (String?, Data) -> Void
@@ -391,7 +391,7 @@ public final class FileAndFolderSyncModule: ObservableObject, DroidLinkFeatureMo
             } else if isComplete || buf.count > 256 {
                 completion(nil, Data())
             } else {
-                self.readHeaderLine(on: connection, accumulated: buf, completion: completion)
+                Self.readHeaderLine(on: connection, accumulated: buf, completion: completion)
             }
         }
     }
@@ -427,10 +427,11 @@ public final class FileAndFolderSyncModule: ObservableObject, DroidLinkFeatureMo
                             totalReceived += Int64(chunk.count)
                             let elapsed = max(0.05, Date().timeIntervalSince(startedAt))
                             let speedMBps = (Double(totalReceived) / (1024.0 * 1024.0)) / elapsed
+                            let progressSnapshot = totalReceived
                             Task { @MainActor in
                                 self.updateTransferProgress(
                                     transferId: meta.offer.transferId,
-                                    transferred: totalReceived,
+                                    transferred: progressSnapshot,
                                     total: meta.offer.sizeBytes,
                                     speedMBps: speedMBps
                                 )
@@ -521,22 +522,34 @@ public final class FileAndFolderSyncModule: ObservableObject, DroidLinkFeatureMo
         let root = syncFolderURL
         return await Task.detached(priority: .utility) {
             var entries: [FolderSyncFileEntry] = []
-            guard let enumerator = FileManager.default.enumerator(
-                at: root,
-                includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
-                options: [.skipsHiddenFiles]
-            ) else { return entries }
+            let discoveredFiles: [(url: URL, sizeBytes: Int64, modifiedMs: Int64)] = {
+                guard let enumerator = FileManager.default.enumerator(
+                    at: root,
+                    includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
+                    options: [.skipsHiddenFiles]
+                ) else { return [] }
+                var list: [(url: URL, sizeBytes: Int64, modifiedMs: Int64)] = []
+                while let next = enumerator.nextObject() {
+                    guard let fileURL = next as? URL,
+                          let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
+                          vals.isRegularFile == true else { continue }
+                    list.append((
+                        url: fileURL,
+                        sizeBytes: Int64(vals.fileSize ?? 0),
+                        modifiedMs: Int64((vals.contentModificationDate ?? Date()).timeIntervalSince1970 * 1000)
+                    ))
+                }
+                return list
+            }()
 
-            for case let fileURL as URL in enumerator {
-                guard let vals = try? fileURL.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
-                      vals.isRegularFile == true else { continue }
-                let rel = fileURL.path.replacingOccurrences(of: root.path + "/", with: "")
-                let sha = await Self.computeFileSha256(url: fileURL)
+            for item in discoveredFiles {
+                let rel = item.url.path.replacingOccurrences(of: root.path + "/", with: "")
+                let sha = await Self.computeFileSha256(url: item.url)
                 entries.append(
                     FolderSyncFileEntry(
                         relativePath: rel,
-                        sizeBytes: Int64(vals.fileSize ?? 0),
-                        modifiedMs: Int64((vals.contentModificationDate ?? Date()).timeIntervalSince1970 * 1000),
+                        sizeBytes: item.sizeBytes,
+                        modifiedMs: item.modifiedMs,
                         sha256: sha,
                         deleted: false
                     )

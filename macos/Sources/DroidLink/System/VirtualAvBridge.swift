@@ -90,15 +90,15 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
     public init(
         router: DroidLinkTransportRouter? = nil,
         keychain: DroidLinkKeychain = .shared,
-        cameraExtensionManager: CameraExtensionManager = CameraExtensionManager(),
-        virtualMicDriverManager: VirtualMicDriverManager = VirtualMicDriverManager(),
-        sharedMicRing: SharedMicRingBuffer = SharedMicRingBuffer()
+        cameraExtensionManager: CameraExtensionManager? = nil,
+        virtualMicDriverManager: VirtualMicDriverManager? = nil,
+        sharedMicRing: SharedMicRingBuffer? = nil
     ) {
         self.router = router
         self.keychain = keychain
-        self.cameraExtensionManager = cameraExtensionManager
-        self.virtualMicDriverManager = virtualMicDriverManager
-        self.sharedMicRing = sharedMicRing
+        self.cameraExtensionManager = cameraExtensionManager ?? CameraExtensionManager()
+        self.virtualMicDriverManager = virtualMicDriverManager ?? VirtualMicDriverManager()
+        self.sharedMicRing = sharedMicRing ?? SharedMicRingBuffer()
         decoder.onPixelBuffer = { [weak self] pixelBuffer, ptsUs in
             guard let self else { return }
             let cmTime = CMTime(value: ptsUs, timescale: 1_000_000)
