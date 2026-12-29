@@ -24,6 +24,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -95,6 +96,7 @@ class ReverseAudioPlayer(
     val uiState: StateFlow<ReverseAudioUiState> = _uiState.asStateFlow()
 
     private val jitterBuffer = AudioJitterBuffer(targetDepthPackets = 3, maxDepthPackets = 18)
+    private val playoutSignal = EventDrivenPlayoutSignal()
 
     private var udpSocket: DatagramSocket? = null
     private var receiveJob: Job? = null
@@ -187,6 +189,7 @@ class ReverseAudioPlayer(
             runCatching { opusDecoder?.release() }
             opusDecoder = null
         }
+        playoutSignal.drainPending()
         jitterBuffer.reset()
 
         _uiState.update {
@@ -341,6 +344,8 @@ class ReverseAudioPlayer(
             )
         }
 
+        playoutSignal.drainPending()
+
         receiveJob = scope.launch {
             val rxBuf = ByteArray(ReverseAudioPacketCodec.HEADER_SIZE_BYTES + ReverseAudioPacketCodec.MAX_PAYLOAD_BYTES)
             val dp = DatagramPacket(rxBuf, rxBuf.size)
@@ -349,8 +354,10 @@ class ReverseAudioPlayer(
                     socket.receive(dp)
                     val packet = ReverseAudioPacketCodec.decode(dp.data, dp.length) ?: continue
                     jitterBuffer.push(packet, System.currentTimeMillis())
+                    // [OPT-7] Wake playoutJob strictly on packet arrival (zero busy-poll spin).
+                    playoutSignal.notifyPacketAvailable()
                 } catch (_: java.net.SocketTimeoutException) {
-                    // Normal idle poll
+                    // Normal socket read timeout so cancellation checks run cleanly
                 } catch (_: Exception) {
                     if (!running) break
                 }
@@ -359,30 +366,14 @@ class ReverseAudioPlayer(
 
         playoutJob = scope.launch {
             while (isActive && running) {
-                val packet = jitterBuffer.pop()
-                if (packet == null) {
-                    delay(4L)
-                    continue
+                var packet = jitterBuffer.pop()
+                while (packet != null && isActive && running) {
+                    renderPacket(packet)
+                    packet = jitterBuffer.pop()
                 }
-                val pcmBytes = when (packet.codec) {
-                    ReverseAudioCodec.PCM16 -> packet.payload
-                    ReverseAudioCodec.OPUS -> {
-                        synchronized(trackLock) {
-                            opusDecoder?.decode(packet.payload, packet.ptsUs)
-                        }
-                    }
-                }
-                if (pcmBytes != null && pcmBytes.isNotEmpty()) {
-                    synchronized(trackLock) {
-                        val activeTrack = audioTrack
-                        if (activeTrack != null && activeTrack.playState == AudioTrack.PLAYSTATE_PLAYING) {
-                            activeTrack.write(pcmBytes, 0, pcmBytes.size, AudioTrack.WRITE_BLOCKING)
-                        }
-                    }
-                }
-                if (_uiState.value.activeCodec != packet.codec.wireName) {
-                    _uiState.update { it.copy(activeCodec = packet.codec.wireName) }
-                }
+                if (!isActive || !running) break
+                // [OPT-7] Suspend until receiveJob signals a newly arrived packet (eliminates 250 Hz delay(4L) loop).
+                playoutSignal.awaitPacketAvailable()
             }
         }
 
@@ -416,6 +407,28 @@ class ReverseAudioPlayer(
                     )
                 }
             }
+        }
+    }
+
+    private fun renderPacket(packet: ReverseAudioPacket) {
+        val pcmBytes = when (packet.codec) {
+            ReverseAudioCodec.PCM16 -> packet.payload
+            ReverseAudioCodec.OPUS -> {
+                synchronized(trackLock) {
+                    opusDecoder?.decode(packet.payload, packet.ptsUs)
+                }
+            }
+        }
+        if (pcmBytes != null && pcmBytes.isNotEmpty()) {
+            synchronized(trackLock) {
+                val activeTrack = audioTrack
+                if (activeTrack != null && activeTrack.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    activeTrack.write(pcmBytes, 0, pcmBytes.size, AudioTrack.WRITE_BLOCKING)
+                }
+            }
+        }
+        if (_uiState.value.activeCodec != packet.codec.wireName) {
+            _uiState.update { it.copy(activeCodec = packet.codec.wireName) }
         }
     }
 
@@ -522,6 +535,26 @@ class ReverseAudioPlayer(
                     ?.hostAddress
             }.getOrNull()
         }
+    }
+}
+
+/**
+ * `[OPT-7]` Conflated event-driven signal connecting `receiveJob` to `playoutJob`
+ * so audio playout suspends with zero CPU wakeups when the jitter buffer is empty.
+ */
+class EventDrivenPlayoutSignal {
+    private val channel = Channel<Unit>(Channel.CONFLATED)
+
+    fun notifyPacketAvailable() {
+        channel.trySend(Unit)
+    }
+
+    suspend fun awaitPacketAvailable() {
+        channel.receive()
+    }
+
+    fun drainPending() {
+        channel.tryReceive()
     }
 }
 

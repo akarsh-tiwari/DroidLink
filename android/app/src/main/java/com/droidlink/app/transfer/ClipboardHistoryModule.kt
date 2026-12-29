@@ -1,9 +1,11 @@
 package com.droidlink.app.transfer
 
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.ImageDecoder
 import android.net.Uri
@@ -27,6 +29,7 @@ import com.droidlink.app.protocol.MessageTypes
 import com.droidlink.app.protocol.PinnedSnippetItem
 import com.droidlink.app.protocol.ProtocolCodec
 import com.droidlink.app.protocol.RawWireEnvelope
+import com.macconnect.app.sync.ClipboardSyncActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,12 +45,39 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Bidirectional Android <-> Mac Universal Clipboard Sync:
- * - Text, URL, and image sync with SHA-256 loop prevention
- * - Sensitive / password-manager exclusion via ClipDescription.EXTRA_IS_SENSITIVE
- * - Persistent 20-item searchable Clipboard History
- * - Phase 3 (#12): Persistent synced Pinned Snippets (Room-backed, searchable, 1-tap copy)
- * - Phase 3 (#12): Cross-device File Copy-Paste via lightweight metadata handles + Phase 1 chunked pull
+ * `[FIX-5]` Pure helper enforcing Android `EXTRA_IS_SENSITIVE` metadata filtering and
+ * label heuristics so passwords/secrets never leak across devices.
+ */
+object ClipboardSensitiveFilter {
+    const val LEGACY_EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
+
+    fun isSensitiveClip(description: ClipDescription?): Boolean {
+        if (description == null) return false
+        val extras = description.extras
+        if (extras != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                if (extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)) return true
+            }
+            if (extras.getBoolean(LEGACY_EXTRA_IS_SENSITIVE, false)) return true
+        }
+        val label = description.label?.toString()?.lowercase().orEmpty()
+        return label.contains("password") ||
+            label.contains("passcode") ||
+            label.contains("otp") ||
+            label.contains("1password") ||
+            label.contains("bitwarden") ||
+            label.contains("keepass")
+    }
+}
+
+/**
+ * Bidirectional Android <-> Mac Universal Clipboard Sync (`[FIX-5]`):
+ * - Single deduplicated `OnPrimaryClipChangedListener` owner across the entire app
+ * - Strict `ClipDescription.EXTRA_IS_SENSITIVE` + Privacy Shield foreground-app exclusion
+ * - 60s auto-expire integration for sensitive/OTP items
+ * - Reliable Android 12–15 Quick Settings Tile via foreground [ClipboardSyncActivity]
+ * - Opt-in background sync trigger when `DroidLinkAccessibilityService` is enabled
+ * - Persistent 20-item searchable Clipboard History, synced Pinned Snippets, and File Copy-Paste
  */
 class ClipboardHistoryModule(
     context: Context,
@@ -88,14 +118,31 @@ class ClipboardHistoryModule(
     var autoSyncEnabled: Boolean = true
 
     @Volatile
+    var optInAccessibilityBackgroundSyncEnabled: Boolean = false
+
+    @Volatile
+    var isListenerRegistered: Boolean = false
+        private set
+
+    /** Optional Privacy Shield predicate blocking clipboard sync when a sensitive app is focused. */
+    @Volatile
+    var shouldBlockClipboardForPrivacy: (() -> Boolean)? = null
+
+    /** Optional hook scheduling 60s auto-expire for sensitive/OTP clips (`[FEAT-18]`). */
+    @Volatile
+    var onScheduleAutoExpire: ((contentHash: String, onExpired: () -> Unit) -> Unit)? = null
+
+    @Volatile
     private var lastAppliedHash: String? = null
 
     @Volatile
     private var lastAppliedAtMs: Long = 0L
 
+    private val listenerLock = Any()
+
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
         if (autoSyncEnabled) {
-            pushCurrentClipboardToMac()
+            pushCurrentClipboardToMac(force = false)
         }
     }
 
@@ -109,12 +156,41 @@ class ClipboardHistoryModule(
         }
     }
 
+    /**
+     * `[FIX-5]` Idempotently registers a single `OnPrimaryClipChangedListener` (zero duplicates).
+     */
     fun startMonitoring() {
-        clipboardManager.addPrimaryClipChangedListener(clipListener)
+        synchronized(listenerLock) {
+            if (isListenerRegistered) return
+            clipboardManager.addPrimaryClipChangedListener(clipListener)
+            isListenerRegistered = true
+        }
     }
 
     fun stopMonitoring() {
-        clipboardManager.removePrimaryClipChangedListener(clipListener)
+        synchronized(listenerLock) {
+            if (!isListenerRegistered) return
+            runCatching { clipboardManager.removePrimaryClipChangedListener(clipListener) }
+            isListenerRegistered = false
+        }
+    }
+
+    fun onConnectionStateChanged(connected: Boolean) {
+        if (connected && autoSyncEnabled) {
+            startMonitoring()
+        } else {
+            stopMonitoring()
+        }
+    }
+
+    /**
+     * `[FIX-5]` Invoked by `DroidLinkAccessibilityService` when the user explicitly opts into
+     * background clipboard sync and copies text in another app on Android 12–15.
+     */
+    fun onAccessibilityCopyTrigger(): Boolean {
+        if (!autoSyncEnabled || !optInAccessibilityBackgroundSyncEnabled) return false
+        if (shouldBlockClipboardForPrivacy?.invoke() == true) return false
+        return pushCurrentClipboardToMac(force = false)
     }
 
     fun searchHistory(query: String): List<ClipboardPushPayload> {
@@ -235,11 +311,42 @@ class ClipboardHistoryModule(
         return transferId
     }
 
-    fun pushCurrentClipboardToMac() {
-        val clip = runCatching { clipboardManager.primaryClip }.getOrNull() ?: return
-        val desc = clip.description ?: return
-        if (isSensitiveClip(desc)) return
-        if (clip.itemCount <= 0) return
+    /**
+     * Pushes explicit plain text (e.g. from `ACTION_PROCESS_TEXT`) to Mac once via Protocol V2.
+     */
+    fun pushPlainTextToMac(text: String, sourceApp: String = "Android"): Boolean {
+        if (text.isEmpty() || text.toByteArray(Charsets.UTF_8).size > MAX_TEXT_BYTES) return false
+        if (shouldBlockClipboardForPrivacy?.invoke() == true) return false
+        val now = System.currentTimeMillis()
+        val hash = sha256Hex(text)
+        lastAppliedHash = hash
+        lastAppliedAtMs = now
+        val mime = if (text.startsWith("http://") || text.startsWith("https://")) "text/uri-list" else "text/plain"
+        val payload = ClipboardPushPayload(
+            entryId = UUID.randomUUID().toString(),
+            mimeType = mime,
+            text = text,
+            imageBase64 = null,
+            timestamp = now,
+            sourceApp = sourceApp
+        )
+        recordEntry(payload)
+        scope.launch {
+            router.send(
+                type = MessageTypes.CLIPBOARD_PUSH,
+                payload = payload,
+                serializer = ClipboardPushPayload.serializer()
+            )
+        }
+        return true
+    }
+
+    fun pushCurrentClipboardToMac(force: Boolean = false): Boolean {
+        if (shouldBlockClipboardForPrivacy?.invoke() == true) return false
+        val clip = runCatching { clipboardManager.primaryClip }.getOrNull() ?: return false
+        val desc = clip.description ?: return false
+        if (ClipboardSensitiveFilter.isSensitiveClip(desc)) return false
+        if (clip.itemCount <= 0) return false
 
         val item = clip.getItemAt(0)
         val text = item.coerceToText(appContext)?.toString()
@@ -248,8 +355,9 @@ class ClipboardHistoryModule(
 
         val payload = when {
             !text.isNullOrEmpty() -> {
+                if (text.toByteArray(Charsets.UTF_8).size > MAX_TEXT_BYTES) return false
                 val hash = sha256Hex(text)
-                if (isLoopEcho(hash)) return
+                if (!force && isLoopEcho(hash)) return false
                 lastAppliedHash = hash
                 lastAppliedAtMs = now
                 val mime = if (text.startsWith("http://") || text.startsWith("https://")) {
@@ -268,9 +376,9 @@ class ClipboardHistoryModule(
             }
 
             uri != null -> {
-                val b64 = encodeImageUriToBase64(uri) ?: return
+                val b64 = encodeImageUriToBase64(uri) ?: return false
                 val hash = sha256Hex(b64)
-                if (isLoopEcho(hash)) return
+                if (!force && isLoopEcho(hash)) return false
                 lastAppliedHash = hash
                 lastAppliedAtMs = now
                 ClipboardPushPayload(
@@ -283,7 +391,7 @@ class ClipboardHistoryModule(
                 )
             }
 
-            else -> return
+            else -> return false
         }
 
         recordEntry(payload)
@@ -294,6 +402,7 @@ class ClipboardHistoryModule(
                 serializer = ClipboardPushPayload.serializer()
             )
         }
+        return true
     }
 
     fun copyFromHistory(entry: ClipboardPushPayload, alsoPushToMac: Boolean = false) {
@@ -309,13 +418,33 @@ class ClipboardHistoryModule(
         }
     }
 
+    @Synchronized
+    fun removeHistoryEntriesMatchingHash(contentHash: String) {
+        val updated = _history.value.filterNot { entry ->
+            val text = entry.text
+            text != null && sha256Hex(text) == contentHash
+        }
+        if (updated.size != _history.value.size) {
+            _history.value = updated
+            persistHistory(updated)
+        }
+    }
+
     override suspend fun handle(envelope: RawWireEnvelope) {
         when (envelope.type) {
             MessageTypes.CLIPBOARD_PUSH -> {
                 val item = ProtocolCodec.decodePayload(envelope, ClipboardPushPayload.serializer())
+                if (shouldBlockClipboardForPrivacy?.invoke() == true) return
                 recordEntry(item)
                 if (autoSyncEnabled) {
                     applyToAndroidClipboard(item)
+                    val text = item.text
+                    if (text != null && looksLikeEphemeralOtp(text)) {
+                        val hash = sha256Hex(text)
+                        onScheduleAutoExpire?.invoke(hash) {
+                            removeHistoryEntriesMatchingHash(hash)
+                        }
+                    }
                 }
             }
 
@@ -368,16 +497,9 @@ class ClipboardHistoryModule(
         runCatching { clipboardManager.setPrimaryClip(clip) }
     }
 
-    private fun isSensitiveClip(description: ClipDescription): Boolean {
-        val extras = description.extras
-        if (extras != null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                if (extras.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE, false)) return true
-            }
-            if (extras.getBoolean("android.content.extra.IS_SENSITIVE", false)) return true
-        }
-        val label = description.label?.toString()?.lowercase().orEmpty()
-        return label.contains("password") || label.contains("passcode") || label.contains("otp") || label.contains("1password") || label.contains("bitwarden")
+    private fun looksLikeEphemeralOtp(text: String): Boolean {
+        val t = text.trim()
+        return t.length in 4..8 && t.all { it.isDigit() }
     }
 
     private fun isLoopEcho(hash: String): Boolean {
@@ -445,6 +567,7 @@ class ClipboardHistoryModule(
         private const val PREFS_NAME = "droidlink_clipboard_v2"
         private const val KEY_HISTORY = "history_json"
         private const val MAX_ITEMS = 20
+        private const val MAX_TEXT_BYTES = 512 * 1024
     }
 }
 
@@ -456,14 +579,15 @@ object ClipboardTileBridge {
         module = m
     }
 
-    fun triggerPushFromTile() {
-        module?.pushCurrentClipboardToMac()
+    fun triggerPushFromTile(): Boolean {
+        return module?.pushCurrentClipboardToMac(force = true) ?: false
     }
 }
 
 /**
- * Android Quick Settings Tile ("Send Clipboard to Mac") so users can push clipboard items
- * reliably from any screen without bringing DroidLink to the foreground.
+ * `[FIX-5]` Android 12–15 Quick Settings Tile ("Sync Clipboard").
+ * Launches the translucent foreground [ClipboardSyncActivity] via `PendingIntent` on API 34+
+ * (or `Intent` on API 31–33) so Android grants temporary window focus for guaranteed clipboard read.
  */
 class DroidLinkClipboardTileService : TileService() {
     override fun onStartListening() {
@@ -475,11 +599,25 @@ class DroidLinkClipboardTileService : TileService() {
         }
     }
 
+    @Suppress("DEPRECATION")
     override fun onClick() {
         super.onClick()
-        ClipboardTileBridge.triggerPushFromTile()
+        val intent = Intent(this, ClipboardSyncActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val pi = PendingIntent.getActivity(
+                this,
+                2002,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            startActivityAndCollapse(pi)
+        } else {
+            startActivityAndCollapse(intent)
+        }
         qsTile?.apply {
-            subtitle = "Sent to Mac"
+            subtitle = "Syncing…"
             updateTile()
         }
     }

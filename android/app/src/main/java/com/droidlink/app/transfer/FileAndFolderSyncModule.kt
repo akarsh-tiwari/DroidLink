@@ -213,6 +213,21 @@ class FileAndFolderSyncModule(
 
     private var mediaObserver: ContentObserver? = null
 
+    val isMediaObserverRegistered: Boolean
+        get() = mediaObserver != null
+
+    /**
+     * `[OPT-6]` Registers MediaStore photo backup observer strictly while connected to a Mac,
+     * eliminating background MediaStore wakeups while disconnected.
+     */
+    fun onConnectionStateChanged(connected: Boolean) {
+        if (connected && autoPhotoBackupEnabled) {
+            startAutoPhotoBackupObserver()
+        } else {
+            stopAutoPhotoBackupObserver()
+        }
+    }
+
     fun startAutoPhotoBackupObserver() {
         if (mediaObserver != null) return
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {

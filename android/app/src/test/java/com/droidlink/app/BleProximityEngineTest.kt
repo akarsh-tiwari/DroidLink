@@ -30,13 +30,14 @@ class BleProximityEngineTest {
         assertEquals(DroidLinkBleSpec.PAYLOAD_LENGTH_BYTES, beaconFromAndroid.size)
         assertEquals(DroidLinkBleSpec.PAYLOAD_VERSION, beaconFromAndroid[0])
 
-        // Mac verifies Android's beacon in same window and ±30s skew window
+        // Mac verifies Android's beacon in same window and ±1 window (900s) skew window ([OPT-1])
+        assertEquals(900L, DroidLinkBleSpec.ROTATION_WINDOW_SECONDS)
         assertTrue(DroidLinkBleSpec.verifyEphemeralPayload(beaconFromAndroid, fpMac, fpAndroid, nowEpochSeconds = epoch))
-        assertTrue(DroidLinkBleSpec.verifyEphemeralPayload(beaconFromAndroid, fpMac, fpAndroid, nowEpochSeconds = epoch + 29L))
-        assertTrue(DroidLinkBleSpec.verifyEphemeralPayload(beaconFromAndroid, fpMac, fpAndroid, nowEpochSeconds = epoch - 29L))
+        assertTrue(DroidLinkBleSpec.verifyEphemeralPayload(beaconFromAndroid, fpMac, fpAndroid, nowEpochSeconds = epoch + 890L))
+        assertTrue(DroidLinkBleSpec.verifyEphemeralPayload(beaconFromAndroid, fpMac, fpAndroid, nowEpochSeconds = epoch - 890L))
 
         // Expired window (> 2 windows away) must be rejected
-        assertFalse(DroidLinkBleSpec.verifyEphemeralPayload(beaconFromAndroid, fpMac, fpAndroid, nowEpochSeconds = epoch + 90L))
+        assertFalse(DroidLinkBleSpec.verifyEphemeralPayload(beaconFromAndroid, fpMac, fpAndroid, nowEpochSeconds = epoch + 2_700L))
 
         // Unpaired third-party Mac must not verify beacon
         assertFalse(DroidLinkBleSpec.verifyEphemeralPayload(beaconFromAndroid, "CC".repeat(32), fpAndroid, nowEpochSeconds = epoch))

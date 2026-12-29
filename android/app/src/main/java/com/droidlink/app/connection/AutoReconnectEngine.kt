@@ -50,9 +50,13 @@ import javax.net.ssl.KeyManager
 import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 
+import com.droidlink.app.protocol.DroidLinkAppMetadata
+import com.droidlink.app.protocol.DroidLinkCapabilities
+
 sealed class AndroidConnectionState {
     data object Disconnected : AndroidConnectionState()
     data class Probing(val attempt: Int, val nextRetrySeconds: Int) : AndroidConnectionState()
+    data class PassiveStandby(val reason: String) : AndroidConnectionState()
     data class Pairing(val targetName: String) : AndroidConnectionState()
     data class Connected(
         val macDeviceId: String,
@@ -98,7 +102,14 @@ class AutoReconnectEngine(
     private var discoveryObserverJob: Job? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
-    private val backoffSeconds = longArrayOf(2L, 4L, 8L)
+    private val backoffSeconds = BACKOFF_SCHEDULE_SECONDS
+
+    @Volatile
+    private var heartbeatIntervalMs: Long = ACTIVE_HEARTBEAT_INTERVAL_MS
+
+    fun updateHeartbeatInterval(intervalMs: Long) {
+        heartbeatIntervalMs = intervalMs.coerceIn(5_000L, 120_000L)
+    }
 
     fun registerModule(module: DroidLinkFeatureModule) {
         modules.add(module)
@@ -233,7 +244,7 @@ class AutoReconnectEngine(
                     deviceModel = Build.MODEL,
                     platform = "android",
                     osVersion = "Android ${Build.VERSION.RELEASE}",
-                    appVersion = "3.0.0",
+                    appVersion = DroidLinkAppMetadata.APP_VERSION,
                     certFingerprint = localCertFingerprint,
                     certPem = localCertPem,
                     pairingToken = pairingToken,
@@ -328,7 +339,7 @@ class AutoReconnectEngine(
         return true
     }
 
-    // MARK: - Dual-Engine Reconnect Loop (2s -> 4s -> 8s)
+    // MARK: - Dual-Engine Reconnect Loop (2s -> 4s -> 8s -> 20s -> 60s -> Passive Standby) ([OPT-6])
 
     fun startReconnectLoop(resetBackoff: Boolean = true) {
         if (_state.value is AndroidConnectionState.Connected) return
@@ -342,7 +353,14 @@ class AutoReconnectEngine(
                     return@launch
                 }
 
-                val delaySec = backoffSeconds[minOf(attempt, backoffSeconds.lastIndex)]
+                if (attempt >= backoffSeconds.size) {
+                    _state.value = AndroidConnectionState.PassiveStandby(
+                        "Backoff schedule exhausted (2s→4s→8s→20s→60s) — awaiting network or discovery wake"
+                    )
+                    return@launch
+                }
+
+                val delaySec = backoffSeconds[attempt]
                 _state.value = AndroidConnectionState.Probing(attempt + 1, delaySec.toInt())
 
                 val candidates = buildCandidateEndpoints(targetMac)
@@ -401,14 +419,9 @@ class AutoReconnectEngine(
                     deviceModel = Build.MODEL,
                     platform = "android",
                     osVersion = "Android ${Build.VERSION.RELEASE}",
-                    appVersion = "3.0.0",
+                    appVersion = DroidLinkAppMetadata.APP_VERSION,
                     certFingerprint = localCertFingerprint,
-                    capabilities = listOf(
-                        "notifications", "sms", "calls", "media", "presentation",
-                        "find_phone", "clipboard", "files", "photo_backup", "links", "battery_dnd", "av_stream",
-                        "wireless_trackpad_v2", "reverse_audio_v2", "native_virtual_mic_v2", "ble_proximity_autolock_v2",
-                        "zero_adb_mirror_v3", "encrypted_webcam_v3"
-                    )
+                    capabilities = DroidLinkCapabilities.defaultFullV3
                 )
                 val frame = ProtocolCodec.encodeEnvelope(
                     type = MessageTypes.AUTH_HELLO,
@@ -505,7 +518,7 @@ class AutoReconnectEngine(
         heartbeatJob = scope.launch {
             var seq = 1
             while (isActive && activeSocket === socket) {
-                delay(15_000)
+                delay(heartbeatIntervalMs)
                 val frame = ProtocolCodec.encodeEnvelope(
                     type = MessageTypes.PING,
                     deviceId = localDeviceId,
@@ -600,7 +613,13 @@ class AutoReconnectEngine(
             .hostnameVerifier { _, _ -> true } // Identity verified strictly via X.509 SHA-256 certificate pin
             .connectTimeout(2, TimeUnit.SECONDS)
             .readTimeout(0, TimeUnit.MILLISECONDS)
-            .pingInterval(15, TimeUnit.SECONDS)
+            .pingInterval(0, TimeUnit.MILLISECONDS)
             .build()
+    }
+
+    companion object {
+        val BACKOFF_SCHEDULE_SECONDS: LongArray = longArrayOf(2L, 4L, 8L, 20L, 60L)
+        const val ACTIVE_HEARTBEAT_INTERVAL_MS: Long = 10_000L
+        const val IDLE_HEARTBEAT_INTERVAL_MS: Long = 40_000L
     }
 }

@@ -1,10 +1,15 @@
 package com.macconnect.app.network
 
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.PowerManager
+import androidx.core.content.ContextCompat
 import com.macconnect.app.protocol.InputGuard
 import com.macconnect.app.protocol.UdpDiscoveryBeacon
 import com.macconnect.app.protocol.WireProtocol
@@ -33,9 +38,31 @@ data class DiscoveredMacPeer(
 )
 
 /**
+ * `[OPT-4]` Discovery radio lifecycle states preventing 24/7 3s UDP broadcast & multicast lock drain.
+ */
+enum class DiscoveryState {
+    /** Active 15-second burst (launch, pairing, disconnect, network change). */
+    BURST_ACTIVE,
+
+    /** Quiet standby after burst expires: zero periodic UDP broadcasts, multicast lock released. */
+    QUIET_STANDBY,
+
+    /** Connected to a Mac: periodic UDP broadcasts & NSD browse completely silenced. */
+    CONNECTED_SILENT,
+
+    /** Screen is off: discovery & broadcasts paused immediately. */
+    SCREEN_OFF_PAUSED
+}
+
+/**
  * Dual-engine local peer discovery combining Android NSD (`_droidlink._tcp.`) with a lightweight
  * UDP Subnet Beacon (`255.255.255.255:47923` + directed subnet broadcast) for Zero-QR 1-Tap Nearby Pairing.
- * Serializes `NsdManager.resolveService` calls to prevent Android `FAILURE_ALREADY_ACTIVE` drops.
+ *
+ * v3.1.0 `[OPT-4]` optimizations:
+ * - Stops continuous 3s UDP broadcasts immediately once connected (`CONNECTED_SILENT`).
+ * - Runs a bounded 15-second burst on launch, pairing, disconnect, or network change, then
+ *   transitions automatically to `QUIET_STANDBY` (cancelling periodic broadcasts & releasing `MulticastLock`).
+ * - Pauses immediately on `ACTION_SCREEN_OFF` (`SCREEN_OFF_PAUSED`).
  */
 class DiscoveryMonitor(
     context: Context,
@@ -46,10 +73,12 @@ class DiscoveryMonitor(
     private val appContext = context.applicationContext
     private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
     private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+    private val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
     private var multicastLock: WifiManager.MulticastLock? = null
 
     private var registrationListener: NsdManager.RegistrationListener? = null
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private var screenStateReceiver: BroadcastReceiver? = null
 
     private val mdnsPeers = ConcurrentHashMap<String, DiscoveredMacPeer>()
     private val udpPeers = ConcurrentHashMap<String, Pair<DiscoveredMacPeer, Long>>()
@@ -64,28 +93,207 @@ class DiscoveryMonitor(
     @Volatile private var udpSocket: DatagramSocket? = null
     @Volatile private var udpReaderThread: Thread? = null
     private var beaconTask: ScheduledFuture<*>? = null
+    private var burstEndTask: ScheduledFuture<*>? = null
 
+    @Volatile private var started: Boolean = false
+    @Volatile private var isConnected: Boolean = false
+    @Volatile private var isScreenOn: Boolean = true
     @Volatile private var currentControlPort: Int = WireProtocol.DEFAULT_CONTROL_PORT
     @Volatile private var currentTransferPort: Int = WireProtocol.DEFAULT_TRANSFER_PORT
 
+    @Volatile
+    var currentState: DiscoveryState = DiscoveryState.QUIET_STANDBY
+        private set
+
+    val isBeaconScheduleActive: Boolean
+        get() = beaconTask?.let { !it.isCancelled && !it.isDone } == true
+
     fun start(controlPort: Int, transferPort: Int, browsePeers: Boolean = true) {
         stop()
+        started = true
         currentControlPort = controlPort
         currentTransferPort = transferPort
+        isScreenOn = runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
+
+        registerScreenStateReceiver()
         registerService(controlPort, transferPort)
-        startUdpBeaconEngine()
-        if (browsePeers) {
-            resumeMulticastBrowse()
+
+        if (!isScreenOn) {
+            currentState = DiscoveryState.SCREEN_OFF_PAUSED
+        } else if (isConnected) {
+            currentState = DiscoveryState.CONNECTED_SILENT
+        } else if (browsePeers) {
+            triggerBurstDiscovery(reason = "launch", durationMs = BURST_DURATION_MS)
+        } else {
+            currentState = DiscoveryState.QUIET_STANDBY
         }
     }
 
+    /**
+     * `[OPT-4]` Stops continuous 3s UDP broadcasts immediately when connected, and launches
+     * a bounded 15s burst upon disconnect (when screen is on).
+     */
+    fun onConnectionStateChanged(connected: Boolean) {
+        val wasConnected = isConnected
+        isConnected = connected
+        if (!started) {
+            currentState = if (connected) DiscoveryState.CONNECTED_SILENT else DiscoveryState.QUIET_STANDBY
+            return
+        }
+        if (connected) {
+            enterConnectedSilent()
+        } else if (wasConnected && isScreenOn) {
+            triggerBurstDiscovery(reason = "disconnect", durationMs = BURST_DURATION_MS)
+        } else if (!isScreenOn) {
+            pauseForScreenOff()
+        }
+    }
+
+    /**
+     * `[OPT-4]` Pauses discovery & UDP broadcasts on `ACTION_SCREEN_OFF`; resumes a single bounded
+     * 15s burst on `ACTION_SCREEN_ON` only when disconnected.
+     */
+    fun setScreenOn(screenOn: Boolean) {
+        isScreenOn = screenOn
+        if (!screenOn) {
+            pauseForScreenOff()
+        } else if (isConnected) {
+            currentState = DiscoveryState.CONNECTED_SILENT
+        } else if (started) {
+            triggerBurstDiscovery(reason = "screen_on", durationMs = BURST_DURATION_MS)
+        } else {
+            currentState = DiscoveryState.QUIET_STANDBY
+        }
+    }
+
+    /**
+     * `[OPT-4]` Runs a bounded 15-second burst (NSD browse + 3s UDP beacons) on launch,
+     * pairing, disconnect, or network change, then automatically enters `QUIET_STANDBY`.
+     */
+    fun triggerBurstDiscovery(
+        reason: String = "manual",
+        durationMs: Long = BURST_DURATION_MS
+    ) {
+        if (!isScreenOn) {
+            pauseForScreenOff()
+            return
+        }
+        if (isConnected) {
+            enterConnectedSilent()
+            return
+        }
+
+        val clampedDurationMs = durationMs.coerceIn(1_000L, 60_000L)
+        currentState = DiscoveryState.BURST_ACTIVE
+
+        ensureUdpSocketListening()
+        startPeriodicBurstBeacons()
+        startNsdBrowseWithLock()
+
+        burstEndTask?.cancel(false)
+        burstEndTask = udpScheduler.schedule({
+            if (currentState == DiscoveryState.BURST_ACTIVE) {
+                transitionToQuietStandby()
+            }
+        }, clampedDurationMs, TimeUnit.MILLISECONDS)
+    }
+
     fun broadcastNow() {
+        if (!isScreenOn || isConnected) return
+        ensureUdpSocketListening()
         udpScheduler.execute { sendUdpBeaconPacket() }
     }
 
     fun resumeMulticastBrowse() {
-        startUdpBeaconEngine()
-        broadcastNow()
+        triggerBurstDiscovery(reason = "resume_browse", durationMs = BURST_DURATION_MS)
+    }
+
+    fun suspendMulticastBrowse() {
+        cancelBurstBeaconsOnly()
+        stopNsdBrowseAndReleaseLock()
+        if (currentState == DiscoveryState.BURST_ACTIVE) {
+            currentState = when {
+                !isScreenOn -> DiscoveryState.SCREEN_OFF_PAUSED
+                isConnected -> DiscoveryState.CONNECTED_SILENT
+                else -> DiscoveryState.QUIET_STANDBY
+            }
+        }
+    }
+
+    fun stop() {
+        started = false
+        burstEndTask?.cancel(false)
+        burstEndTask = null
+        cancelBurstBeaconsOnly()
+        stopNsdBrowseAndReleaseLock()
+        stopUdpBeaconEngine()
+        unregisterScreenStateReceiver()
+        registrationListener?.let {
+            try { nsdManager?.unregisterService(it) } catch (_: Exception) {}
+        }
+        registrationListener = null
+        multicastLock = null
+        mdnsPeers.clear()
+        udpPeers.clear()
+        currentState = DiscoveryState.QUIET_STANDBY
+    }
+
+    private fun enterConnectedSilent() {
+        burstEndTask?.cancel(false)
+        burstEndTask = null
+        cancelBurstBeaconsOnly()
+        stopNsdBrowseAndReleaseLock()
+        stopUdpBeaconEngine()
+        currentState = DiscoveryState.CONNECTED_SILENT
+    }
+
+    private fun pauseForScreenOff() {
+        burstEndTask?.cancel(false)
+        burstEndTask = null
+        cancelBurstBeaconsOnly()
+        stopNsdBrowseAndReleaseLock()
+        stopUdpBeaconEngine()
+        currentState = DiscoveryState.SCREEN_OFF_PAUSED
+    }
+
+    private fun transitionToQuietStandby() {
+        burstEndTask?.cancel(false)
+        burstEndTask = null
+        cancelBurstBeaconsOnly()
+        stopNsdBrowseAndReleaseLock()
+        currentState = when {
+            !isScreenOn -> DiscoveryState.SCREEN_OFF_PAUSED
+            isConnected -> DiscoveryState.CONNECTED_SILENT
+            else -> DiscoveryState.QUIET_STANDBY
+        }
+    }
+
+    private fun registerScreenStateReceiver() {
+        if (screenStateReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> setScreenOn(false)
+                    Intent.ACTION_SCREEN_ON -> setScreenOn(true)
+                }
+            }
+        }
+        screenStateReceiver = receiver
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        runCatching {
+            ContextCompat.registerReceiver(appContext, receiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
+        }
+    }
+
+    private fun unregisterScreenStateReceiver() {
+        screenStateReceiver?.let { runCatching { appContext.unregisterReceiver(it) } }
+        screenStateReceiver = null
+    }
+
+    private fun startNsdBrowseWithLock() {
         if (discoveryListener != null) return
         try {
             if (multicastLock == null) {
@@ -101,7 +309,7 @@ class DiscoveryMonitor(
         startDiscovery()
     }
 
-    fun suspendMulticastBrowse() {
+    private fun stopNsdBrowseAndReleaseLock() {
         discoveryListener?.let {
             try { nsdManager?.stopServiceDiscovery(it) } catch (_: Exception) {}
         }
@@ -114,18 +322,6 @@ class DiscoveryMonitor(
             if (multicastLock?.isHeld == true) multicastLock?.release()
         } catch (_: Exception) {
         }
-    }
-
-    fun stop() {
-        suspendMulticastBrowse()
-        stopUdpBeaconEngine()
-        registrationListener?.let {
-            try { nsdManager?.unregisterService(it) } catch (_: Exception) {}
-        }
-        registrationListener = null
-        multicastLock = null
-        mdnsPeers.clear()
-        udpPeers.clear()
     }
 
     // MARK: Engine 1 — NSD / mDNS (`_droidlink._tcp.`)
@@ -264,9 +460,9 @@ class DiscoveryMonitor(
         emitMergedList()
     }
 
-    // MARK: Engine 2 — UDP Subnet Beacon (`0.0.0.0:47923`)
+    // MARK: Engine 2 — Burst-Gated UDP Subnet Beacon (`0.0.0.0:47923`)
 
-    private fun startUdpBeaconEngine() {
+    private fun ensureUdpSocketListening() {
         if (udpSocket != null) return
         val sock = try {
             DatagramSocket(null).apply {
@@ -295,17 +491,26 @@ class DiscoveryMonitor(
         }, "dl-udp-rx").apply { isDaemon = true }
         udpReaderThread = reader
         reader.start()
+    }
 
-        beaconTask?.cancel(false)
+    private fun startPeriodicBurstBeacons() {
+        cancelBurstBeaconsOnly()
         beaconTask = udpScheduler.scheduleAtFixedRate({
+            if (currentState != DiscoveryState.BURST_ACTIVE || isConnected || !isScreenOn) {
+                return@scheduleAtFixedRate
+            }
             sendUdpBeaconPacket()
             pruneStaleUdpPeers()
-        }, 250L, 3_000L, TimeUnit.MILLISECONDS)
+        }, 150L, BEACON_INTERVAL_MS, TimeUnit.MILLISECONDS)
+    }
+
+    private fun cancelBurstBeaconsOnly() {
+        beaconTask?.cancel(false)
+        beaconTask = null
     }
 
     private fun stopUdpBeaconEngine() {
-        beaconTask?.cancel(false)
-        beaconTask = null
+        cancelBurstBeaconsOnly()
         val sock = udpSocket
         udpSocket = null
         try { sock?.close() } catch (_: Exception) {}
@@ -415,6 +620,9 @@ class DiscoveryMonitor(
     }
 
     companion object {
+        const val BURST_DURATION_MS: Long = 15_000L
+        const val BEACON_INTERVAL_MS: Long = 3_000L
+
         fun findLocalLanIpv4(): String? {
             return try {
                 val ifaces = NetworkInterface.getNetworkInterfaces() ?: return null

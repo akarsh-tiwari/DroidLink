@@ -24,6 +24,7 @@ class SmsReceiver : BroadcastReceiver() {
             if (sender.isBlank()) continue
             val fullBody = parts.joinToString("") { it.displayMessageBody.orEmpty() }.trim()
             if (fullBody.isEmpty()) continue
+            repo.onIncomingSmsForSmartOtp(sender, fullBody)
             repo.sendSmsReceived(
                 SmsEventPayload(
                     messageId = UUID.randomUUID().toString(),

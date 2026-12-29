@@ -52,6 +52,10 @@
 -keep class com.droidlink.app.protocol.** { *; }
 -keep class com.droidlink.app.pairing.PairedMacRecord { *; }
 -keep class com.droidlink.app.pairing.PairedMacRecord$** { *; }
+-keep class com.droidlink.app.power.** { *; }
+-keep class com.droidlink.app.security.** { *; }
+-keep class com.droidlink.app.sync.** { *; }
+-keep class com.droidlink.app.diagnostics.** { *; }
 
 # ------------------------------------------------------------------------------
 # 2. Gson Wire Models (Legacy/Core Compatibility)

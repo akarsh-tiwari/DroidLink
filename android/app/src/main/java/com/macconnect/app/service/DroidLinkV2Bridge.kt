@@ -11,15 +11,21 @@ import com.droidlink.app.connection.AutoReconnectEngine
 import com.droidlink.app.control.FindMyMacModule
 import com.droidlink.app.control.FindMyPhoneModule
 import com.droidlink.app.control.MediaAndRemoteModule
+import com.droidlink.app.diagnostics.DiagnosticsHealthModule
+import com.droidlink.app.diagnostics.DiagnosticsTelemetrySnapshot
 import com.droidlink.app.input.WirelessTrackpadClient
+import com.droidlink.app.mirror.DroidLinkAccessibilityService
 import com.droidlink.app.mirror.ZeroAdbMirrorModule
 import com.droidlink.app.network.MultiNetworkTransportManager
 import com.droidlink.app.pairing.DeviceTrustStore
 import com.droidlink.app.pairing.NearbyMacDiscoveryManager
 import com.droidlink.app.pairing.PairedMacRecord
+import com.droidlink.app.power.EcoPowerCoordinator
+import com.droidlink.app.power.EcoPowerPolicy
 import com.droidlink.app.productivity.ContinuityV3Module
 import com.droidlink.app.productivity.QuickNotesModule
-import com.droidlink.app.protocol.CompactQRPayload
+import com.droidlink.app.productivity.SmartOtpAndHandoffModule
+import com.droidlink.app.productivity.db.DroidLinkProductivityDatabase
 import com.droidlink.app.protocol.DroidLinkFeatureModule
 import com.droidlink.app.protocol.HostProfileSyncPayload
 import com.droidlink.app.protocol.MessageTypes
@@ -29,6 +35,8 @@ import com.droidlink.app.proximity.BleProximityEngine
 import com.droidlink.app.proximity.ProximityAutoLockModule
 import com.droidlink.app.proximity.ProximityHandoffPayloadDescriptor
 import com.droidlink.app.proximity.ProximityPeerCandidate
+import com.droidlink.app.security.PrivacyShieldEngine
+import com.droidlink.app.sync.OfflineQueueEngine
 import com.droidlink.app.system.SystemSyncModule
 import com.droidlink.app.system.VirtualAvBridge
 import com.droidlink.app.transfer.ClipboardHistoryModule
@@ -72,6 +80,7 @@ class DroidLinkV2Bridge(
     val discoveryManager = NearbyMacDiscoveryManager(appContext)
     val transferDatabase: TransferDatabase = TransferDatabase.getInstance(appContext)
     val transferHistoryRepository = TransferHistoryRepository(transferDatabase.transferHistoryDao())
+    val productivityDatabase: DroidLinkProductivityDatabase = DroidLinkProductivityDatabase.getInstance(appContext)
 
     val reconnectEngine = AutoReconnectEngine(
         context = appContext,
@@ -264,6 +273,62 @@ class DroidLinkV2Bridge(
         }
     )
 
+    val offlineQueue = OfflineQueueEngine(
+        dao = productivityDatabase.offlineQueueDao(),
+        router = router,
+        onDeliverQueuedFile = { file, _, mimeType, _, targetDeviceId ->
+            val host = resolveMacHost()
+            if (host.isNullOrBlank() || !file.exists()) {
+                false
+            } else {
+                val peer = targetDeviceId?.let { identityStore.findTrustedById(it) } ?: sessionManager.activeMac
+                val sender = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android Phone" }
+                parallelChunkedTransfer.startOutboundFile(
+                    file = file,
+                    mimeType = mimeType,
+                    peerDeviceId = peer?.deviceId.orEmpty(),
+                    peerName = peer?.displayLabel ?: "Mac",
+                    senderName = sender
+                )
+                true
+            }
+        }
+    )
+
+    val privacyShield = PrivacyShieldEngine(
+        context = appContext,
+        router = router,
+        auditLogDao = productivityDatabase.securityAuditLogDao(),
+        onRevokeTrustStores = { deviceId -> revokeDeviceFromBothTrustStores(deviceId) },
+        onTerminateActiveSession = { deviceId, _ -> sessionManager.disconnectMac(deviceId) }
+    )
+
+    val smartOtpAndHandoff = SmartOtpAndHandoffModule(
+        context = appContext,
+        router = router,
+        isConnectedProvider = { sessionManager.isConnected },
+        offlineQueueEngineProvider = { offlineQueue },
+        onSensitiveOtpBridged = { contentHash, ttlMs ->
+            privacyShield.scheduleSensitiveClipboardAutoExpire(
+                contentHash = contentHash,
+                ttlMs = ttlMs,
+                onExpired = { clipboardHistory.removeHistoryEntriesMatchingHash(contentHash) }
+            )
+        }
+    )
+
+    val ecoPower = EcoPowerCoordinator(
+        context = appContext,
+        router = router,
+        onPolicyApplied = { policy -> applyEcoPowerPolicy(policy) }
+    )
+
+    val diagnostics = DiagnosticsHealthModule(
+        context = appContext,
+        router = router,
+        telemetryProvider = { buildDiagnosticsTelemetry() }
+    )
+
     private val modules: List<DroidLinkFeatureModule> = listOf(
         notificationSync,
         smsAndCall,
@@ -284,19 +349,45 @@ class DroidLinkV2Bridge(
         screenshotAutoPush,
         quickNotes,
         continuityV3,
-        scheduledBackup
+        scheduledBackup,
+        ecoPower,
+        privacyShield,
+        smartOtpAndHandoff,
+        diagnostics
     )
 
     @Volatile
     private var started = false
 
+    @Volatile
+    private var cachedPendingOfflineCount = 0
+
     init {
         modules.forEach { reconnectEngine.registerModule(it) }
+        sessionManager.isHostAllowedPolicy = { host -> privacyShield.isHostPermitted(host) }
+        clipboardHistory.shouldBlockClipboardForPrivacy = { privacyShield.shouldBlockClipboardSync() }
+        clipboardHistory.onScheduleAutoExpire = { hash, onExpired ->
+            privacyShield.scheduleSensitiveClipboardAutoExpire(contentHash = hash, onExpired = onExpired)
+        }
         notificationSync.onNotificationContentObserved = { sender, appName, body ->
             continuityV3.inspectNotificationForOtp(sender = sender, appName = appName, body = body)
+            smartOtpAndHandoff.onIncomingSms(sender = "$appName · $sender", body = body)
         }
-        bleProximity.onVerifiedPeerRssi = { _, rssiDbm, _ ->
+        smsAndCall.onIncomingSmsObserved = { sender, body ->
+            smartOtpAndHandoff.onIncomingSms(sender = sender, body = body)
+        }
+        bleProximity.onVerifiedPeerRssi = { _, rssiDbm, nowMs ->
             proximityAutoLock.onLocalBleRssiSample(rssiDbm)
+            ecoPower.onPeerBleRssiObserved(rssiDbm, nowMs)
+        }
+        DroidLinkAccessibilityService.onForegroundPackageChanged = { pkg ->
+            privacyShield.onForegroundPackageChanged(pkg)
+        }
+        DroidLinkAccessibilityService.onBackgroundClipboardCopyHint = { _ ->
+            clipboardHistory.onAccessibilityCopyTrigger()
+        }
+        DroidLinkAccessibilityService.onBrowserUrlObserved = { url, _ ->
+            smartOtpAndHandoff.onActiveBrowserUrlObserved(url)
         }
         clipboardHistory.onServeLocalFileHandle = { file, handle, transferId ->
             val peer = sessionManager.activeMac
@@ -310,6 +401,11 @@ class DroidLinkV2Bridge(
                 existingTransferId = transferId
             )
         }
+        scope.launch {
+            offlineQueue.observePendingCount().collect { count ->
+                cachedPendingOfflineCount = count
+            }
+        }
         syncTrustedFromIdentityStore()
     }
 
@@ -319,20 +415,23 @@ class DroidLinkV2Bridge(
         syncTrustedFromIdentityStore()
         multiNetwork.refreshLocalInterfaces(publishToPeer = true)
         // PeerSessionManager + DiscoveryMonitor own the single control WebSocket and UDP/NSD discovery;
-        // do not start the separate v2 AutoReconnectEngine here or it competes on port 47921/47923.
+        // do not start the separate v2 AutoReconnectEngine here or it competes on port 47921/47923 ([FIX-2]).
+        ecoPower.startMonitoring()
         smsAndCall.startMonitoring()
-        mediaAndRemote.startMediaObserver()
-        clipboardHistory.startMonitoring()
-        fileAndFolderSync.startAutoPhotoBackupObserver()
         systemSync.startMonitoring()
-        screenshotAutoPush.startMonitoring()
         parallelChunkedTransfer.startServer()
         bleProximity.start()
+        // Strictly gate media, MediaStore, and clipboard observers on live Mac connection ([OPT-3], [OPT-6], [FIX-5])
+        onConnectionStateChanged(
+            connected = sessionManager.isConnected,
+            activeDeviceId = sessionManager.activeMac?.deviceId
+        )
     }
 
     fun stop() {
         if (!started) return
         started = false
+        ecoPower.stopMonitoring()
         smsAndCall.stopMonitoring()
         mediaAndRemote.stopMediaObserver()
         clipboardHistory.stopMonitoring()
@@ -351,8 +450,71 @@ class DroidLinkV2Bridge(
         reconnectEngine.stop()
     }
 
+    /**
+     * `[OPT-3]` `[OPT-6]` `[FEAT-12]` `[FEAT-19]` Synchronizes all background observers,
+     * Eco Power state, and offline queue delivery with live Mac session state.
+     */
+    fun onConnectionStateChanged(connected: Boolean, activeDeviceId: String?) {
+        ecoPower.updateConnectionState(connected)
+        val allowObservers = connected && ecoPower.policy.value.backgroundObserversEnabled
+        mediaAndRemote.onConnectionStateChanged(allowObservers)
+        fileAndFolderSync.onConnectionStateChanged(allowObservers)
+        screenshotAutoPush.onConnectionStateChanged(allowObservers)
+        clipboardHistory.onConnectionStateChanged(connected && ecoPower.policy.value.clipboardBackgroundSyncEnabled)
+        if (connected) {
+            offlineQueue.onPeerReconnected(activeDeviceId)
+            privacyShield.recordAuditEvent(
+                eventType = "SESSION_CONNECTED",
+                actor = activeDeviceId ?: "mac_peer",
+                details = "Authenticated mTLS session active"
+            )
+        }
+    }
+
+    private fun applyEcoPowerPolicy(policy: EcoPowerPolicy) {
+        bleProximity.applyPowerMode(policy.blePowerMode)
+        sessionManager.updateHeartbeatPolicy(
+            intervalMs = policy.websocketPingIntervalMs,
+            timeoutMs = policy.websocketPongTimeoutMs
+        )
+        reconnectEngine.updateHeartbeatInterval(policy.websocketPingIntervalMs)
+        clipboardHistory.autoSyncEnabled = policy.clipboardBackgroundSyncEnabled
+        val connected = sessionManager.isConnected
+        val allowObservers = connected && policy.backgroundObserversEnabled
+        mediaAndRemote.onConnectionStateChanged(allowObservers)
+        fileAndFolderSync.onConnectionStateChanged(allowObservers)
+        screenshotAutoPush.onConnectionStateChanged(allowObservers)
+        clipboardHistory.onConnectionStateChanged(connected && policy.clipboardBackgroundSyncEnabled)
+    }
+
+    private fun buildDiagnosticsTelemetry(): DiagnosticsTelemetrySnapshot {
+        val activeMac = sessionManager.activeMac
+        val powerPolicy = ecoPower.policy.value
+        val transport = when {
+            !sessionManager.isConnected -> "Disconnected"
+            sessionManager.isActiveUsb -> "USB"
+            else -> "Wi-Fi / LAN"
+        }
+        return DiagnosticsTelemetrySnapshot(
+            transportMode = transport,
+            mtlsVerified = sessionManager.isConnected && activeMac != null,
+            peerFingerprintPrefix = activeMac?.certFingerprint?.take(12).orEmpty(),
+            rttMs = sessionManager.lastMeasuredRttMs?.toDouble(),
+            ecoPowerState = powerPolicy.state.wireValue,
+            ecoPowerProfile = powerPolicy.profile.wireValue,
+            bleActive = bleProximity.isBleActive.value,
+            pendingOfflineQueueCount = cachedPendingOfflineCount
+        )
+    }
+
     fun syncTrustedFromIdentityStore() {
         val trusted = identityStore.loadTrustedDevices()
+        val trustedIds = trusted.map { it.deviceId }.toSet()
+        trustStore.pairedDevices.value.forEach { existing ->
+            if (existing.deviceId !in trustedIds) {
+                trustStore.unpair(existing.deviceId)
+            }
+        }
         trusted.forEach { mac ->
             trustStore.upsertPairedDevice(
                 PairedMacRecord(
@@ -374,6 +536,16 @@ class DroidLinkV2Bridge(
                 replaceMatchingName = false
             )
         }
+    }
+
+    fun revokeDeviceFromBothTrustStores(deviceId: String) {
+        identityStore.revokeTrustedDevice(deviceId)
+        trustStore.unpair(deviceId)
+    }
+
+    fun clearBothTrustStores() {
+        identityStore.clearAllTrustedDevices()
+        trustStore.clearAll()
     }
 
     fun syncPairedMacToIdentityStore(record: PairedMacRecord) {
@@ -415,14 +587,12 @@ class DroidLinkV2Bridge(
         }
     }
 
+    /**
+     * `[FIX-2]` Routes compact `dl2://` QR codes through the single unified `PeerSessionManager`
+     * control plane instead of launching a competing `AutoReconnectEngine` WebSocket.
+     */
     fun pairWithCompactQr(rawQr: String): Boolean {
-        val compact = runCatching { CompactQRPayload.decodeURI(rawQr.trim()) }.getOrNull() ?: return false
-        reconnectEngine.pairWithQR(compact) { success, _ ->
-            if (success) {
-                trustStore.getDevice(compact.id)?.let { syncPairedMacToIdentityStore(it) }
-            }
-        }
-        return true
+        return sessionManager.pairViaUnifiedUri(rawQr)
     }
 
     private fun buildCertificatePem(store: IdentityStore): String {

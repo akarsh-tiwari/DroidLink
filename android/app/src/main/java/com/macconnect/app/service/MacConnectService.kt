@@ -50,39 +50,56 @@ class MacConnectService : Service() {
         repo.startEventDrivenEngine()
 
         serviceScope.launch {
-            combine(
-                repo.connectionState,
+            val streamAndTransferFlow = combine(
                 repo.webcamState,
                 repo.reverseAudioState,
-                repo.transferJobs
-            ) { conn, webcam, reverseAudio, jobs ->
+                repo.mirrorState,
+                repo.transferJobs,
+                repo.chunkedTelemetry
+            ) { webcam, reverseAudio, mirror, jobs, chunked ->
                 val activeTransfer = jobs.any {
                     it.state == TransferJob.State.TRANSFERRING || it.state == TransferJob.State.WAITING
-                }
+                } || chunked.isNotEmpty()
                 val webcamVideoActive = webcam.isStreaming && !webcam.isAudioOnly
                 val webcamAudioActive = webcam.isStreaming
                 val reverseAudioActive = reverseAudio.isStreaming
-
+                val mirrorActive = mirror.isActive
+                ActiveWorkload(
+                    webcamVideoActive = webcamVideoActive,
+                    webcamAudioActive = webcamAudioActive,
+                    webcamFps = webcam.fps.toInt(),
+                    reverseAudioActive = reverseAudioActive,
+                    mirrorActive = mirrorActive,
+                    activeTransfer = activeTransfer
+                )
+            }
+            combine(repo.connectionState, streamAndTransferFlow) { conn, work ->
                 val summary = when {
-                    webcamVideoActive -> "Virtual Webcam live (${webcam.fps.toInt()} FPS · mTLS)"
-                    webcamAudioActive -> "Virtual Mic live · mTLS 1.3"
-                    reverseAudioActive -> "Reverse Audio playing from Mac"
-                    activeTransfer -> "Transferring files over mTLS 1.3…"
+                    work.webcamVideoActive -> "Virtual Webcam live (${work.webcamFps} FPS · mTLS)"
+                    work.webcamAudioActive -> "Virtual Mic live · mTLS 1.3"
+                    work.mirrorActive -> "Screen Mirroring live · mTLS 1.3"
+                    work.reverseAudioActive -> "Reverse Audio playing from Mac"
+                    work.activeTransfer -> "Transferring files over mTLS 1.3…"
                     conn.isConnected && conn.activeMac != null -> {
                         "Connected to ${conn.activeMac.name} (${conn.transportLabel})"
                     }
-                    conn.sleepingIdle -> "Standby · awaiting Wi-Fi or Share event"
+                    conn.sleepingIdle -> "Passive standby · 0% idle battery"
                     else -> "Searching nearby (_droidlink._tcp)"
                 }
                 val targetTypes = computeForegroundServiceTypes(
-                    webcamVideoActive = webcamVideoActive,
-                    webcamAudioActive = webcamAudioActive,
-                    reverseAudioActive = reverseAudioActive
+                    webcamVideoActive = work.webcamVideoActive,
+                    webcamAudioActive = work.webcamAudioActive,
+                    reverseAudioActive = work.reverseAudioActive
                 )
-                val needsWakeLock = webcamVideoActive || webcamAudioActive || reverseAudioActive || activeTransfer
+                val needsWakeLock = work.webcamVideoActive ||
+                    work.webcamAudioActive ||
+                    work.reverseAudioActive ||
+                    work.mirrorActive ||
+                    work.activeTransfer
                 Triple(summary, targetTypes, needsWakeLock)
             }.collectLatest { (summary, targetTypes, needsWakeLock) ->
                 updateWakeLock(needsWakeLock)
+                repo.v2Bridge.ecoPower.updateActiveStreamOrTransfer(needsWakeLock)
                 val notification = buildStatusNotification(summary)
                 if (targetTypes != currentForegroundTypeMask) {
                     promoteForeground(notification, targetTypes)
@@ -93,6 +110,15 @@ class MacConnectService : Service() {
             }
         }
     }
+
+    private data class ActiveWorkload(
+        val webcamVideoActive: Boolean,
+        val webcamAudioActive: Boolean,
+        val webcamFps: Int,
+        val reverseAudioActive: Boolean,
+        val mirrorActive: Boolean,
+        val activeTransfer: Boolean
+    )
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val repo = MacConnectApplication.repository(this)

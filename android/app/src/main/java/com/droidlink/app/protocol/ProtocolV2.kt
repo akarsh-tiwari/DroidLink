@@ -1,6 +1,7 @@
 package com.droidlink.app.protocol
 
 import android.util.Base64
+import androidx.annotation.Keep
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -8,21 +9,149 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
+import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import java.util.UUID
+
+object DroidLinkAppMetadata {
+    const val APP_VERSION: String = "3.1.0"
+    const val PROTOCOL_VERSION: Int = 2
+    const val PROTOCOL_MAX_VERSION: Int = 3
+}
 
 object DroidLinkPorts {
     const val PROTOCOL_VERSION: Int = 2
+    const val PROTOCOL_MAX_VERSION: Int = 3
     const val WS_PORT: Int = 47921
     const val FILE_PORT: Int = 47922
     const val DISCOVERY_UDP_PORT: Int = 47923
     const val VIRTUAL_WEBCAM_PORT: Int = 47924
     const val MIRROR_STREAM_PORT: Int = 47925
     const val CHUNKED_TRANSFER_PORT: Int = 47926
-    const val USB_WS_PORT: Int = 47931
-    const val USB_FILE_PORT: Int = 47932
+    const val EXTENDED_DISPLAY_STREAM_PORT: Int = 47927
     const val TRACKPAD_UDP_PORT: Int = 47928
     const val REVERSE_AUDIO_PORT: Int = 47929
+    const val USB_WS_PORT: Int = 47931
+    const val USB_FILE_PORT: Int = 47932
     const val MDNS_SERVICE_TYPE: String = "_droidlink._tcp."
+}
+
+object DroidLinkCapabilities {
+    const val FILES = "files"
+    const val RESUME = "resume"
+    const val FOLDERS = "folders"
+    const val THUMBNAILS = "thumbnails"
+    const val CLIPBOARD_E2EE = "clipboard_e2ee"
+    const val NOTIFICATIONS = "notifications"
+    const val CALLS = "calls"
+    const val SMS = "sms"
+    const val BATTERY = "battery"
+    const val VIRTUAL_WEBCAM_V2 = "virtual_webcam_v2"
+    const val BLE_PROXIMITY_CHIPKAO_V2 = "ble_proximity_chipkao_v2"
+    const val PARALLEL_CHUNKED_TRANSFER_V2 = "parallel_chunked_transfer_v2"
+    const val MULTI_HOST_PAIRING_V2 = "multi_host_pairing_v2"
+    const val WIRELESS_TRACKPAD_V2 = "wireless_trackpad_v2"
+    const val REVERSE_AUDIO_V2 = "reverse_audio_v2"
+    const val NATIVE_VIRTUAL_MIC_V2 = "native_virtual_mic_v2"
+    const val BLE_PROXIMITY_AUTOLOCK_V2 = "ble_proximity_autolock_v2"
+    const val APP_NOTIFICATION_FILTER_V2 = "app_notification_filter_v2"
+    const val RICH_NOTIFICATION_ACTIONS_V2 = "rich_notification_actions_v2"
+    const val CALL_HISTORY_DIALER_V2 = "call_history_dialer_v2"
+    const val DND_BIDIRECTIONAL_V2 = "dnd_bidirectional_v2"
+    const val STORAGE_DASHBOARD_V2 = "storage_dashboard_v2"
+    const val CLIPBOARD_PINNED_FILE_V2 = "clipboard_pinned_file_v2"
+    const val FIND_MY_MAC_V2 = "find_my_mac_v2"
+    const val SCREENSHOT_AUTOPUSH_V2 = "screenshot_autopush_v2"
+    const val QUICK_NOTES_V2 = "quick_notes_v2"
+    const val SCHEDULED_BACKUP_V2 = "scheduled_backup_v2"
+    const val IOS_COMPANION_V2 = "ios_companion_v2"
+    const val ZERO_ADB_MIRROR_V3 = "zero_adb_mirror_v3"
+    const val ENCRYPTED_WEBCAM_V3 = "encrypted_webcam_v3"
+    const val CONTINUITY_HANDOFF_V3 = "continuity_handoff_v3"
+    const val MAC_QUICK_ACTIONS_V3 = "mac_quick_actions_v3"
+    const val OTP_BRIDGE_V3 = "otp_bridge_v3"
+    const val FOCUS_TIMER_V3 = "focus_timer_v3"
+
+    // v3.1.0 Capabilities
+    const val VFS_V3 = "vfs_v3"
+    const val DELTA_SYNC_V3 = "delta_sync_v3"
+    const val CAMERA_ROLL_LAZY_V3 = "camera_roll_lazy_v3"
+    const val QUICK_SHARE_OUTBOUND_V3 = "quick_share_outbound_v3"
+    const val APK_INSTALL_V3 = "apk_install_v3"
+    const val UNIVERSAL_CONTROL_V3 = "universal_control_v3"
+    const val EXTENDED_DISPLAY_V3 = "extended_display_v3"
+    const val BLE_INSTANT_HOTSPOT_V3 = "ble_instant_hotspot_v3"
+    const val DOC_SCANNER_PDF_V3 = "doc_scanner_pdf_v3"
+    const val BIOMETRIC_SUDO_SSH_V3 = "biometric_sudo_ssh_v3"
+    const val SINGLE_APP_MIRROR_V3 = "single_app_mirror_v3"
+    const val ON_DEVICE_OCR_V3 = "on_device_ocr_v3"
+    const val LIVE_WEBCAM_CONTROLS_V3 = "live_webcam_controls_v3"
+    const val VOICE_DICTATION_V3 = "voice_dictation_v3"
+    const val SMART_OTP_AUTOFILL_V3 = "smart_otp_autofill_v3"
+    const val BROWSER_TAB_HANDOFF_V3 = "browser_tab_handoff_v3"
+    const val MACRO_DECK_V3 = "macro_deck_v3"
+    const val PRIVACY_BLACKOUT_V3 = "privacy_blackout_v3"
+    const val CALL_AUDIO_AUTOMATION_V3 = "call_audio_automation_v3"
+    const val DIAGNOSTICS_HEALTH_V3 = "diagnostics_health_v3"
+    const val ECO_POWER_FSM_V3 = "eco_power_fsm_v3"
+    const val OFFLINE_QUEUE_V3 = "offline_queue_v3"
+    const val BLE_COMPACT_15M_V3 = "ble_compact_15m_v3"
+
+    val defaultFullV3: List<String> = listOf(
+        FILES, RESUME, FOLDERS, THUMBNAILS, CLIPBOARD_E2EE,
+        NOTIFICATIONS, CALLS, SMS, BATTERY,
+        VIRTUAL_WEBCAM_V2, BLE_PROXIMITY_CHIPKAO_V2,
+        PARALLEL_CHUNKED_TRANSFER_V2, MULTI_HOST_PAIRING_V2,
+        WIRELESS_TRACKPAD_V2, REVERSE_AUDIO_V2,
+        NATIVE_VIRTUAL_MIC_V2, BLE_PROXIMITY_AUTOLOCK_V2,
+        APP_NOTIFICATION_FILTER_V2, RICH_NOTIFICATION_ACTIONS_V2,
+        CALL_HISTORY_DIALER_V2, DND_BIDIRECTIONAL_V2,
+        STORAGE_DASHBOARD_V2, CLIPBOARD_PINNED_FILE_V2,
+        FIND_MY_MAC_V2, SCREENSHOT_AUTOPUSH_V2,
+        QUICK_NOTES_V2, SCHEDULED_BACKUP_V2,
+        IOS_COMPANION_V2, ZERO_ADB_MIRROR_V3, ENCRYPTED_WEBCAM_V3,
+        CONTINUITY_HANDOFF_V3, MAC_QUICK_ACTIONS_V3, OTP_BRIDGE_V3, FOCUS_TIMER_V3,
+        VFS_V3, DELTA_SYNC_V3, CAMERA_ROLL_LAZY_V3, QUICK_SHARE_OUTBOUND_V3,
+        APK_INSTALL_V3, UNIVERSAL_CONTROL_V3, EXTENDED_DISPLAY_V3, BLE_INSTANT_HOTSPOT_V3,
+        DOC_SCANNER_PDF_V3, BIOMETRIC_SUDO_SSH_V3, SINGLE_APP_MIRROR_V3, ON_DEVICE_OCR_V3,
+        LIVE_WEBCAM_CONTROLS_V3, VOICE_DICTATION_V3, SMART_OTP_AUTOFILL_V3,
+        BROWSER_TAB_HANDOFF_V3, MACRO_DECK_V3, PRIVACY_BLACKOUT_V3,
+        CALL_AUDIO_AUTOMATION_V3, DIAGNOSTICS_HEALTH_V3, ECO_POWER_FSM_V3,
+        OFFLINE_QUEUE_V3, BLE_COMPACT_15M_V3
+    )
+
+    val defaultFullV2: List<String> = defaultFullV3
+}
+
+data class SharedNegotiatedCapabilities(
+    val negotiatedVersion: Int,
+    val activeCapabilities: Set<String>
+) {
+    fun supports(capability: String): Boolean = capability in activeCapabilities
+    val isV2: Boolean get() = negotiatedVersion >= 2
+    val isV3: Boolean get() = negotiatedVersion >= 3
+}
+
+object SharedProtocolNegotiator {
+    fun negotiate(
+        localVersion: Int = DroidLinkPorts.PROTOCOL_MAX_VERSION,
+        peerVersion: Int?,
+        localCapabilities: Collection<String> = DroidLinkCapabilities.defaultFullV3,
+        peerCapabilities: Collection<String>?
+    ): SharedNegotiatedCapabilities {
+        val effectivePeer = (peerVersion ?: 1).coerceAtLeast(1)
+        val negotiated = minOf(localVersion, effectivePeer)
+        val intersection = localCapabilities.toSet().intersect(peerCapabilities?.toSet().orEmpty())
+        val filtered = when {
+            negotiated < 2 -> intersection.filterNot { it.endsWith("_v2") || it.endsWith("_v3") }.toSet()
+            else -> intersection
+        }
+        return SharedNegotiatedCapabilities(
+            negotiatedVersion = negotiated,
+            activeCapabilities = filtered
+        )
+    }
 }
 
 object MessageTypes {
@@ -30,6 +159,7 @@ object MessageTypes {
     const val PAIR_REQUEST = "pair_request"
     const val PAIR_RESPONSE = "pair_response"
     const val PAIR_CONFIRM = "pair_confirm"
+    const val PAIR_REVOKE = "pair_revoke"
     const val AUTH_HELLO = "auth_hello"
     const val AUTH_ACK = "auth_ack"
     const val PING = "ping"
@@ -215,10 +345,98 @@ object MessageTypes {
     const val OTP_CODE_BRIDGE = "otp_code_bridge"
     const val FOCUS_TIMER_SYNC = "focus_timer_sync"
 
+    // v3.1.0: Virtual File System (VFS)
+    const val FS_LIST = "fs_list"
+    const val FS_LIST_RESPONSE = "fs_list_response"
+    const val FS_STAT = "fs_stat"
+    const val FS_STAT_RESPONSE = "fs_stat_response"
+    const val FS_THUMBNAIL = "fs_thumbnail"
+    const val FS_THUMBNAIL_RESPONSE = "fs_thumbnail_response"
+    const val FS_MKDIR = "fs_mkdir"
+    const val FS_RENAME = "fs_rename"
+    const val FS_DELETE = "fs_delete"
+    const val FS_OP_RESULT = "fs_op_result"
+    const val FS_RANGE_PULL = "fs_range_pull"
+    const val FS_RANGE_PULL_RESPONSE = "fs_range_pull_response"
+    const val FS_RANGE_PUSH = "fs_range_push"
+    const val FS_RANGE_PUSH_ACK = "fs_range_push_ack"
+
+    // v3.1.0: Delta Sync
+    const val DELTA_SIG = "delta_sig"
+    const val DELTA_PATCH = "delta_patch"
+    const val DELTA_PATCH_ACK = "delta_patch_ack"
+    const val DELTA_CONFLICT = "delta_conflict"
+
+    // v3.1.0: Camera Roll Lazy Preview
+    const val CAMERA_ROLL_LIST = "camera_roll_list"
+    const val CAMERA_ROLL_LIST_RESPONSE = "camera_roll_list_response"
+    const val CAMERA_ROLL_THUMB = "camera_roll_thumb"
+    const val CAMERA_ROLL_THUMB_RESPONSE = "camera_roll_thumb_response"
+    const val CAMERA_ROLL_FETCH = "camera_roll_fetch"
+    const val CAMERA_ROLL_FETCH_RESPONSE = "camera_roll_fetch_response"
+
+    // v3.1.0: Outbound Quick Share & APK Install
+    const val QUICK_SHARE_SEND = "quick_share_send"
+    const val QUICK_SHARE_STATUS = "quick_share_status"
+    const val APK_INSTALL_REQUEST = "apk_install_request"
+    const val APK_INSTALL_STATUS = "apk_install_status"
+
+    // v3.1.0: Universal Control & Extended Display
+    const val UC_EDGE_ENTER = "uc_edge_enter"
+    const val UC_INPUT = "uc_input"
+    const val UC_EDGE_EXIT = "uc_edge_exit"
+    const val UC_STATE = "uc_state"
+    const val EXT_DISPLAY_CONFIG = "ext_display_config"
+    const val EXT_DISPLAY_STATUS = "ext_display_status"
+    const val EXT_DISPLAY_TOUCH = "ext_display_touch"
+
+    // v3.1.0: BLE Instant Hotspot, Document Scanner & PDF Markup
+    const val HOTSPOT_REQUEST = "hotspot_request"
+    const val HOTSPOT_STATUS = "hotspot_status"
+    const val DOC_SCAN_REQUEST = "doc_scan_request"
+    const val DOC_SCAN_RESULT = "doc_scan_result"
+    const val PDF_MARKUP_SYNC = "pdf_markup_sync"
+
+    // v3.1.0: Biometric sudo/SSH Challenge-Response & Single-App Mirror
+    const val BIO_AUTH_CHALLENGE = "bio_auth_challenge"
+    const val BIO_AUTH_RESPONSE = "bio_auth_response"
+    const val SINGLE_APP_MIRROR_LAUNCH = "single_app_mirror_launch"
+    const val SINGLE_APP_MIRROR_STATUS = "single_app_mirror_status"
+
+    // v3.1.0: On-Device OCR, Live Webcam Controls & Voice Dictation
+    const val OCR_REQUEST = "ocr_request"
+    const val OCR_RESULT = "ocr_result"
+    const val WEBCAM_CONTROL_UPDATE = "webcam_control_update"
+    const val WEBCAM_CONTROL_STATE = "webcam_control_state"
+    const val VOICE_DICTATION_START = "voice_dictation_start"
+    const val VOICE_DICTATION_CHUNK = "voice_dictation_chunk"
+    const val VOICE_DICTATION_STOP = "voice_dictation_stop"
+
+    // v3.1.0: Smart OTP Auto-Fill, Browser Tab Handoff, Macro Deck & Privacy Blackout
+    const val OTP_AUTOFILL_REQUEST = "otp_autofill_request"
+    const val OTP_AUTOFILL_RESULT = "otp_autofill_result"
+    const val BROWSER_TAB_HANDOFF = "browser_tab_handoff"
+    const val BROWSER_TAB_ACK = "browser_tab_ack"
+    const val MACRO_DECK_STATE = "macro_deck_state"
+    const val MACRO_DECK_TRIGGER = "macro_deck_trigger"
+    const val MACRO_DECK_RESULT = "macro_deck_result"
+    const val PRIVACY_BLACKOUT_SET = "privacy_blackout_set"
+    const val PRIVACY_BLACKOUT_STATUS = "privacy_blackout_status"
+
+    // v3.1.0: Call Audio, Automation Triggers, Diagnostics & Eco Power Sync
+    const val CALL_AUDIO_ROUTE = "call_audio_route"
+    const val AUTOMATION_TRIGGER = "automation_trigger"
+    const val AUTOMATION_RESULT = "automation_result"
+    const val DIAGNOSTICS_REQUEST = "diagnostics_request"
+    const val DIAGNOSTICS_REPORT = "diagnostics_report"
+    const val ECO_POWER_CONFIG = "eco_power_config"
+    const val ECO_POWER_STATUS = "eco_power_status"
+
     // Error
     const val ERROR = "error"
 }
 
+@Keep
 @Serializable
 data class RawWireEnvelope(
     val v: Int = DroidLinkPorts.PROTOCOL_VERSION,
@@ -268,6 +486,7 @@ object ProtocolCodec {
 
 // MARK: - Compact QR Payload
 
+@Keep
 @Serializable
 data class CompactQRPayload(
     val v: Int = DroidLinkPorts.PROTOCOL_VERSION,
@@ -289,22 +508,122 @@ data class CompactQRPayload(
 
     companion object {
         fun decodeURI(uri: String): CompactQRPayload {
-            require(uri.startsWith("dl2://")) { "Invalid DroidLink QR scheme" }
-            val b64 = uri.removePrefix("dl2://")
-            val decodedBytes = Base64.decode(
-                b64,
-                Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
-            )
+            val trimmed = uri.trim()
+            require(trimmed.startsWith("dl2://", ignoreCase = true)) { "Invalid DroidLink QR scheme" }
+            val b64 = trimmed.substring(6)
+            val decodedBytes = decodeBase64UrlCompat(b64)
             return ProtocolCodec.json.decodeFromString(
                 serializer(),
                 String(decodedBytes, Charsets.UTF_8)
             )
+        }
+
+        internal fun decodeBase64UrlCompat(b64: String): ByteArray {
+            val normalized = b64.trim()
+                .replace('-', '+')
+                .replace('_', '/')
+            val padded = when (normalized.length % 4) {
+                2 -> "$normalized=="
+                3 -> "$normalized="
+                else -> normalized
+            }
+            return try {
+                java.util.Base64.getDecoder().decode(padded)
+            } catch (_: Throwable) {
+                Base64.decode(b64, Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING)
+            }
+        }
+    }
+}
+
+/**
+ * Unified pairing invitation accepting both compact `dl2://` Base64URL QR payloads
+ * and legacy `droidlink://pair` / `macconnect://pair` URIs in one deterministic pipeline ([FIX-2]).
+ */
+@Keep
+data class DroidLinkPairingInvitation(
+    val protocolVersion: Int,
+    val deviceId: String,
+    val deviceName: String,
+    val hosts: List<String>,
+    val wsPort: Int = DroidLinkPorts.WS_PORT,
+    val filePort: Int = DroidLinkPorts.FILE_PORT,
+    val certFingerprint: String,
+    val pairingToken: String
+) {
+    val primaryHost: String? get() = hosts.firstOrNull { it.isNotBlank() }
+
+    companion object {
+        fun parse(rawUri: String): DroidLinkPairingInvitation? {
+            val trimmed = rawUri.trim()
+            if (trimmed.isEmpty()) return null
+
+            if (trimmed.startsWith("dl2://", ignoreCase = true)) {
+                return runCatching {
+                    val compact = CompactQRPayload.decodeURI(trimmed)
+                    val cleanHosts = compact.h.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                    if (compact.id.isBlank() || cleanHosts.isEmpty() || compact.t.isBlank()) return null
+                    DroidLinkPairingInvitation(
+                        protocolVersion = compact.v.coerceIn(1, DroidLinkPorts.PROTOCOL_MAX_VERSION),
+                        deviceId = compact.id,
+                        deviceName = compact.n.ifBlank { "Mac" },
+                        hosts = cleanHosts,
+                        wsPort = compact.p.takeIf { it in 1024..65535 } ?: DroidLinkPorts.WS_PORT,
+                        filePort = DroidLinkPorts.FILE_PORT,
+                        certFingerprint = compact.fp.uppercase().replace(":", "").replace(" ", ""),
+                        pairingToken = compact.t
+                    )
+                }.getOrNull()
+            }
+
+            return runCatching {
+                val uri = URI(trimmed)
+                val scheme = uri.scheme?.lowercase() ?: return null
+                if (scheme != "droidlink" && scheme != "macconnect") return null
+                if (!uri.host.equals("pair", ignoreCase = true)) return null
+                val rawQuery = uri.rawQuery ?: return null
+                val params = LinkedHashMap<String, String>()
+                for (pair in rawQuery.split("&")) {
+                    val idx = pair.indexOf('=')
+                    if (idx <= 0) continue
+                    val k = URLDecoder.decode(pair.substring(0, idx), StandardCharsets.UTF_8.name())
+                    val v = URLDecoder.decode(pair.substring(idx + 1), StandardCharsets.UTF_8.name())
+                    params[k] = v
+                }
+                fun getAny(vararg keys: String): String? =
+                    keys.firstNotNullOfOrNull { params[it]?.takeIf { v -> v.isNotBlank() } }
+
+                val deviceId = getAny("d", "id") ?: return null
+                val name = getAny("n", "name") ?: "Mac"
+                val hostRaw = getAny("i", "ip", "h") ?: return null
+                val hosts = hostRaw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                if (hosts.isEmpty()) return null
+                val wsPort = (getAny("p", "port")?.toIntOrNull() ?: DroidLinkPorts.WS_PORT)
+                    .takeIf { it in 1024..65535 } ?: return null
+                val filePort = (getAny("x", "xfer")?.toIntOrNull() ?: DroidLinkPorts.FILE_PORT)
+                    .takeIf { it in 1024..65535 } ?: return null
+                val fp = getAny("f", "fp")?.uppercase()?.replace(":", "")?.replace(" ", "") ?: return null
+                val token = getAny("t", "token") ?: return null
+                val version = getAny("v")?.toIntOrNull() ?: DroidLinkPorts.PROTOCOL_VERSION
+
+                DroidLinkPairingInvitation(
+                    protocolVersion = version.coerceIn(1, DroidLinkPorts.PROTOCOL_MAX_VERSION),
+                    deviceId = deviceId,
+                    deviceName = name,
+                    hosts = hosts,
+                    wsPort = wsPort,
+                    filePort = filePort,
+                    certFingerprint = fp,
+                    pairingToken = token
+                )
+            }.getOrNull()
         }
     }
 }
 
 // MARK: - Pairing & Session Payloads
 
+@Keep
 @Serializable
 data class PairRequestPayload(
     val deviceId: String,
@@ -321,6 +640,7 @@ data class PairRequestPayload(
     val replaceExisting: Boolean = true
 )
 
+@Keep
 @Serializable
 data class PairResponsePayload(
     val accepted: Boolean,
@@ -335,6 +655,7 @@ data class PairResponsePayload(
     val reason: String? = null
 )
 
+@Keep
 @Serializable
 data class PairConfirmPayload(
     val deviceId: String,
@@ -342,6 +663,13 @@ data class PairConfirmPayload(
     val certFingerprint: String
 )
 
+@Keep
+@Serializable
+data class PairRevokePayload(
+    val reason: String = "Revoked by peer"
+)
+
+@Keep
 @Serializable
 data class AuthHelloPayload(
     val protocolVersion: Int = DroidLinkPorts.PROTOCOL_VERSION,
@@ -352,18 +680,26 @@ data class AuthHelloPayload(
     val osVersion: String,
     val appVersion: String,
     val certFingerprint: String,
-    val capabilities: List<String>
+    val capabilities: List<String>,
+    val minProtocolVersion: Int? = DroidLinkPorts.PROTOCOL_VERSION,
+    val maxProtocolVersion: Int? = DroidLinkPorts.PROTOCOL_MAX_VERSION,
+    val ecoPowerProfile: String? = null
 )
 
+@Keep
 @Serializable
 data class AuthAckPayload(
     val protocolVersion: Int = DroidLinkPorts.PROTOCOL_VERSION,
     val authenticated: Boolean,
     val deviceId: String,
     val deviceName: String,
+    val platform: String? = null,
     val negotiatedCapabilities: List<String> = emptyList(),
     val reason: String? = null,
-    val requiresRepair: Boolean = false
+    val requiresRepair: Boolean = false,
+    val minProtocolVersion: Int? = null,
+    val maxProtocolVersion: Int? = null,
+    val ecoPowerProfile: String? = null
 )
 
 @Serializable

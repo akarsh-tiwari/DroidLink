@@ -350,6 +350,7 @@ private fun MacHeroConnectionCard(
                         text = when (state) {
                             is AndroidConnectionState.Connected -> "${state.transport.uppercase()} • ${state.endpoint}"
                             is AndroidConnectionState.Probing -> "Reconnecting… (attempt ${state.attempt}, retry ${state.nextRetrySeconds}s)"
+                            is AndroidConnectionState.PassiveStandby -> "Passive Eco Standby · waiting for Mac"
                             is AndroidConnectionState.Pairing -> "Pairing with ${state.targetName}…"
                             is AndroidConnectionState.RepairRequired -> state.reason
                             AndroidConnectionState.Disconnected -> "Searching for Mac over Wi-Fi & USB…"
@@ -682,6 +683,7 @@ private fun PermissionRowCard(
 private fun connectionHeadline(state: AndroidConnectionState): String = when (state) {
     is AndroidConnectionState.Connected -> "Connected"
     is AndroidConnectionState.Probing -> "Reconnecting…"
+    is AndroidConnectionState.PassiveStandby -> "Eco Standby"
     is AndroidConnectionState.Pairing -> "Pairing…"
     is AndroidConnectionState.RepairRequired -> "Re-Pair Required"
     AndroidConnectionState.Disconnected -> "Searching…"

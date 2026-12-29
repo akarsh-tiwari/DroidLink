@@ -15,9 +15,9 @@ import javax.crypto.spec.SecretKeySpec
 
 object WireProtocol {
     const val APP_NAME = "DroidLink"
-    const val APP_VERSION = "3.0.0"
+    const val APP_VERSION = "3.1.0"
     const val VERSION = 2
-    const val MAX_SUPPORTED_VERSION = 2
+    const val MAX_SUPPORTED_VERSION = 3
     const val MIN_COMPATIBLE_VERSION = 1
     const val URI_SCHEME = "droidlink"
     const val BONJOUR_SERVICE_TYPE = "_droidlink._tcp."
@@ -53,6 +53,33 @@ object WireProtocol {
         const val SCHEDULED_BACKUP_V2 = "scheduled_backup_v2"
         const val ZERO_ADB_MIRROR_V3 = "zero_adb_mirror_v3"
         const val ENCRYPTED_WEBCAM_V3 = "encrypted_webcam_v3"
+        const val CONTINUITY_HANDOFF_V3 = "continuity_handoff_v3"
+        const val MAC_QUICK_ACTIONS_V3 = "mac_quick_actions_v3"
+        const val OTP_BRIDGE_V3 = "otp_bridge_v3"
+        const val FOCUS_TIMER_V3 = "focus_timer_v3"
+        const val VFS_V3 = "vfs_v3"
+        const val DELTA_SYNC_V3 = "delta_sync_v3"
+        const val CAMERA_ROLL_LAZY_V3 = "camera_roll_lazy_v3"
+        const val QUICK_SHARE_OUTBOUND_V3 = "quick_share_outbound_v3"
+        const val APK_INSTALL_V3 = "apk_install_v3"
+        const val UNIVERSAL_CONTROL_V3 = "universal_control_v3"
+        const val EXTENDED_DISPLAY_V3 = "extended_display_v3"
+        const val BLE_INSTANT_HOTSPOT_V3 = "ble_instant_hotspot_v3"
+        const val DOC_SCANNER_PDF_V3 = "doc_scanner_pdf_v3"
+        const val BIOMETRIC_SUDO_SSH_V3 = "biometric_sudo_ssh_v3"
+        const val SINGLE_APP_MIRROR_V3 = "single_app_mirror_v3"
+        const val ON_DEVICE_OCR_V3 = "on_device_ocr_v3"
+        const val LIVE_WEBCAM_CONTROLS_V3 = "live_webcam_controls_v3"
+        const val VOICE_DICTATION_V3 = "voice_dictation_v3"
+        const val SMART_OTP_AUTOFILL_V3 = "smart_otp_autofill_v3"
+        const val BROWSER_TAB_HANDOFF_V3 = "browser_tab_handoff_v3"
+        const val MACRO_DECK_V3 = "macro_deck_v3"
+        const val PRIVACY_BLACKOUT_V3 = "privacy_blackout_v3"
+        const val CALL_AUDIO_AUTOMATION_V3 = "call_audio_automation_v3"
+        const val DIAGNOSTICS_HEALTH_V3 = "diagnostics_health_v3"
+        const val ECO_POWER_FSM_V3 = "eco_power_fsm_v3"
+        const val OFFLINE_QUEUE_V3 = "offline_queue_v3"
+        const val BLE_COMPACT_15M_V3 = "ble_compact_15m_v3"
 
         val defaultV2: List<String> = listOf(
             FILES, RESUME, FOLDERS, THUMBNAILS, CLIPBOARD_E2EE,
@@ -66,7 +93,16 @@ object WireProtocol {
             STORAGE_DASHBOARD_V2, CLIPBOARD_PINNED_FILE_V2,
             FIND_MY_MAC_V2, SCREENSHOT_AUTOPUSH_V2,
             QUICK_NOTES_V2, SCHEDULED_BACKUP_V2,
-            ZERO_ADB_MIRROR_V3, ENCRYPTED_WEBCAM_V3
+            ZERO_ADB_MIRROR_V3, ENCRYPTED_WEBCAM_V3,
+            CONTINUITY_HANDOFF_V3, MAC_QUICK_ACTIONS_V3,
+            OTP_BRIDGE_V3, FOCUS_TIMER_V3,
+            VFS_V3, DELTA_SYNC_V3, CAMERA_ROLL_LAZY_V3, QUICK_SHARE_OUTBOUND_V3,
+            APK_INSTALL_V3, UNIVERSAL_CONTROL_V3, EXTENDED_DISPLAY_V3, BLE_INSTANT_HOTSPOT_V3,
+            DOC_SCANNER_PDF_V3, BIOMETRIC_SUDO_SSH_V3, SINGLE_APP_MIRROR_V3, ON_DEVICE_OCR_V3,
+            LIVE_WEBCAM_CONTROLS_V3, VOICE_DICTATION_V3, SMART_OTP_AUTOFILL_V3,
+            BROWSER_TAB_HANDOFF_V3, MACRO_DECK_V3, PRIVACY_BLACKOUT_V3,
+            CALL_AUDIO_AUTOMATION_V3, DIAGNOSTICS_HEALTH_V3, ECO_POWER_FSM_V3,
+            OFFLINE_QUEUE_V3, BLE_COMPACT_15M_V3
         )
     }
 
@@ -76,6 +112,7 @@ object WireProtocol {
     const val VIRTUAL_WEBCAM_PORT = 47924
     const val MIRROR_STREAM_PORT = 47925
     const val CHUNKED_TRANSFER_PORT = 47926
+    const val EXTENDED_DISPLAY_STREAM_PORT = 47927
     const val USB_FORWARDED_CONTROL_PORT = 47931
     const val USB_FORWARDED_TRANSFER_PORT = 47932
 
@@ -595,8 +632,26 @@ data class PairingUri(
 
     companion object {
         fun parse(raw: String): PairingUri? {
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("dl2://", ignoreCase = true)) {
+                val invite = com.droidlink.app.protocol.DroidLinkPairingInvitation.parse(trimmed) ?: return null
+                val validIp = invite.hosts.firstOrNull { InputGuard.isLocalPeerIpv4(it) } ?: return null
+                val safeId = invite.deviceId.takeIf { InputGuard.isSafeIdentifier(it) } ?: return null
+                val safeFp = invite.certFingerprint.uppercase().takeIf { InputGuard.isValidSha256PrefixHex(it) } ?: return null
+                val safeToken = invite.pairingToken.takeIf { InputGuard.isSafePairingSecret(it) } ?: return null
+                if (!InputGuard.isValidPort(invite.wsPort) || !InputGuard.isValidPort(invite.filePort)) return null
+                return PairingUri(
+                    deviceId = safeId,
+                    deviceName = InputGuard.sanitizeLabel(invite.deviceName, "Mac"),
+                    ip = validIp,
+                    controlPort = invite.wsPort,
+                    transferPort = invite.filePort,
+                    certFingerprint = safeFp,
+                    token = safeToken
+                )
+            }
             return try {
-                val uri = URI(raw.trim())
+                val uri = URI(trimmed)
                 val scheme = uri.scheme?.lowercase() ?: return null
                 if (scheme != "droidlink" && scheme != "macconnect") return null
                 if (!uri.host.equals("pair", ignoreCase = true)) return null

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
@@ -115,6 +116,70 @@ data class BackupManifestEntity(
     )
 }
 
+/**
+ * `[FEAT-19]` Durable local offline queue for files, quick notes, and browser links
+ * awaiting silent SHA-256 verified delivery upon reconnect.
+ */
+@Entity(
+    tableName = "offline_queue_items",
+    indices = [
+        Index(value = ["status", "priority", "createdAtMs"]),
+        Index(value = ["idempotencyKey"], unique = true)
+    ]
+)
+data class OfflineQueueEntity(
+    @PrimaryKey val operationId: String,
+    /** "file", "quick_note", or "link" */
+    val kind: String,
+    val targetDeviceId: String? = null,
+    val payloadJson: String,
+    val filePath: String? = null,
+    val fileName: String? = null,
+    val mimeType: String? = null,
+    val fileSizeBytes: Long = 0L,
+    val sha256: String? = null,
+    /** Higher values are delivered first; ties broken FIFO by createdAtMs. */
+    val priority: Int = 50,
+    val createdAtMs: Long,
+    val attemptCount: Int = 0,
+    val maxAttempts: Int = 5,
+    val nextRetryAtMs: Long = 0L,
+    /** "pending", "in_flight", "completed", "dead_letter" */
+    val status: String = STATUS_PENDING,
+    val lastError: String? = null,
+    val idempotencyKey: String
+) {
+    companion object {
+        const val KIND_FILE = "file"
+        const val KIND_QUICK_NOTE = "quick_note"
+        const val KIND_LINK = "link"
+
+        const val STATUS_PENDING = "pending"
+        const val STATUS_IN_FLIGHT = "in_flight"
+        const val STATUS_COMPLETED = "completed"
+        const val STATUS_DEAD_LETTER = "dead_letter"
+    }
+}
+
+/**
+ * `[FEAT-18]` Tamper-evident hash-chained local security audit log entry.
+ * `entryHash = SHA-256(prevHash + "|" + sequenceNumber + "|" + timestampMs + "|" + eventType + "|" + actor + "|" + details)`
+ */
+@Entity(
+    tableName = "security_audit_log",
+    indices = [Index(value = ["sequenceNumber"], unique = true)]
+)
+data class SecurityAuditLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val sequenceNumber: Long,
+    val timestampMs: Long,
+    val eventType: String,
+    val actor: String,
+    val details: String,
+    val prevHash: String,
+    val entryHash: String
+)
+
 @Dao
 interface QuickNoteDao {
     @Query("SELECT * FROM quick_notes WHERE isDeleted = 0 ORDER BY isPinned DESC, updatedAtMs DESC")
@@ -203,14 +268,81 @@ interface BackupManifestDao {
     suspend fun clearAll()
 }
 
+@Dao
+interface OfflineQueueDao {
+    @Query(
+        "SELECT * FROM offline_queue_items " +
+            "WHERE status = 'pending' AND nextRetryAtMs <= :nowMs " +
+            "AND (:targetDeviceId IS NULL OR targetDeviceId IS NULL OR targetDeviceId = :targetDeviceId) " +
+            "ORDER BY priority DESC, createdAtMs ASC LIMIT :limit"
+    )
+    suspend fun getDuePending(nowMs: Long, targetDeviceId: String?, limit: Int = 50): List<OfflineQueueEntity>
+
+    @Query("SELECT * FROM offline_queue_items WHERE status IN ('pending', 'in_flight') ORDER BY priority DESC, createdAtMs ASC")
+    fun observeActiveQueue(): Flow<List<OfflineQueueEntity>>
+
+    @Query("SELECT * FROM offline_queue_items ORDER BY createdAtMs DESC LIMIT :limit")
+    suspend fun getRecent(limit: Int = 100): List<OfflineQueueEntity>
+
+    @Query("SELECT COUNT(*) FROM offline_queue_items WHERE status = 'pending'")
+    fun observePendingCount(): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM offline_queue_items WHERE status = 'pending'")
+    suspend fun countPending(): Int
+
+    @Query("SELECT * FROM offline_queue_items WHERE operationId = :operationId LIMIT 1")
+    suspend fun getById(operationId: String): OfflineQueueEntity?
+
+    @Query("SELECT * FROM offline_queue_items WHERE idempotencyKey = :key LIMIT 1")
+    suspend fun getByIdempotencyKey(key: String): OfflineQueueEntity?
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIfAbsent(item: OfflineQueueEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(item: OfflineQueueEntity)
+
+    @Query("UPDATE offline_queue_items SET status = 'pending' WHERE status = 'in_flight'")
+    suspend fun resetInFlightToPending()
+
+    @Query("DELETE FROM offline_queue_items WHERE status = 'completed' AND createdAtMs < :olderThanMs")
+    suspend fun pruneCompletedBefore(olderThanMs: Long)
+
+    @Query("DELETE FROM offline_queue_items WHERE operationId = :operationId")
+    suspend fun deleteById(operationId: String)
+}
+
+@Dao
+interface SecurityAuditLogDao {
+    @Query("SELECT * FROM security_audit_log ORDER BY sequenceNumber DESC LIMIT :limit")
+    fun observeRecent(limit: Int = 200): Flow<List<SecurityAuditLogEntity>>
+
+    @Query("SELECT * FROM security_audit_log ORDER BY sequenceNumber ASC")
+    suspend fun getAllOrdered(): List<SecurityAuditLogEntity>
+
+    @Query("SELECT * FROM security_audit_log ORDER BY sequenceNumber DESC LIMIT 1")
+    suspend fun getLatest(): SecurityAuditLogEntity?
+
+    @Query("SELECT COUNT(*) FROM security_audit_log")
+    suspend fun count(): Int
+
+    @Insert(onConflict = OnConflictStrategy.ABORT)
+    suspend fun insert(entry: SecurityAuditLogEntity): Long
+
+    @Query("DELETE FROM security_audit_log")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         QuickNoteEntity::class,
         PinnedSnippetEntity::class,
         NotificationFilterEntity::class,
-        BackupManifestEntity::class
+        BackupManifestEntity::class,
+        OfflineQueueEntity::class,
+        SecurityAuditLogEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class DroidLinkProductivityDatabase : RoomDatabase() {
@@ -218,6 +350,8 @@ abstract class DroidLinkProductivityDatabase : RoomDatabase() {
     abstract fun pinnedSnippetDao(): PinnedSnippetDao
     abstract fun notificationFilterDao(): NotificationFilterDao
     abstract fun backupManifestDao(): BackupManifestDao
+    abstract fun offlineQueueDao(): OfflineQueueDao
+    abstract fun securityAuditLogDao(): SecurityAuditLogDao
 
     companion object {
         @Volatile

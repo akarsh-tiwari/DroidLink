@@ -12,14 +12,18 @@ import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.provider.CallLog
 import android.provider.ContactsContract
 import android.provider.Telephony
+import android.telecom.PhoneAccountHandle
 import android.telecom.TelecomManager
 import android.telephony.SmsManager
+import android.telephony.SubscriptionManager
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import androidx.core.content.ContextCompat
+import com.droidlink.app.protocol.CallDeclinePayload
 import com.droidlink.app.protocol.CallDialPayload
 import com.droidlink.app.protocol.CallDialResultPayload
 import com.droidlink.app.protocol.CallHistoryEntry
@@ -88,15 +92,24 @@ class SmsAndCallModule(
     private val _pendingDialRequest = MutableStateFlow<String?>(null)
     val pendingDialRequest: StateFlow<String?> = _pendingDialRequest.asStateFlow()
 
+    @Volatile
+    private var pendingDialSimSlot: Int? = null
+
+    /** Optional hook forwarding incoming SMS to `[FEAT-19]` Smart OTP Auto-Fill. */
+    @Volatile
+    var onIncomingSmsObserved: ((sender: String, body: String) -> Unit)? = null
+
     fun setRequireDialConfirmation(enabled: Boolean) {
         _requireDialConfirmation.value = enabled
     }
 
     fun confirmPendingDial() {
         val number = _pendingDialRequest.value ?: return
+        val slot = pendingDialSimSlot
         _pendingDialRequest.value = null
+        pendingDialSimSlot = null
         scope.launch {
-            val result = dialPhoneNumber(number, forceConfirmed = true)
+            val result = dialPhoneNumber(number, simSlot = slot, forceConfirmed = true)
             router.send(
                 type = MessageTypes.CALL_DIAL_RESULT,
                 payload = result,
@@ -194,7 +207,11 @@ class SmsAndCallModule(
 
             MessageTypes.CALL_DIAL -> {
                 val req = ProtocolCodec.decodePayload(envelope, CallDialPayload.serializer())
-                val result = dialPhoneNumber(req.phoneNumber, forceConfirmed = req.confirmed && !_requireDialConfirmation.value)
+                val result = dialPhoneNumber(
+                    phoneNumber = req.phoneNumber,
+                    simSlot = req.simSlot,
+                    forceConfirmed = req.confirmed && !_requireDialConfirmation.value
+                )
                 router.send(
                     type = MessageTypes.CALL_DIAL_RESULT,
                     payload = result,
@@ -215,7 +232,24 @@ class SmsAndCallModule(
             }
 
             MessageTypes.CALL_ANSWER -> answerIncomingCall()
-            MessageTypes.CALL_DECLINE -> declineOrEndCall()
+            MessageTypes.CALL_DECLINE -> {
+                val decline = runCatching {
+                    ProtocolCodec.decodePayload(envelope, CallDeclinePayload.serializer())
+                }.getOrNull()
+                val callerToReply = currentCallNumber.takeIf { it.isNotBlank() && it != "Unknown" }
+                declineOrEndCall()
+                val quickReply = decline?.rejectSms?.trim()
+                if (!quickReply.isNullOrEmpty() && callerToReply != null) {
+                    sendSmsMessage(
+                        SmsSendPayload(
+                            requestId = UUID.randomUUID().toString(),
+                            address = callerToReply,
+                            body = quickReply
+                        ),
+                        requesterDeviceId = envelope.deviceId
+                    )
+                }
+            }
             MessageTypes.CALL_END -> declineOrEndCall()
 
             MessageTypes.CALL_MUTE -> {
@@ -520,7 +554,7 @@ class SmsAndCallModule(
         )
 
         runCatching {
-            val smsManager = appContext.getSystemService(SmsManager::class.java)
+            val smsManager = resolveSmsManagerForSlot(req.simSlot)
             val parts = smsManager.divideMessage(req.body)
             val sentIntent = PendingIntent.getBroadcast(
                 appContext,
@@ -600,6 +634,8 @@ class SmsAndCallModule(
                     status = "received",
                     attachmentMimeTypes = emptyList()
                 )
+
+                onIncomingSmsObserved?.invoke(address, body)
 
                 scope.launch {
                     router.send(
@@ -701,7 +737,32 @@ class SmsAndCallModule(
     }
 
     @SuppressLint("MissingPermission")
-    internal fun dialPhoneNumber(phoneNumber: String, forceConfirmed: Boolean = true): CallDialResultPayload {
+    private fun resolveSmsManagerForSlot(simSlot: Int?): SmsManager {
+        val defaultManager = appContext.getSystemService(SmsManager::class.java)
+        if (simSlot == null || !hasPermission(Manifest.permission.READ_PHONE_STATE)) {
+            return defaultManager
+        }
+        val subManager = appContext.getSystemService(Context.TELEPHONY_SUBSCRIPTION_SERVICE) as? SubscriptionManager
+            ?: return defaultManager
+        val subs = runCatching { subManager.activeSubscriptionInfoList.orEmpty() }.getOrDefault(emptyList())
+        val slots = subs.map { SimSlotDescriptor(slotIndex = it.simSlotIndex, subscriptionId = it.subscriptionId) }
+        val resolvedSubId = DualSimSelector.resolveSubscriptionId(slots, simSlot) ?: return defaultManager
+        return runCatching { defaultManager.createForSubscriptionId(resolvedSubId) }.getOrDefault(defaultManager)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun resolvePhoneAccountHandleForSlot(simSlot: Int?): PhoneAccountHandle? {
+        if (simSlot == null || !hasPermission(Manifest.permission.READ_PHONE_STATE)) return null
+        val handles = runCatching { telecomManager.callCapablePhoneAccounts }.getOrDefault(emptyList())
+        return DualSimSelector.selectPhoneAccount(handles, simSlot)
+    }
+
+    @SuppressLint("MissingPermission")
+    internal fun dialPhoneNumber(
+        phoneNumber: String,
+        simSlot: Int? = null,
+        forceConfirmed: Boolean = true
+    ): CallDialResultPayload {
         val sanitized = phoneNumber.filter { it.isDigit() || it in "+*#-" }.trim()
         if (sanitized.isEmpty()) {
             return CallDialResultPayload(
@@ -712,6 +773,7 @@ class SmsAndCallModule(
         }
         if (_requireDialConfirmation.value && !forceConfirmed) {
             _pendingDialRequest.value = sanitized
+            pendingDialSimSlot = simSlot
             return CallDialResultPayload(
                 phoneNumber = sanitized,
                 accepted = false,
@@ -720,27 +782,40 @@ class SmsAndCallModule(
             )
         }
         val uri = Uri.fromParts("tel", sanitized, null)
+        val selectedAccount = resolvePhoneAccountHandleForSlot(simSlot)
         if (hasPermission(Manifest.permission.CALL_PHONE)) {
             val placed = runCatching {
-                telecomManager.placeCall(uri, null)
+                val extras = if (selectedAccount != null) {
+                    Bundle().apply {
+                        putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, selectedAccount)
+                    }
+                } else {
+                    null
+                }
+                telecomManager.placeCall(uri, extras)
                 true
             }.getOrDefault(false)
             if (placed) {
+                val slotSuffix = simSlot?.let { " (SIM ${it + 1})" }.orEmpty()
                 return CallDialResultPayload(
                     phoneNumber = sanitized,
                     accepted = true,
-                    message = "Dialing $sanitized"
+                    message = "Dialing $sanitized$slotSuffix"
                 )
             }
             val callIntent = Intent(Intent.ACTION_CALL, uri).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (selectedAccount != null) {
+                    putExtra(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, selectedAccount)
+                }
             }
             val started = runCatching { appContext.startActivity(callIntent); true }.getOrDefault(false)
             if (started) {
+                val slotSuffix = simSlot?.let { " (SIM ${it + 1})" }.orEmpty()
                 return CallDialResultPayload(
                     phoneNumber = sanitized,
                     accepted = true,
-                    message = "Dialing $sanitized"
+                    message = "Dialing $sanitized$slotSuffix"
                 )
             }
         }
@@ -947,4 +1022,31 @@ class SmsAndCallModule(
 
     private fun hasPermission(permission: String): Boolean =
         ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
+}
+
+/**
+ * `[FIX-6]` Lightweight descriptor for an active SIM subscription slot.
+ */
+data class SimSlotDescriptor(
+    val slotIndex: Int,
+    val subscriptionId: Int
+)
+
+/**
+ * `[FIX-6]` Pure dual-SIM slot resolver supporting 0-based physical `simSlot` indices (0 = SIM 1, 1 = SIM 2)
+ * with graceful fallback to matching subscriptionId or first active SIM.
+ */
+object DualSimSelector {
+    fun resolveSubscriptionId(activeSlots: List<SimSlotDescriptor>, requestedSimSlot: Int?): Int? {
+        if (activeSlots.isEmpty() || requestedSimSlot == null) return null
+        val sorted = activeSlots.sortedBy { it.slotIndex }
+        sorted.firstOrNull { it.slotIndex == requestedSimSlot }?.let { return it.subscriptionId }
+        sorted.firstOrNull { it.subscriptionId == requestedSimSlot }?.let { return it.subscriptionId }
+        return sorted.getOrNull(requestedSimSlot)?.subscriptionId ?: sorted.first().subscriptionId
+    }
+
+    fun <T> selectPhoneAccount(accounts: List<T>, requestedSimSlot: Int?): T? {
+        if (accounts.isEmpty() || requestedSimSlot == null) return null
+        return accounts.getOrNull(requestedSimSlot) ?: accounts.firstOrNull()
+    }
 }

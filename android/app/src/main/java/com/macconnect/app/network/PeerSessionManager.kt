@@ -123,18 +123,32 @@ class PeerSessionManager(
         .tlsVersions(TlsVersion.TLS_1_3, TlsVersion.TLS_1_2)
         .build()
 
-    // Shared OkHttp connection & dispatcher pool prevents thread leaks across reconnect probes!
-    private val sharedBaseClient = OkHttpClient.Builder()
-        .connectionSpecs(listOf(tlsSpec))
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(0, TimeUnit.MILLISECONDS)
-        .pingInterval(15, TimeUnit.SECONDS)
-        .build()
+    // Shared OkHttp connection & dispatcher pool prevents thread leaks across reconnect probes.
+    // Disable aggressive 15s OkHttp protocol ping so our adaptive app-level PING/PONG policy
+    // controls radio wakeups (10s/28s active vs 40s/100s idle/screen-off) ([OPT-6]).
+    private val sharedBaseClient: OkHttpClient = run {
+        val (baseSsl, baseTm) = identityStore.createSslContext(requireAlreadyTrusted = false)
+        OkHttpClient.Builder()
+            .connectionSpecs(listOf(tlsSpec))
+            .sslSocketFactory(baseSsl.socketFactory, baseTm)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .pingInterval(0, TimeUnit.MILLISECONDS)
+            .build()
+    }
 
     private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
         Thread(r, "mc-keepalive").apply { isDaemon = true }
     }
     private var keepaliveTask: ScheduledFuture<*>? = null
+
+    @Volatile var pingIntervalMs: Long = ACTIVE_PING_INTERVAL_MS
+        private set
+    @Volatile var pongTimeoutMs: Long = ACTIVE_PONG_TIMEOUT_MS
+        private set
+    @Volatile var lastMeasuredRttMs: Int? = null
+        private set
+    @Volatile var isHostAllowedPolicy: ((host: String) -> Boolean)? = null
 
     private val wsServer = TlsWebSocketServer(
         identityStore = identityStore,
@@ -219,31 +233,59 @@ class PeerSessionManager(
         start()
     }
 
+    /**
+     * `[OPT-6]` Dynamically adjusts WebSocket PING interval and PONG timeout based on Eco Power state:
+     * - Active session: `10_000L` / `28_000L`
+     * - Connected idle / screen-off standby: `40_000L` / `100_000L`
+     */
+    fun updateHeartbeatPolicy(intervalMs: Long, timeoutMs: Long) {
+        val clampedInterval = intervalMs.coerceIn(5_000L, 120_000L)
+        val clampedTimeout = timeoutMs.coerceAtLeast(clampedInterval * 2L)
+        val changed = pingIntervalMs != clampedInterval || pongTimeoutMs != clampedTimeout
+        pingIntervalMs = clampedInterval
+        pongTimeoutMs = clampedTimeout
+        if (changed) {
+            synchronized(lock) {
+                if (keepaliveTask != null && sessionsByDeviceId.isNotEmpty()) {
+                    keepaliveTask?.cancel(false)
+                    keepaliveTask = null
+                    startKeepaliveLocked()
+                }
+            }
+        }
+    }
+
     private fun startKeepaliveIfNeeded() {
         synchronized(lock) {
             if (keepaliveTask != null) return
-            keepaliveTask = scheduler.scheduleAtFixedRate({
-                val snapshot = synchronized(lock) { sessionsByDeviceId.values.toList() }
-                if (snapshot.isEmpty()) {
-                    stopKeepalive()
-                    return@scheduleAtFixedRate
-                }
-                val now = System.currentTimeMillis()
-                val pingJson = WireProtocol.encodeEnvelope(
-                    WireProtocol.MessageType.PING,
-                    identityStore.localDeviceId,
-                    PingPongPayload(now)
-                )
-                for (session in snapshot) {
-                    if (session.trustedMac == null) continue
-                    if (now - session.lastSeenMs > 28_000L) {
-                        session.close()
-                    } else {
-                        session.sendText(pingJson)
-                    }
-                }
-            }, 10, 10, TimeUnit.SECONDS)
+            startKeepaliveLocked()
         }
+    }
+
+    private fun startKeepaliveLocked() {
+        val intervalMs = pingIntervalMs
+        keepaliveTask = scheduler.scheduleAtFixedRate({
+            val snapshot = synchronized(lock) { sessionsByDeviceId.values.toList() }
+            if (snapshot.isEmpty()) {
+                stopKeepalive()
+                return@scheduleAtFixedRate
+            }
+            val now = System.currentTimeMillis()
+            val timeoutMs = pongTimeoutMs
+            val pingJson = WireProtocol.encodeEnvelope(
+                WireProtocol.MessageType.PING,
+                identityStore.localDeviceId,
+                PingPongPayload(now)
+            )
+            for (session in snapshot) {
+                if (session.trustedMac == null) continue
+                if (now - session.lastSeenMs > timeoutMs) {
+                    session.close()
+                } else {
+                    session.sendText(pingJson)
+                }
+            }
+        }, intervalMs, intervalMs, TimeUnit.MILLISECONDS)
     }
 
     private fun stopKeepalive() {
@@ -359,6 +401,33 @@ class PeerSessionManager(
         )
     }
 
+    /**
+     * `[FIX-2]` Single deterministic pairing pipeline accepting `dl2://` compact QR payloads,
+     * `droidlink://pair`, and `macconnect://pair` URIs directly on the primary control plane
+     * with zero competing sockets or port contention.
+     */
+    fun pairViaUnifiedUri(rawUri: String): Boolean {
+        val legacy = PairingUri.parse(rawUri)
+        if (legacy != null) {
+            pairViaQrUri(legacy)
+            return true
+        }
+        val invitation = com.droidlink.app.protocol.DroidLinkPairingInvitation.parse(rawUri) ?: return false
+        val targetHost = invitation.hosts.firstOrNull { InputGuard.isLoopbackOrLocalPeerIpv4(it) }
+            ?: invitation.primaryHost
+            ?: return false
+        disconnectActive()
+        dialMac(
+            host = targetHost,
+            port = invitation.wsPort,
+            expectedFingerprint = invitation.certFingerprint.ifBlank { null },
+            qrToken = invitation.pairingToken,
+            initiatePairing = true,
+            userInitiated = true
+        )
+        return true
+    }
+
     fun pairViaHostAndPin(host: String, port: Int, pinCode: String) {
         disconnectActive()
         dialMac(
@@ -418,6 +487,10 @@ class PeerSessionManager(
     ) {
         if (!InputGuard.isLoopbackOrLocalPeerIpv4(host) || !InputGuard.isValidPort(port)) {
             events.onPairingFailed("Refused non-local address $host:$port")
+            return
+        }
+        if (isHostAllowedPolicy?.invoke(host) == false) {
+            events.onPairingFailed("Blocked by LAN-Only Strict Mode: $host")
             return
         }
 
@@ -890,10 +963,12 @@ class PeerSessionManager(
             WireProtocol.MessageType.PONG -> {
                 WireProtocol.decodeEnvelopePayload<PingPongPayload>(raw)?.let {
                     val rtt = (System.currentTimeMillis() - it.payload.sentAtMs).coerceAtLeast(1L).toInt()
+                    lastMeasuredRttMs = rtt
                     events.onLatencyMeasured(rtt)
                 }
             }
             WireProtocol.MessageType.PAIR_REVOKE -> {
+                events.onV2EnvelopeReceived(raw)
                 transport.trustedMac?.let { identityStore.revokeTrustedDevice(it.deviceId) }
                 disconnectActive()
             }
@@ -910,10 +985,18 @@ class PeerSessionManager(
                 }
             }
             WireProtocol.MessageType.NOTIFICATION_REPLY -> {
-                WireProtocol.decodeEnvelopePayload<NotificationReplyPayload>(raw)?.let { events.onNotificationReplyRequested(it.payload) }
+                if (raw.contains("\"key\"") && !raw.contains("\"notifKey\"")) {
+                    events.onV2EnvelopeReceived(raw)
+                } else {
+                    WireProtocol.decodeEnvelopePayload<NotificationReplyPayload>(raw)?.let { events.onNotificationReplyRequested(it.payload) }
+                }
             }
             WireProtocol.MessageType.NOTIFICATION_DISMISS -> {
-                WireProtocol.decodeEnvelopePayload<NotificationDismissPayload>(raw)?.let { events.onNotificationDismissRequested(it.payload.notifKey) }
+                if (raw.contains("\"key\"") && !raw.contains("\"notifKey\"")) {
+                    events.onV2EnvelopeReceived(raw)
+                } else {
+                    WireProtocol.decodeEnvelopePayload<NotificationDismissPayload>(raw)?.let { events.onNotificationDismissRequested(it.payload.notifKey) }
+                }
             }
             WireProtocol.MessageType.CALL_ACTION -> {
                 WireProtocol.decodeEnvelopePayload<CallActionPayload>(raw)?.let { events.onCallActionRequested(it.payload) }
@@ -1013,5 +1096,12 @@ class PeerSessionManager(
         )
         val msgType = if (isAck) WireProtocol.MessageType.HELLO_ACK else WireProtocol.MessageType.HELLO
         transport.sendText(WireProtocol.encodeEnvelope(msgType, identityStore.localDeviceId, payload))
+    }
+
+    companion object {
+        const val ACTIVE_PING_INTERVAL_MS: Long = 10_000L
+        const val ACTIVE_PONG_TIMEOUT_MS: Long = 28_000L
+        const val IDLE_PING_INTERVAL_MS: Long = 40_000L
+        const val IDLE_PONG_TIMEOUT_MS: Long = 100_000L
     }
 }

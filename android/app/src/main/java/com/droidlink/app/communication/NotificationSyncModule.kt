@@ -74,6 +74,24 @@ object NotificationActionClassifier {
             else -> SEMANTIC_CUSTOM
         }
     }
+
+    /**
+     * `[FIX-6]` Resolves a requested action id or semantic alias (`reply`, `mark_read`, `archive`, `delete`)
+     * against a notification's advertised actions.
+     */
+    fun resolveActionIndex(
+        actions: List<NotificationActionItem>,
+        requestedIdOrSemantic: String
+    ): Int {
+        val exact = actions.indexOfFirst { it.id == requestedIdOrSemantic }
+        if (exact >= 0) return exact
+        val normalized = requestedIdOrSemantic.trim().lowercase()
+        return actions.indexOfFirst { action ->
+            val effectiveSemantic = action.semanticAction?.takeIf { it.isNotBlank() }
+                ?: classify(action.title, action.isReply)
+            effectiveSemantic.equals(normalized, ignoreCase = true)
+        }
+    }
 }
 
 /**
@@ -110,6 +128,11 @@ class NotificationSyncModule(
     private var listenerService: DroidLinkNotificationListenerService? = null
 
     @Volatile
+    private var externalDismissHandler: ((String) -> Unit)? = null
+
+    private val recentlyPostedFingerprints = ConcurrentHashMap<String, Long>()
+
+    @Volatile
     var onNotificationContentObserved: ((sender: String, appName: String, body: String) -> Unit)? = null
 
     init {
@@ -122,6 +145,10 @@ class NotificationSyncModule(
 
     internal fun attachService(service: DroidLinkNotificationListenerService?) {
         listenerService = service
+    }
+
+    internal fun attachExternalDismissHandler(handler: ((String) -> Unit)?) {
+        externalDismissHandler = handler
     }
 
     fun isPackageAllowed(packageName: String): Boolean {
@@ -283,6 +310,7 @@ class NotificationSyncModule(
                 val dismiss = ProtocolCodec.decodePayload(envelope, NotificationDismissPayload.serializer())
                 cachedActionsByKey.remove(dismiss.key)
                 listenerService?.dismissByKey(dismiss.key)
+                externalDismissHandler?.invoke(dismiss.key)
             }
             MessageTypes.NOTIFICATION_ACTION -> {
                 val actionReq = ProtocolCodec.decodePayload(envelope, NotificationActionPayload.serializer())
@@ -312,6 +340,15 @@ class NotificationSyncModule(
 
     internal fun onNotificationPosted(sbn: StatusBarNotification, isUpdate: Boolean = false) {
         if (shouldIgnore(sbn)) return
+        // [FIX-6] Deduplicate when both DroidLinkNotificationListenerService & MacConnectNotificationListener are enabled
+        val dedupeKey = "${sbn.key}|${sbn.postTime}"
+        val now = System.currentTimeMillis()
+        val prev = recentlyPostedFingerprints.put(dedupeKey, now)
+        if (prev != null && (now - prev) < 1_500L) return
+        if (recentlyPostedFingerprints.size > 128) {
+            recentlyPostedFingerprints.entries.removeIf { (now - it.value) > 10_000L }
+        }
+
         val payload = buildPayload(sbn, includeIcon = true) ?: return
         val combinedBody = listOfNotNull(payload.title, payload.text, payload.bigText)
             .filter { it.isNotBlank() }
@@ -453,33 +490,39 @@ class NotificationSyncModule(
         }.getOrDefault(packageName)
     }
 
-    private fun executeRemoteInputReply(reply: NotificationReplyPayload) {
-        val actions = cachedActionsByKey[reply.key] ?: return
-        val target = if (!reply.actionId.isNullOrBlank()) {
-            actions.firstOrNull { it.actionId == reply.actionId && it.remoteInput != null }
+    fun executeInlineReplyByKey(key: String, replyText: String, actionId: String? = null): Boolean {
+        val actions = cachedActionsByKey[key] ?: return false
+        val target = if (!actionId.isNullOrBlank()) {
+            actions.firstOrNull { it.actionId == actionId && it.remoteInput != null }
         } else {
             actions.firstOrNull { it.remoteInput != null }
-        } ?: return
+        } ?: return false
 
-        val remoteInput = target.remoteInput ?: return
+        val remoteInput = target.remoteInput ?: return false
         val localIntent = Intent()
         val resultsBundle = Bundle().apply {
-            putCharSequence(remoteInput.resultKey, reply.replyText)
+            putCharSequence(remoteInput.resultKey, replyText)
         }
         RemoteInput.addResultsToIntent(arrayOf(remoteInput), localIntent, resultsBundle)
-        runCatching {
+        return runCatching {
             target.pendingIntent.send(appContext, 0, localIntent)
-        }
+            true
+        }.getOrDefault(false)
     }
 
-    private fun executeAction(actionReq: NotificationActionPayload) {
-        val actions = cachedActionsByKey[actionReq.key] ?: return
+    private fun executeRemoteInputReply(reply: NotificationReplyPayload) {
+        executeInlineReplyByKey(reply.key, reply.replyText, reply.actionId)
+    }
+
+    fun executeAction(actionReq: NotificationActionPayload): Boolean {
+        val actions = cachedActionsByKey[actionReq.key] ?: return false
         val target = actions.firstOrNull { it.actionId == actionReq.actionId }
-            ?: actions.firstOrNull { it.semanticAction == actionReq.actionId }
-            ?: return
-        runCatching {
+            ?: actions.firstOrNull { it.semanticAction.equals(actionReq.actionId, ignoreCase = true) }
+            ?: return false
+        return runCatching {
             target.pendingIntent.send()
-        }
+            true
+        }.getOrDefault(false)
     }
 
     private fun loadAppIconBase64(packageName: String, pm: PackageManager): String? {
@@ -514,14 +557,25 @@ object NotificationSyncBridge {
     @Volatile
     private var service: DroidLinkNotificationListenerService? = null
 
+    @Volatile
+    private var externalDismissHandler: ((String) -> Unit)? = null
+
+    fun isModuleAttached(): Boolean = module != null
+
     fun attachModule(m: NotificationSyncModule) {
         module = m
         m.attachService(service)
+        m.attachExternalDismissHandler(externalDismissHandler)
     }
 
     fun attachService(s: DroidLinkNotificationListenerService?) {
         service = s
         module?.attachService(s)
+    }
+
+    fun attachExternalDismissHandler(handler: ((String) -> Unit)?) {
+        externalDismissHandler = handler
+        module?.attachExternalDismissHandler(handler)
     }
 
     fun isPackageAllowed(packageName: String): Boolean =
@@ -534,6 +588,12 @@ object NotificationSyncBridge {
     fun onRemoved(sbn: StatusBarNotification) {
         module?.onNotificationRemoved(sbn)
     }
+
+    fun executeInlineReply(key: String, replyText: String, actionId: String? = null): Boolean =
+        module?.executeInlineReplyByKey(key, replyText, actionId) ?: false
+
+    fun executeAction(key: String, actionId: String): Boolean =
+        module?.executeAction(NotificationActionPayload(key = key, actionId = actionId)) ?: false
 }
 
 class DroidLinkNotificationListenerService : NotificationListenerService() {

@@ -146,6 +146,13 @@ class MacConnectRepository(context: Context) {
     val proximityOverlayState: StateFlow<ProximityOverlayState> get() = v2Bridge.bleProximity.overlayState
     val isBleProximityActive: StateFlow<Boolean> get() = v2Bridge.bleProximity.isBleActive
     val chunkedTelemetry: StateFlow<Map<String, TransferTelemetry>> get() = v2Bridge.parallelChunkedTransfer.activeTelemetry
+    val ecoPowerState get() = v2Bridge.ecoPower.policy
+    val ecoPowerProfile get() = v2Bridge.ecoPower.profile
+    val privacyShieldState get() = v2Bridge.privacyShield.state
+    val diagnosticsTelemetry get() = v2Bridge.diagnostics.lastTelemetry
+    val permissionHealth get() = v2Bridge.diagnostics.permissionHealth
+    val latestSmartOtp get() = v2Bridge.smartOtpAndHandoff.latestOtp
+    val pendingOfflineQueueCount get() = v2Bridge.offlineQueue.observePendingCount()
     fun observeTransferHistory(query: String = ""): Flow<List<TransferRecordEntity>> =
         v2Bridge.parallelChunkedTransfer.observeHistory(query)
 
@@ -284,8 +291,36 @@ class MacConnectRepository(context: Context) {
     }
 
     fun pushClipboardNow() {
-        clipboardBridge.readAndSendCurrentClipboard(force = true)
-        v2Bridge.clipboardHistory.pushCurrentClipboardToMac()
+        pushCurrentClipboardFromForeground()
+    }
+
+    /**
+     * `[FIX-5]` Reliably pushes current Android clipboard from a focused Activity / Quick Tile
+     * on Android 12–15, obeying Privacy Shield & `EXTRA_IS_SENSITIVE` filtering.
+     */
+    fun pushCurrentClipboardFromForeground(): Boolean {
+        val v2Sent = v2Bridge.clipboardHistory.pushCurrentClipboardToMac(force = true)
+        val v1Sent = if (!v2Sent) clipboardBridge.readAndSendCurrentClipboard(force = true) else false
+        return v2Sent || v1Sent
+    }
+
+    /**
+     * `[FIX-5]` Pushes explicit plain text (e.g. from Share / Quick Tile prompt) across the
+     * unified clipboard pipeline while respecting Privacy Shield.
+     */
+    fun pushPlainTextToClipboardBridge(text: String): Boolean {
+        if (text.isBlank()) return false
+        if (v2Bridge.privacyShield.shouldBlockClipboardSync()) return false
+        return v2Bridge.clipboardHistory.pushPlainTextToMac(text)
+    }
+
+    /**
+     * `[FEAT-19]` Feeds incoming SMS messages into Smart OTP Auto-Fill (with banking exclusion
+     * and 60s auto-expire) and Continuity V3 OTP bridge.
+     */
+    fun onIncomingSmsForSmartOtp(sender: String, body: String) {
+        v2Bridge.smartOtpAndHandoff.onIncomingSms(sender = sender, body = body)
+        v2Bridge.continuityV3.inspectNotificationForOtp(sender = sender, appName = "SMS", body = body)
     }
 
     fun ringPairedMac() = v2Bridge.findMyMac.ringMac()
@@ -409,11 +444,15 @@ class MacConnectRepository(context: Context) {
     private val pendingShareFolders = ConcurrentLinkedQueue<Uri>()
     private val pendingShareTexts = ConcurrentLinkedQueue<String>()
 
-    val clipboardBridge = ClipboardBridge(appContext) { clipPayload ->
-        if (_settings.value.clipboardSyncEnabled) {
-            sessionManager.sendEncryptedClipboard(clipPayload)
-        }
-    }
+    val clipboardBridge = ClipboardBridge(
+        context = appContext,
+        onSendClipboard = { clipPayload ->
+            if (_settings.value.clipboardSyncEnabled) {
+                sessionManager.sendEncryptedClipboard(clipPayload)
+            }
+        },
+        registerPrimaryClipListener = false
+    )
 
     val callAndSmsMonitor = CallAndSmsMonitor(
         context = appContext,
@@ -462,6 +501,10 @@ class MacConnectRepository(context: Context) {
     init {
         clipboardBridge.syncEnabled = _settings.value.clipboardSyncEnabled
         clipboardBridge.imageSyncEnabled = _settings.value.clipboardImageSyncEnabled
+        // `[FIX-5]` Deduplicate clipboard listeners: ClipboardHistoryModule owns the single
+        // OnPrimaryClipChangedListener while ClipboardBridge remains available for explicit push/apply.
+        clipboardBridge.setListenerDelegatedToV2(true)
+        clipboardBridge.shouldBlockForPrivacy = { v2Bridge.privacyShield.shouldBlockClipboardSync() }
         wireCallbacks()
     }
 
@@ -510,8 +553,9 @@ class MacConnectRepository(context: Context) {
 
             override fun onMacConnected(mac: TrustedMacDevice, isUsb: Boolean, peerHost: String) {
                 reconnectBackoffIdx = 0
-                discoveryMonitor.suspendMulticastBrowse()
+                discoveryMonitor.onConnectionStateChanged(connected = true)
                 _trustedMacs.value = identityStore.loadTrustedDevices()
+                v2Bridge.syncTrustedFromIdentityStore()
                 _connectionState.update {
                     it.copy(
                         isConnected = true,
@@ -525,6 +569,7 @@ class MacConnectRepository(context: Context) {
                         lastStatusError = null
                     )
                 }
+                v2Bridge.onConnectionStateChanged(connected = true, activeDeviceId = mac.deviceId)
                 callAndSmsMonitor.currentBatterySnapshot()?.let { bat ->
                     if (_settings.value.batterySyncEnabled) {
                         sessionManager.send(WireProtocol.MessageType.BATTERY_STATUS, bat)
@@ -575,8 +620,9 @@ class MacConnectRepository(context: Context) {
                         connectedMacIds = emptySet()
                     )
                 }
+                v2Bridge.onConnectionStateChanged(connected = false, activeDeviceId = null)
                 v2Bridge.parallelChunkedTransfer.onNetworkDropped()
-                discoveryMonitor.resumeMulticastBrowse()
+                discoveryMonitor.onConnectionStateChanged(connected = false)
             }
 
             override fun onPairingApprovalNeeded(prompt: PendingMacPairingPrompt) {
@@ -676,9 +722,11 @@ class MacConnectRepository(context: Context) {
     }
 
     /**
-     * Starts the Dual-Engine Automatic Reconnect State Machine (`Disconnected -> Probing -> Handshaking -> Connected`):
-     * 1. Listens continuously via NSD (`_droidlink._tcp`) + UDP Subnet Beacon (`47923`).
-     * 2. Simultaneously probes paired Macs' `lastKnownIp:wsPort` on a `2s -> 4s -> 8s` adaptive schedule whenever disconnected.
+     * Starts the Ultra-Low Battery Event-Driven Reconnect State Machine:
+     * 1. Runs 15s burst discovery on launch / pairing / disconnect / network change (`[OPT-4]`).
+     * 2. Probes paired Macs on the `[OPT-6]` schedule `2s → 4s → 8s → 20s → 60s → Passive Standby`,
+     *    then parks cleanly in Passive Standby (`sleepingIdle = true`) with zero background polling
+     *    until woken by network change, discovery beacon, share event, or user interaction.
      */
     fun startEventDrivenEngine() {
         if (!integrityReport.passed) {
@@ -693,15 +741,18 @@ class MacConnectRepository(context: Context) {
         networkMonitor.start()
         bindListenersOnActiveNetwork()
         v2Bridge.start()
+        launchReconnectBackoffLoop()
+    }
 
-        val probeScheduleMs = longArrayOf(2_000L, 4_000L, 8_000L)
-        scope.launch {
+    private var reconnectLoopJob: kotlinx.coroutines.Job? = null
+
+    private fun launchReconnectBackoffLoop() {
+        reconnectLoopJob?.cancel()
+        reconnectLoopJob = scope.launch {
             while (monitoringStarted) {
-                val waitMs = probeScheduleMs[reconnectBackoffIdx.coerceIn(0, probeScheduleMs.lastIndex)]
-                delay(waitMs)
                 if (!_settings.value.autoReconnectEnabled || sessionManager.isConnected) {
                     reconnectBackoffIdx = 0
-                    continue
+                    return@launch
                 }
                 val macs = identityStore.loadTrustedDevices()
                 _trustedMacs.value = macs
@@ -709,21 +760,40 @@ class MacConnectRepository(context: Context) {
                     _connectionState.update {
                         if (!it.isConnected) it.copy(lifecycleState = ConnectionLifecycleState.DISCONNECTED) else it
                     }
-                    continue
+                    return@launch
+                }
+
+                // `[OPT-6]` After 2s -> 4s -> 8s -> 20s -> 60s, enter Passive Standby cleanly
+                if (reconnectBackoffIdx >= RECONNECT_BACKOFF_MS.size) {
+                    _connectionState.update {
+                        if (!it.isConnected) {
+                            it.copy(
+                                lifecycleState = ConnectionLifecycleState.DISCONNECTED,
+                                sleepingIdle = true
+                            )
+                        } else it
+                    }
+                    return@launch
+                }
+
+                val waitMs = RECONNECT_BACKOFF_MS[reconnectBackoffIdx]
+                delay(waitMs)
+                if (!monitoringStarted || !_settings.value.autoReconnectEnabled || sessionManager.isConnected) {
+                    reconnectBackoffIdx = 0
+                    return@launch
                 }
 
                 _connectionState.update {
                     if (!it.isConnected && it.lifecycleState == ConnectionLifecycleState.DISCONNECTED) {
-                        it.copy(lifecycleState = ConnectionLifecycleState.PROBING)
+                        it.copy(lifecycleState = ConnectionLifecycleState.PROBING, sleepingIdle = false)
                     } else it
                 }
 
-                discoveryMonitor.resumeMulticastBrowse()
                 if (!tryAutoConnectDiscoveredMac(_discoveredMacs.value)) {
                     for (mac in macs.take(3)) {
                         sessionManager.tryReconnectTrustedMac(mac, userInitiated = false)
                     }
-                    reconnectBackoffIdx = (reconnectBackoffIdx + 1).coerceAtMost(probeScheduleMs.lastIndex)
+                    reconnectBackoffIdx++
                 }
             }
         }
@@ -731,6 +801,8 @@ class MacConnectRepository(context: Context) {
 
     fun stopEngine() {
         monitoringStarted = false
+        reconnectLoopJob?.cancel()
+        reconnectLoopJob = null
         networkMonitor.stop()
         v2Bridge.stop()
         suspendListenersForIdleSleep()
@@ -775,15 +847,18 @@ class MacConnectRepository(context: Context) {
             bindListenersOnActiveNetwork()
             return
         }
-        discoveryMonitor.resumeMulticastBrowse()
+        discoveryMonitor.triggerBurstDiscovery("wake_reconnect")
         val macs = identityStore.loadTrustedDevices()
         _trustedMacs.value = macs
         if (macs.isNotEmpty()) {
             _connectionState.update {
-                if (!it.isConnected) it.copy(lifecycleState = ConnectionLifecycleState.PROBING) else it
+                if (!it.isConnected) it.copy(lifecycleState = ConnectionLifecycleState.PROBING, sleepingIdle = false) else it
             }
             if (!tryAutoConnectDiscoveredMac(_discoveredMacs.value)) {
                 sessionManager.tryReconnectTrustedMac(macs.first(), userInitiated = false)
+            }
+            if (monitoringStarted) {
+                launchReconnectBackoffLoop()
             }
         }
     }
@@ -803,10 +878,12 @@ class MacConnectRepository(context: Context) {
     }
 
     /**
-     * Cleanly wipes all pinned Mac certificates, force-closes sockets, and restarts discovery & listeners.
+     * Cleanly wipes all pinned Mac certificates across both trust stores (`[FIX-2]`),
+     * force-closes sockets, and restarts discovery & listeners.
      */
     fun resetAndRePairAll() {
         sessionManager.resetAllTrustAndRestart()
+        v2Bridge.clearBothTrustStores()
         _trustedMacs.value = emptyList()
         reconnectBackoffIdx = 0
         discoveryMonitor.start(sessionManager.listeningPort, transferCoordinator.boundPort, browsePeers = true)
@@ -916,16 +993,8 @@ class MacConnectRepository(context: Context) {
     }
 
     fun pairWithQrString(raw: String): Boolean {
-        val parsed = PairingUri.parse(raw)
-        if (parsed != null) {
-            if (!socketsBound) bindListenersOnActiveNetwork()
-            _connectionState.update {
-                it.copy(lastStatusError = null, lifecycleState = ConnectionLifecycleState.HANDSHAKING)
-            }
-            sessionManager.pairViaQrUri(parsed)
-            return true
-        }
-        if (v2Bridge.pairWithCompactQr(raw)) {
+        if (!socketsBound) bindListenersOnActiveNetwork()
+        if (sessionManager.pairViaUnifiedUri(raw)) {
             _connectionState.update {
                 it.copy(lastStatusError = null, lifecycleState = ConnectionLifecycleState.HANDSHAKING)
             }
@@ -958,6 +1027,7 @@ class MacConnectRepository(context: Context) {
         _pendingPairingPrompt.value = null
         sessionManager.respondToPairingPrompt(prompt.promptId, accept)
         _trustedMacs.value = identityStore.loadTrustedDevices()
+        v2Bridge.syncTrustedFromIdentityStore()
     }
 
     fun disconnectCurrentMac() {
@@ -965,7 +1035,9 @@ class MacConnectRepository(context: Context) {
     }
 
     fun revokeTrustedMac(deviceId: String) {
+        v2Bridge.privacyShield.revokeRemoteSession(deviceId, reason = "Revoked from Android")
         sessionManager.revokeAndDisconnect(deviceId)
+        v2Bridge.revokeDeviceFromBothTrustStores(deviceId)
         _trustedMacs.value = identityStore.loadTrustedDevices()
     }
 
@@ -1330,6 +1402,7 @@ class MacConnectRepository(context: Context) {
 
     companion object {
         private const val KEY_LAST_SEEN_VERSION = "last_seen_version"
-        private const val CURRENT_RELEASE_VERSION = "3.0.0"
+        private const val CURRENT_RELEASE_VERSION = "3.1.0"
+        val RECONNECT_BACKOFF_MS: LongArray = longArrayOf(2_000L, 4_000L, 8_000L, 20_000L, 60_000L)
     }
 }

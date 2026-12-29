@@ -158,6 +158,13 @@ class DeviceTrustStore(context: Context) {
         }
     }
 
+    fun clearAll() {
+        synchronized(lock) {
+            _pairedDevices.value = emptyList()
+            persistLocked(emptyList())
+        }
+    }
+
     private fun load() {
         synchronized(lock) {
             val raw = prefs.getString(KEY_PAIRED_LIST, null) ?: return

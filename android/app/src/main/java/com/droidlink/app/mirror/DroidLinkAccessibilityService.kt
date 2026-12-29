@@ -11,6 +11,7 @@ import android.os.Looper
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import com.droidlink.app.productivity.BrowserHandoffUrlGuard
 import com.droidlink.app.protocol.MirrorInputPayload
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -19,10 +20,12 @@ import java.lang.ref.WeakReference
 import kotlin.math.hypot
 
 /**
- * Zero-ADB Remote Control AccessibilityService.
- * Translates normalized pointer, swipe, scroll, keyboard text, and system navigation
- * events from the paired macOS mirror window into native Android gestures and global actions
- * without requiring Developer Options or USB/Wireless Debugging.
+ * Zero-ADB Remote Control AccessibilityService + opt-in v3.1.0 hooks:
+ * - Translates normalized pointer, swipe, scroll, keyboard text, and system navigation
+ *   events from the paired macOS mirror window into native Android gestures and global actions.
+ * - `[FEAT-18]` Reports top-window package changes to Privacy Shield (only when enabled).
+ * - `[FIX-5]` Supports opt-in background clipboard copy trigger on Android 12–15 when enabled.
+ * - `[FEAT-19]` Reads active browser URL bar for 1-tap Browser Tab Handoff (strictly opt-in).
  */
 class DroidLinkAccessibilityService : AccessibilityService() {
 
@@ -37,6 +40,15 @@ class DroidLinkAccessibilityService : AccessibilityService() {
     @Volatile
     private var activeDragStartMs: Long = 0L
 
+    @Volatile
+    private var lastObservedPackage: String? = null
+
+    @Volatile
+    private var lastClipboardTriggerMs: Long = 0L
+
+    @Volatile
+    private var lastObservedUrl: String? = null
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instanceRef = WeakReference(this)
@@ -44,7 +56,47 @@ class DroidLinkAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // No continuous scraping needed; service acts strictly on explicit remote control commands.
+        if (event == null) return
+        val pkg = event.packageName?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+
+        when (event.eventType) {
+            AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> {
+                if (pkg != null && pkg != lastObservedPackage) {
+                    lastObservedPackage = pkg
+                    _foregroundPackage.value = pkg
+                    if (optInPrivacyShieldEnabled) {
+                        onForegroundPackageChanged?.invoke(pkg)
+                    }
+                }
+                if (optInBrowserTabHandoffEnabled && pkg != null && pkg in KNOWN_BROWSER_PACKAGES) {
+                    extractAndNotifyBrowserUrl(pkg)
+                }
+            }
+
+            AccessibilityEvent.TYPE_VIEW_CLICKED -> {
+                if (optInBackgroundClipboardSyncEnabled) {
+                    val label = buildString {
+                        event.text?.forEach { append(it).append(' ') }
+                        event.contentDescription?.let { append(it) }
+                    }.lowercase()
+                    if (label.contains("copy")) {
+                        val now = System.currentTimeMillis()
+                        if (now - lastClipboardTriggerMs >= 600L) {
+                            lastClipboardTriggerMs = now
+                            mainHandler.postDelayed({
+                                onBackgroundClipboardCopyHint?.invoke(pkg)
+                            }, 180L)
+                        }
+                    }
+                }
+            }
+
+            AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> {
+                if (optInBrowserTabHandoffEnabled && pkg != null && pkg in KNOWN_BROWSER_PACKAGES) {
+                    extractAndNotifyBrowserUrl(pkg)
+                }
+            }
+        }
     }
 
     override fun onInterrupt() {
@@ -57,6 +109,30 @@ class DroidLinkAccessibilityService : AccessibilityService() {
         }
         _isConnected.value = false
         super.onDestroy()
+    }
+
+    private fun extractAndNotifyBrowserUrl(packageName: String) {
+        val root = rootInActiveWindow ?: return
+        val urlBarIds = BROWSER_URL_BAR_IDS[packageName] ?: return
+        for (resId in urlBarIds) {
+            val nodes = runCatching { root.findAccessibilityNodeInfosByViewId(resId) }.getOrNull()
+            val candidate = nodes?.firstOrNull()?.text?.toString()?.trim()
+            if (!candidate.isNullOrEmpty()) {
+                val withScheme = if (candidate.startsWith("http://") || candidate.startsWith("https://")) {
+                    candidate
+                } else if (candidate.contains('.') && !candidate.contains(' ')) {
+                    "https://$candidate"
+                } else {
+                    null
+                }
+                val cleanUrl = BrowserHandoffUrlGuard.sanitizeHttpUrl(withScheme)
+                if (cleanUrl != null && cleanUrl != lastObservedUrl) {
+                    lastObservedUrl = cleanUrl
+                    onBrowserUrlObserved?.invoke(cleanUrl, packageName)
+                }
+                return
+            }
+        }
     }
 
     fun executeInput(input: MirrorInputPayload): Boolean {
@@ -219,6 +295,41 @@ class DroidLinkAccessibilityService : AccessibilityService() {
 
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+        private val _foregroundPackage = MutableStateFlow<String?>(null)
+        val foregroundPackage: StateFlow<String?> = _foregroundPackage.asStateFlow()
+
+        @Volatile var optInPrivacyShieldEnabled: Boolean = true
+        @Volatile var optInBackgroundClipboardSyncEnabled: Boolean = false
+        @Volatile var optInBrowserTabHandoffEnabled: Boolean = false
+
+        @Volatile var onForegroundPackageChanged: ((packageName: String) -> Unit)? = null
+        @Volatile var onBackgroundClipboardCopyHint: ((packageName: String?) -> Unit)? = null
+        @Volatile var onBrowserUrlObserved: ((url: String, browserPackage: String) -> Unit)? = null
+
+        private val KNOWN_BROWSER_PACKAGES: Set<String> = setOf(
+            "com.android.chrome",
+            "com.chrome.beta",
+            "com.brave.browser",
+            "org.mozilla.firefox",
+            "com.microsoft.emmx",
+            "com.sec.android.app.sbrowser",
+            "com.opera.browser",
+            "com.vivaldi.browser",
+            "com.duckduckgo.mobile.android"
+        )
+
+        private val BROWSER_URL_BAR_IDS: Map<String, List<String>> = mapOf(
+            "com.android.chrome" to listOf("com.android.chrome:id/url_bar"),
+            "com.chrome.beta" to listOf("com.chrome.beta:id/url_bar"),
+            "com.brave.browser" to listOf("com.brave.browser:id/url_bar"),
+            "org.mozilla.firefox" to listOf("org.mozilla.firefox:id/mozac_browser_toolbar_url_view"),
+            "com.microsoft.emmx" to listOf("com.microsoft.emmx:id/url_bar"),
+            "com.sec.android.app.sbrowser" to listOf("com.sec.android.app.sbrowser:id/location_bar_edit_text"),
+            "com.opera.browser" to listOf("com.opera.browser:id/url_field"),
+            "com.vivaldi.browser" to listOf("com.vivaldi.browser:id/url_bar"),
+            "com.duckduckgo.mobile.android" to listOf("com.duckduckgo.mobile.android:id/omnibarTextInput")
+        )
 
         fun handleMirrorInput(input: MirrorInputPayload): Boolean {
             return instanceRef.get()?.executeInput(input) ?: false

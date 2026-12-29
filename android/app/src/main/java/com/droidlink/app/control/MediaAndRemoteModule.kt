@@ -1,14 +1,21 @@
 package com.droidlink.app.control
 
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.database.ContentObserver
 import android.graphics.Bitmap
 import android.media.AudioManager
 import android.media.MediaMetadata
 import android.media.session.MediaController
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Base64
 import android.view.KeyEvent
 import androidx.compose.foundation.background
@@ -36,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.droidlink.app.communication.DroidLinkNotificationListenerService
 import com.droidlink.app.protocol.DroidLinkFeatureModule
 import com.droidlink.app.protocol.DroidLinkTransportRouter
@@ -48,19 +56,18 @@ import com.droidlink.app.protocol.ProtocolCodec
 import com.droidlink.app.protocol.RawWireEnvelope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 
 /**
- * Android side of Media Control & Presentation Remote:
- * - Streams active media session metadata & playback state to Mac
+ * Android side of Media Control & Presentation Remote (`[OPT-3]`):
+ * - 100% event-driven (zero periodic polling loop): uses [MediaSessionManager.OnActiveSessionsChangedListener],
+ *   per-session [MediaController.Callback], and system volume observer strictly while at least one
+ *   Mac session is connected.
  * - Executes play/pause/next/prev/seek/volume commands from Mac
  * - Sends Presentation Remote slide & laser pointer commands to Mac
  */
@@ -71,8 +78,10 @@ class MediaAndRemoteModule(
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val mediaSessionManager = appContext.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+    private val listenerComponent = ComponentName(appContext, DroidLinkNotificationListenerService::class.java)
 
     override val handledTypes: Set<String> = setOf(
         MessageTypes.MEDIA_COMMAND,
@@ -84,22 +93,112 @@ class MediaAndRemoteModule(
     )
     val presentationState: StateFlow<PresentationStatePayload> = _presentationState.asStateFlow()
 
-    private var pollJob: Job? = null
+    @Volatile
+    var isObserving: Boolean = false
+        private set
+
+    @Volatile
+    private var hasActiveMacSession: Boolean = false
+
+    private val controllerLock = Any()
+    private val attachedControllers = LinkedHashMap<MediaController, MediaController.Callback>()
+    private var activeSessionsListener: MediaSessionManager.OnActiveSessionsChangedListener? = null
+    private var volumeContentObserver: ContentObserver? = null
+    private var volumeBroadcastReceiver: BroadcastReceiver? = null
     private var lastPushedSignature: String? = null
 
-    fun startMediaObserver() {
-        if (pollJob != null) return
-        pollJob = scope.launch {
-            while (isActive) {
-                pushMediaStateIfChanged()
-                delay(1_500)
-            }
+    /**
+     * `[OPT-3]` Gates media & volume observer registration strictly to active Mac connectivity.
+     * Zero listeners or callbacks remain registered while disconnected.
+     */
+    fun onConnectionStateChanged(connected: Boolean) {
+        hasActiveMacSession = connected
+        if (connected) {
+            startMediaObserver()
+        } else {
+            stopMediaObserver()
         }
     }
 
+    fun startMediaObserver() {
+        if (isObserving) return
+        isObserving = true
+
+        // 1. Register active media sessions listener (requires Notification Listener access; fail-safe if absent)
+        val sessionsListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
+            rebindControllerCallbacks(controllers.orEmpty())
+            scheduleStatePush()
+        }
+        activeSessionsListener = sessionsListener
+        runCatching {
+            mediaSessionManager.addOnActiveSessionsChangedListener(
+                sessionsListener,
+                listenerComponent,
+                mainHandler
+            )
+        }
+        val initialControllers = runCatching {
+            mediaSessionManager.getActiveSessions(listenerComponent)
+        }.getOrDefault(emptyList())
+        rebindControllerCallbacks(initialControllers)
+
+        // 2. Register system volume observer + VOLUME_CHANGED broadcast receiver
+        val observer = object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean) {
+                scheduleStatePush()
+            }
+        }
+        volumeContentObserver = observer
+        runCatching {
+            appContext.contentResolver.registerContentObserver(
+                Settings.System.CONTENT_URI,
+                true,
+                observer
+            )
+        }
+
+        val volReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context?, intent: Intent?) {
+                if (intent?.action == VOLUME_CHANGED_ACTION) {
+                    scheduleStatePush()
+                }
+            }
+        }
+        volumeBroadcastReceiver = volReceiver
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                volReceiver,
+                IntentFilter(VOLUME_CHANGED_ACTION),
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        }
+
+        // Push initial snapshot once upon attaching
+        scheduleStatePush(force = true)
+    }
+
     fun stopMediaObserver() {
-        pollJob?.cancel()
-        pollJob = null
+        if (!isObserving) return
+        isObserving = false
+
+        activeSessionsListener?.let { listener ->
+            runCatching { mediaSessionManager.removeOnActiveSessionsChangedListener(listener) }
+        }
+        activeSessionsListener = null
+
+        detachAllControllerCallbacks()
+
+        volumeContentObserver?.let { obs ->
+            runCatching { appContext.contentResolver.unregisterContentObserver(obs) }
+        }
+        volumeContentObserver = null
+
+        volumeBroadcastReceiver?.let { receiver ->
+            runCatching { appContext.unregisterReceiver(receiver) }
+        }
+        volumeBroadcastReceiver = null
+        lastPushedSignature = null
     }
 
     override suspend fun handle(envelope: RawWireEnvelope) {
@@ -129,10 +228,62 @@ class MediaAndRemoteModule(
         }
     }
 
-    // MARK: - Media Session Inspection & Control
+    // MARK: - Event-Driven Media Session Inspection & Control
+
+    private fun rebindControllerCallbacks(controllers: List<MediaController>) {
+        synchronized(controllerLock) {
+            detachAllControllerCallbacksLocked()
+            if (!isObserving) return
+            for (controller in controllers) {
+                val cb = object : MediaController.Callback() {
+                    override fun onPlaybackStateChanged(state: PlaybackState?) {
+                        scheduleStatePush()
+                    }
+
+                    override fun onMetadataChanged(metadata: MediaMetadata?) {
+                        scheduleStatePush()
+                    }
+
+                    override fun onAudioInfoChanged(info: MediaController.PlaybackInfo) {
+                        scheduleStatePush()
+                    }
+
+                    override fun onSessionDestroyed() {
+                        synchronized(controllerLock) {
+                            attachedControllers.remove(controller)
+                        }
+                        scheduleStatePush()
+                    }
+                }
+                runCatching {
+                    controller.registerCallback(cb, mainHandler)
+                    attachedControllers[controller] = cb
+                }
+            }
+        }
+    }
+
+    private fun detachAllControllerCallbacks() {
+        synchronized(controllerLock) {
+            detachAllControllerCallbacksLocked()
+        }
+    }
+
+    private fun detachAllControllerCallbacksLocked() {
+        for ((controller, cb) in attachedControllers) {
+            runCatching { controller.unregisterCallback(cb) }
+        }
+        attachedControllers.clear()
+    }
+
+    private fun scheduleStatePush(force: Boolean = false) {
+        if (!isObserving) return
+        scope.launch {
+            pushMediaStateIfChanged(force = force)
+        }
+    }
 
     private fun getActiveController(): MediaController? {
-        val listenerComponent = ComponentName(appContext, DroidLinkNotificationListenerService::class.java)
         val controllers = runCatching {
             mediaSessionManager.getActiveSessions(listenerComponent)
         }.getOrDefault(emptyList())
@@ -183,7 +334,7 @@ class MediaAndRemoteModule(
         audioManager.dispatchMediaKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, keyCode, 0))
     }
 
-    private suspend fun pushMediaStateIfChanged(force: Boolean = false) {
+    internal suspend fun pushMediaStateIfChanged(force: Boolean = false) {
         val controller = getActiveController()
         val metadata = controller?.metadata
         val playback = controller?.playbackState
@@ -241,6 +392,10 @@ class MediaAndRemoteModule(
         scaled.compress(Bitmap.CompressFormat.JPEG, 75, baos)
         Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP)
     }.getOrNull()
+
+    companion object {
+        private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
+    }
 }
 
 // MARK: - Jetpack Compose Presentation Remote UI

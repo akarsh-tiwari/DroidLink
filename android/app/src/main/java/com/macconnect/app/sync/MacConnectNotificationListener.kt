@@ -7,12 +7,18 @@ import android.content.Intent
 import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
+import com.droidlink.app.communication.NotificationSyncBridge
 import com.macconnect.app.MacConnectApplication
 import com.macconnect.app.protocol.InputGuard
 import com.macconnect.app.protocol.NotificationDismissPayload
 import com.macconnect.app.protocol.NotificationPostPayload
 import java.util.concurrent.ConcurrentHashMap
 
+/**
+ * `[FIX-6]` Unified Notification Listener service forwarding to Protocol V2
+ * [NotificationSyncBridge] (supporting Reply, Mark as Read, Archive, Delete without duplicates),
+ * retaining legacy v1 fallback only when V2 bridge is not attached.
+ */
 class MacConnectNotificationListener : NotificationListenerService() {
 
     private data class CachedReplyAction(
@@ -23,21 +29,34 @@ class MacConnectNotificationListener : NotificationListenerService() {
     override fun onListenerConnected() {
         super.onListenerConnected()
         instance = this
+        NotificationSyncBridge.attachExternalDismissHandler { key ->
+            runCatching { cancelNotification(key) }
+        }
     }
 
     override fun onListenerDisconnected() {
-        if (instance === this) instance = null
+        if (instance === this) {
+            instance = null
+            NotificationSyncBridge.attachExternalDismissHandler(null)
+        }
         replyActionsCache.clear()
         super.onListenerDisconnected()
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         val statusNotif = sbn ?: return
-        val repo = MacConnectApplication.repositoryOrNull() ?: return
-        if (!repo.settings.value.notificationSyncEnabled) return
+        val repo = MacConnectApplication.repositoryOrNull()
+        if (repo != null && !repo.settings.value.notificationSyncEnabled) return
 
+        // [FIX-6] Unify rich inline notification actions (Reply, Mark as Read, Archive) onto Protocol V2
+        if (NotificationSyncBridge.isModuleAttached()) {
+            NotificationSyncBridge.onPosted(statusNotif)
+            return
+        }
+
+        if (repo == null) return
         if (statusNotif.packageName == packageName) return
-        if (!com.droidlink.app.communication.NotificationSyncBridge.isPackageAllowed(statusNotif.packageName)) return
+        if (!NotificationSyncBridge.isPackageAllowed(statusNotif.packageName)) return
         val notif = statusNotif.notification ?: return
         if ((notif.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
         if (statusNotif.isOngoing) return
@@ -84,8 +103,15 @@ class MacConnectNotificationListener : NotificationListenerService() {
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        val key = sbn?.key ?: return
+        val statusNotif = sbn ?: return
+        val key = statusNotif.key
         replyActionsCache.remove(key)
+
+        if (NotificationSyncBridge.isModuleAttached()) {
+            NotificationSyncBridge.onRemoved(statusNotif)
+            return
+        }
+
         val repo = MacConnectApplication.repositoryOrNull() ?: return
         if (repo.settings.value.notificationSyncEnabled) {
             repo.sendNotificationDismissed(NotificationDismissPayload(key))
@@ -105,6 +131,9 @@ class MacConnectNotificationListener : NotificationListenerService() {
         }
 
         fun sendInlineReplyFromMac(context: Context, notifKey: String, replyText: String): Boolean {
+            if (NotificationSyncBridge.executeInlineReply(notifKey, replyText)) {
+                return true
+            }
             val cached = replyActionsCache[notifKey] ?: return false
             return try {
                 val fillIn = Intent().addFlags(Intent.FLAG_RECEIVER_FOREGROUND)

@@ -58,7 +58,14 @@ class CallAndSmsMonitor(
                 temperatureC = tempC,
                 lowBatteryWarning = pct <= 15 && !charging
             )
-            if (payload != lastBatterySent) {
+            // [OPT-6] Debounce strictly to % / charging / full / low-battery transitions (ignore thermal jitter)
+            val prev = lastBatterySent
+            val meaningfulChange = prev == null ||
+                prev.percent != payload.percent ||
+                prev.isCharging != payload.isCharging ||
+                prev.isFull != payload.isFull ||
+                prev.lowBatteryWarning != payload.lowBatteryWarning
+            if (meaningfulChange) {
                 lastBatterySent = payload
                 onBatteryChanged(payload)
             }

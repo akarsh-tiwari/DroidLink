@@ -113,6 +113,21 @@ class ScreenshotAutoPushModule(
     private var observer: ContentObserver? = null
     private var pendingDebounceJob: Job? = null
 
+    val isObserverRegistered: Boolean
+        get() = observer != null
+
+    /**
+     * `[OPT-6]` Registers MediaStore screenshot observer ONLY while connected to a Mac,
+     * eliminating idle MediaStore wakeups when disconnected.
+     */
+    fun onConnectionStateChanged(connected: Boolean) {
+        if (connected && _config.value.enabled) {
+            startMonitoring()
+        } else {
+            stopMonitoring()
+        }
+    }
+
     fun startMonitoring() {
         if (observer != null) return
         val obs = object : ContentObserver(Handler(Looper.getMainLooper())) {

@@ -93,6 +93,27 @@ class LowBatteryCycleMonitor(
 }
 
 /**
+ * `[OPT-6]` Debounces `ACTION_BATTERY_CHANGED` broadcasts strictly to integer `%`,
+ * charging state, and power-save transitions, ignoring noisy thermal jitter.
+ */
+class BatteryChangeDebouncer {
+    private var lastSignature: String? = null
+
+    @Synchronized
+    fun shouldEmit(levelPercent: Int, isCharging: Boolean, isPowerSave: Boolean): Boolean {
+        val sig = "$levelPercent|$isCharging|$isPowerSave"
+        if (sig == lastSignature) return false
+        lastSignature = sig
+        return true
+    }
+
+    @Synchronized
+    fun reset() {
+        lastSignature = null
+    }
+}
+
+/**
  * Monitors Android Battery (%, charging, health, temperature °C, power-save mode, low-battery alerts),
  * Storage Dashboard telemetry (StatFs internal/external + MediaStore photos/media estimate),
  * and bidirectional Do Not Disturb / Focus Mode Sync (#8 & #11).
@@ -134,9 +155,9 @@ class SystemSyncModule(
     val storageStatus: StateFlow<StorageStatusPayload?> = _storageStatus.asStateFlow()
 
     val lowBatteryMonitor = LowBatteryCycleMonitor(_lowBatteryThreshold.value)
+    val batteryDebouncer = BatteryChangeDebouncer()
 
     private var systemReceiver: BroadcastReceiver? = null
-    private var lastBatterySignature: String? = null
     @Volatile
     private var lastRemoteDndAppliedAtMs: Long = 0L
 
@@ -309,9 +330,8 @@ class SystemSyncModule(
             }
         }
 
-        val sig = "$percent|$isCharging|$isPowerSave|${tempC?.toInt()}"
-        if (sig == lastBatterySignature) return
-        lastBatterySignature = sig
+        // [OPT-6] Debounce strictly to % / charging / power-save transitions (zero thermal spam)
+        if (!batteryDebouncer.shouldEmit(percent, isCharging, isPowerSave)) return
 
         val payload = BatteryStatusPayload(
             levelPercent = percent,
