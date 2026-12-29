@@ -285,29 +285,34 @@ private func waitUntilBatch5(_ condition: () -> Bool, timeoutSeconds: Double = 1
 
     // 3. Camera Roll Lazy Preview: thumbnails load without eagerly fetching full-res originals
     let rollList = CameraRollListResponsePayload(
+        requestId: "req-roll-1",
         items: [
             CameraRollMediaItem(
                 mediaId: "media-101",
                 fileName: "IMG_2026.jpg",
                 mimeType: "image/jpeg",
                 sizeBytes: 4_500_000,
+                width: 4032,
+                height: 3024,
                 takenAtMs: 1_750_000_100_000
             )
-        ],
-        totalCount: 1
+        ]
     )
     await module.handle(envelope: try makeBatch5Envelope(type: .cameraRollListResponse, payload: rollList))
     #expect(module.cameraRollItems.count == 1)
     #expect(module.fetchedCameraRollURLs.isEmpty)
 
-    let thumbPayload = CameraRollThumbResponsePayload(thumbnails: [
-        CameraRollThumbItem(
-            mediaId: "media-101",
-            width: 240,
-            height: 180,
-            thumbnailBase64: Data([0xFF, 0xD8, 0xFF, 0xD9]).base64EncodedString()
-        )
-    ])
+    let thumbPayload = CameraRollThumbResponsePayload(
+        requestId: "req-thumb-1",
+        thumbnails: [
+            CameraRollThumbItem(
+                mediaId: "media-101",
+                width: 240,
+                height: 180,
+                thumbnailBase64: Data([0xFF, 0xD8, 0xFF, 0xD9]).base64EncodedString()
+            )
+        ]
+    )
     await module.handle(envelope: try makeBatch5Envelope(type: .cameraRollThumbResponse, payload: thumbPayload))
     #expect(module.cameraRollThumbnails["media-101"] == Data([0xFF, 0xD8, 0xFF, 0xD9]))
     #expect(module.fetchedCameraRollURLs.isEmpty)
@@ -325,7 +330,7 @@ private func waitUntilBatch5(_ condition: () -> Bool, timeoutSeconds: Double = 1
 @Test(.timeLimit(.minutes(1))) func feat2QuickShareSenderEndpointParsingAndLoopbackUkey2Transfer() async throws {
     // 1. Parse Bonjour TXT `n` EndpointInfo base64 payload
     let endpointInfo = EndpointInfo(name: "Pixel 9 Pro", kind: .phone)
-    let encodedN = endpointInfo.encoded.urlSafeBase64()
+    let encodedN = endpointInfo.encoded.urlSafeBase64
     let parsed = try #require(QuickShareNearbyDevice.parseEndpointInfoBase64(encodedN))
     #expect(parsed.name == "Pixel 9 Pro")
     #expect(parsed.kindRaw == EndpointInfo.Kind.phone.rawValue)
@@ -377,7 +382,7 @@ private func waitUntilBatch5(_ condition: () -> Bool, timeoutSeconds: Double = 1
     #expect(fileCount == 1)
     let share = try #require(offeredShare)
     #expect(share.code.count == 4)
-    #expect(share.code.allSatisfy(\.isNumber))
+    #expect(share.code.allSatisfy { $0.isNumber })
     let receivedData = try Data(contentsOf: saveFolder.appendingPathComponent("shared_photo.jpg"))
     #expect(receivedData == sourceBytes)
 }
