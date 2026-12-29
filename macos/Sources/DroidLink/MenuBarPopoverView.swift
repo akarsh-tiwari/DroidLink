@@ -97,6 +97,10 @@ public final class DroidLinkAppState: ObservableObject {
     public let onDeviceOcr: OnDeviceOcrEngine
     public let universalControl: UniversalControlManager
     public let sidecarDisplay: SidecarVirtualDisplayManager
+    public let instantHotspot: InstantHotspotClient
+    public let continuityScanner: ContinuityScannerManager
+    public let callAudioHelper: CallAudioAndHfpHelper
+    public let contextAutomation: ContextAutomationManager
 
     public init(
         localDeviceId: String = UserDefaults.standard.string(forKey: "droidlink.localDeviceId") ?? UUID().uuidString,
@@ -158,6 +162,10 @@ public final class DroidLinkAppState: ObservableObject {
         self.onDeviceOcr = OnDeviceOcrEngine(router: engine)
         self.universalControl = UniversalControlManager(router: engine, arrangedEdge: .right)
         self.sidecarDisplay = SidecarVirtualDisplayManager(router: engine)
+        self.instantHotspot = InstantHotspotClient(router: engine)
+        self.continuityScanner = ContinuityScannerManager(router: engine)
+        self.callAudioHelper = CallAudioAndHfpHelper(router: engine)
+        self.contextAutomation = ContextAutomationManager(router: engine)
 
         self.webCompanion = LocalWebCompanionServer(
             clipboardModule: clipboard,
@@ -244,7 +252,11 @@ public final class DroidLinkAppState: ObservableObject {
             wirelessVfs,
             onDeviceOcr,
             universalControl,
-            sidecarDisplay
+            sidecarDisplay,
+            instantHotspot,
+            continuityScanner,
+            callAudioHelper,
+            contextAutomation
         ].forEach { engine.register(module: $0) }
 
         self.universalControl.targetDeviceIdProvider = { [weak self] in
@@ -259,6 +271,33 @@ public final class DroidLinkAppState: ObservableObject {
         }
         self.sidecarDisplay.targetDeviceIdProvider = { [weak self] in
             self?.effectiveDeviceId
+        }
+        self.continuityScanner.onSendFileForMarkup = { [weak self] fileURL, targetId in
+            self?.sendOrQueueFiles([fileURL], deviceId: targetId)
+        }
+        self.contextAutomation.targetDeviceIdProvider = { [weak self] in
+            self?.effectiveDeviceId
+        }
+        self.contextAutomation.isReverseAudioStreamingProvider = { [weak self] in
+            self?.reverseAudioStreamer.isStreaming ?? false
+        }
+        self.contextAutomation.onSetReverseAudioPausedForCall = { [weak self] paused in
+            self?.reverseAudioStreamer.setMuted(paused)
+        }
+        self.smsAndCall.onCallStateChanged = { [weak self] devId, call in
+            guard let self else { return }
+            _ = self.contextAutomation.handlePhoneCallState(callId: call.callId, state: call.state)
+            if call.state == "idle" || call.state == "disconnected" {
+                self.callAudioHelper.resetForCallEnded()
+                ActiveCallHudPanelController.shared.dismiss()
+            } else {
+                ActiveCallHudPanelController.shared.present(
+                    smsAndCall: self.smsAndCall,
+                    audioHelper: self.callAudioHelper,
+                    deviceId: devId,
+                    peerName: self.trustStore.device(for: devId)?.deviceName ?? "Android Phone"
+                )
+            }
         }
 
         self.selectedDeviceId = trustStore.pairedDevices.first?.deviceId
@@ -275,6 +314,8 @@ public final class DroidLinkAppState: ObservableObject {
         clipboard.startMonitoring()
         systemSync.startMonitoring()
         webCompanion.start()
+        contextAutomation.startObservingConferenceApps()
+        instantHotspot.refreshWifiReachability()
         multiNetwork.refreshLocalInterfaces(publishToPeer: true)
         _ = diagnosticsHealth.refreshPermissionHealth()
     }
@@ -323,11 +364,24 @@ public final class DroidLinkAppState: ObservableObject {
     }
 
     public func toggleInstantHotspot() {
-        instantHotspotRequested.toggle()
-        multiNetwork.refreshLocalInterfaces(publishToPeer: true)
-        lastActionBanner = instantHotspotRequested
-            ? "Instant Hotspot bridge requested on paired phone"
-            : "Instant Hotspot standby"
+        let targetId = effectiveDeviceId
+        let peerName = activeContinuityPeerName ?? "Phone"
+        if instantHotspotRequested {
+            instantHotspotRequested = false
+            instantHotspot.disconnectHotspot(deviceId: targetId)
+            lastActionBanner = "Instant Hotspot standby"
+        } else {
+            instantHotspotRequested = true
+            instantHotspot.requestConnectToHotspot(deviceId: targetId, peerName: peerName, prefer5Ghz: true)
+            multiNetwork.refreshLocalInterfaces(publishToPeer: true)
+            lastActionBanner = "Connecting to \(peerName) Hotspot…"
+        }
+    }
+
+    public func triggerDocumentScanFromPhone() {
+        let targetId = effectiveDeviceId
+        _ = continuityScanner.triggerDocumentScan(deviceId: targetId, outputFormat: "pdf")
+        lastActionBanner = "Scan Document opened on \(activeContinuityPeerName ?? "Phone")"
     }
 
     public func openNativeFilePicker(forDeviceId deviceId: String?) {
@@ -425,6 +479,7 @@ public struct MenuBarPopoverView: View {
     @ObservedObject private var scrcpy: ScrcpyController
     @ObservedObject private var ecoPower: EcoPowerCoordinator
     @ObservedObject private var offlineQueue: OfflineQueueCoordinator
+    @ObservedObject private var instantHotspot: InstantHotspotClient
     @ObservedObject private var themeSettings = ContinuityThemeSettings.shared
 
     private let onOpenDashboard: (DashboardSection?) -> Void
@@ -445,6 +500,7 @@ public struct MenuBarPopoverView: View {
         self.scrcpy = appState.scrcpy
         self.ecoPower = appState.ecoPower
         self.offlineQueue = appState.offlineQueue
+        self.instantHotspot = appState.instantHotspot
         self.onOpenDashboard = onOpenDashboard
         self.onOpenCommandPalette = onOpenCommandPalette
     }
@@ -568,57 +624,74 @@ public struct MenuBarPopoverView: View {
             }
             .accessibilityLabel("Drag and drop files, folders, or APK installers to send to your phone")
 
-            // Instant Hotspot + Continuity Toggles Row
-            HStack(spacing: 8) {
-                Button {
-                    appState.toggleInstantHotspot()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "personalhotspot")
-                            .foregroundStyle(appState.instantHotspotRequested ? ContinuityTheme.emerald : ContinuityTheme.skyBlue)
-                        Text(appState.instantHotspotRequested ? "Hotspot Active" : "Instant Hotspot")
-                            .font(.system(size: 11.5, weight: .semibold))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(appState.instantHotspotRequested ? ContinuityTheme.emerald.opacity(0.15) : ContinuityTheme.elevatedSurface)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(
-                                appState.instantHotspotRequested ? ContinuityTheme.emerald.opacity(0.5) : ContinuityTheme.hairlineBorder,
-                                lineWidth: 1
-                            )
-                    )
-                }
-                .buttonStyle(.plain)
-
-                Button {
-                    let nextProfile: EcoPowerProfile = {
-                        switch ecoPower.selectedProfile {
-                        case .performance: return .balancedAuto
-                        case .balancedAuto: return .ultraEco
-                        case .ultraEco: return .performance
+            // [FEAT-6] 1-Click BLE Instant Hotspot + Continuity Toggles Row
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    let peerHotspot = deviceId.flatMap { instantHotspot.peerStatusByDevice[$0] }
+                    let hotspotTitle = instantHotspot.shouldShowConnectPrompt(for: deviceId)
+                        ? instantHotspot.connectButtonTitle(for: deviceId, fallbackName: device?.deviceName)
+                        : (appState.instantHotspotRequested ? "Hotspot Active" : "Instant Hotspot")
+                    Button {
+                        appState.toggleInstantHotspot()
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "personalhotspot")
+                                .foregroundStyle(appState.instantHotspotRequested ? ContinuityTheme.emerald : ContinuityTheme.skyBlue)
+                            Text(hotspotTitle)
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .lineLimit(1)
+                            if let peerHotspot {
+                                Text("\(peerHotspot.networkType.displayBadge) \(peerHotspot.batteryPercent)%")
+                                    .font(.system(size: 9.5, weight: .bold))
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 1.5)
+                                    .background(Capsule().fill(ContinuityTheme.skyBlue.opacity(0.18)))
+                                    .foregroundStyle(ContinuityTheme.skyBlue)
+                            }
                         }
-                    }()
-                    ecoPower.selectProfile(nextProfile, syncToDeviceId: deviceId)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "leaf.fill")
-                            .foregroundStyle(ContinuityTheme.emerald)
-                        Text(ecoPower.selectedProfile.rawValue)
-                            .font(.system(size: 11, weight: .semibold))
-                            .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 7)
+                        .padding(.horizontal, 8)
+                        .background(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .fill(appState.instantHotspotRequested ? ContinuityTheme.emerald.opacity(0.15) : ContinuityTheme.elevatedSurface)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                .strokeBorder(
+                                    appState.instantHotspotRequested ? ContinuityTheme.emerald.opacity(0.5) : ContinuityTheme.hairlineBorder,
+                                    lineWidth: 1
+                                )
+                        )
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ContinuityTheme.elevatedSurface))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ContinuityTheme.hairlineBorder, lineWidth: 1))
+                    .buttonStyle(.plain)
+
+                    Button {
+                        appState.triggerDocumentScanFromPhone()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "doc.viewfinder.fill")
+                                .foregroundStyle(ContinuityTheme.skyBlue)
+                            Text("Scan")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 7)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ContinuityTheme.elevatedSurface))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ContinuityTheme.hairlineBorder, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Scan Document from Phone")
+                    .accessibilityLabel("Scan Document from Phone")
                 }
-                .buttonStyle(.plain)
-                .help("Cycle Eco Power Profile")
+
+                if let hotspotErr = instantHotspot.lastError, !hotspotErr.isEmpty {
+                    Text(hotspotErr)
+                        .font(.system(size: 10))
+                        .foregroundStyle(ContinuityTheme.amber)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .lineLimit(2)
+                }
             }
 
             // 2x2 AV & Continuity Quick Toggles

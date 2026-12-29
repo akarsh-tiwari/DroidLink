@@ -160,6 +160,22 @@
             android:launchMode="singleTop"
             android:screenOrientation="sensorLandscape" />
 
+        <!-- v3.1.0 Continuity Document Scanner (CameraX Edge-Detection & Multi-Page PDF Export) -->
+        <activity
+            android:name="com.droidlink.app.scanner.DocumentScannerActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:label="@string/doc_scanner_title"
+            android:launchMode="singleTop" />
+
+        <!-- v3.1.0 Continuity Live PDF & Image Markup / Stylus Signature Activity -->
+        <activity
+            android:name="com.droidlink.app.scanner.PdfMarkupActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden"
+            android:exported="false"
+            android:label="@string/pdf_markup_title"
+            android:launchMode="singleTop" />
+
         <service
             android:name=".service.MacConnectService"
             android:enabled="true"

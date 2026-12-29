@@ -62,6 +62,9 @@
 -keep class com.droidlink.app.transfer.** { *; }
 -keep class com.droidlink.app.display.** { *; }
 -keep class com.droidlink.app.input.** { *; }
+-keep class com.droidlink.app.proximity.** { *; }
+-keep class com.droidlink.app.scanner.** { *; }
+-keep class com.droidlink.app.automation.** { *; }
 
 # ------------------------------------------------------------------------------
 # 2. Gson Wire Models (Legacy/Core Compatibility)
@@ -94,6 +97,8 @@
 -keep class com.droidlink.app.transfer.DroidLinkClipboardTileService { *; }
 -keep class com.droidlink.app.control.FindMyPhoneAlertActivity { *; }
 -keep class com.droidlink.app.display.SidecarDisplayActivity { *; }
+-keep class com.droidlink.app.scanner.DocumentScannerActivity { *; }
+-keep class com.droidlink.app.scanner.PdfMarkupActivity { *; }
 -keep class com.droidlink.app.installer.ApkInstallResultReceiver { *; }
 -keep class com.macconnect.app.MacConnectApplication { *; }
 -keep class com.macconnect.app.service.MacConnectService { *; }

@@ -99,6 +99,10 @@ class SmsAndCallModule(
     @Volatile
     var onIncomingSmsObserved: ((sender: String, body: String) -> Unit)? = null
 
+    /** Optional hook forwarding live call state transitions to `[FEAT-15]` Context-Aware Automation. */
+    @Volatile
+    var onCallStateObserved: ((CallStatePayload) -> Unit)? = null
+
     fun setRequireDialConfirmation(enabled: Boolean) {
         _requireDialConfirmation.value = enabled
     }
@@ -981,6 +985,7 @@ class SmsAndCallModule(
     }
 
     private fun emitCallState(payload: CallStatePayload) {
+        onCallStateObserved?.invoke(payload)
         scope.launch {
             router.send(
                 type = MessageTypes.CALL_STATE,

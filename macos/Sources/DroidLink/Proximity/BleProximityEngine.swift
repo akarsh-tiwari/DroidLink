@@ -270,6 +270,7 @@ public final class BleProximityEngine: NSObject, ObservableObject, DroidLinkFeat
 
         lastObservedRssiDbm = rssiDbm
         onVerifiedPeerRssi?(peerId, rssiDbm, Int64(now * 1000.0))
+        onVerifiedPeerDiscovered?(peerId, peerName, matched.peer.certFingerprint)
 
         trackedPeerLastSeen[peerId] = now
         startPruneTimerIfNeeded()

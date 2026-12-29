@@ -3,6 +3,7 @@ package com.macconnect.app.service
 import android.content.Context
 import android.os.Build
 import com.droidlink.app.audio.ReverseAudioPlayer
+import com.droidlink.app.automation.ContextAutomationEngine
 import com.droidlink.app.backup.ScheduledBackupModule
 import com.droidlink.app.communication.NotificationSyncModule
 import com.droidlink.app.communication.SmsAndCallModule
@@ -36,9 +37,11 @@ import com.droidlink.app.protocol.MessageTypes
 import com.droidlink.app.protocol.ProtocolCodec
 import com.droidlink.app.protocol.RawWireEnvelope
 import com.droidlink.app.proximity.BleProximityEngine
+import com.droidlink.app.proximity.InstantHotspotController
 import com.droidlink.app.proximity.ProximityAutoLockModule
 import com.droidlink.app.proximity.ProximityHandoffPayloadDescriptor
 import com.droidlink.app.proximity.ProximityPeerCandidate
+import com.droidlink.app.scanner.DocumentScannerModule
 import com.droidlink.app.security.PrivacyShieldEngine
 import com.droidlink.app.sync.OfflineQueueEngine
 import com.droidlink.app.system.SystemSyncModule
@@ -371,6 +374,49 @@ class DroidLinkV2Bridge(
         macHostsProvider = { resolveMacCandidateHosts() }
     )
 
+    val instantHotspot = InstantHotspotController(
+        context = appContext,
+        localFingerprintProvider = { identityStore.certificateFingerprint },
+        pairedPeersProvider = {
+            identityStore.loadTrustedDevices().map { mac ->
+                ProximityPeerCandidate(
+                    deviceId = mac.deviceId,
+                    displayName = mac.displayLabel,
+                    certFingerprint = mac.certFingerprint
+                )
+            }
+        },
+        router = router,
+        onRequestBleWindow = { durationMs ->
+            bleProximity.requestOnDemandHotspotWindow(durationMs)
+        }
+    )
+
+    val documentScanner = DocumentScannerModule(
+        context = appContext,
+        router = router,
+        onStreamFileToMac = { file, mimeType, targetDeviceId, transferId ->
+            val peer = targetDeviceId.takeIf { it.isNotBlank() }?.let { identityStore.findTrustedById(it) }
+                ?: sessionManager.activeMac
+            val sender = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifEmpty { "Android Phone" }
+            parallelChunkedTransfer.startOutboundFile(
+                file = file,
+                mimeType = mimeType,
+                peerDeviceId = peer?.deviceId.orEmpty(),
+                peerName = peer?.displayLabel ?: "Mac",
+                senderName = sender,
+                existingTransferId = transferId
+            )
+        }
+    )
+
+    val contextAutomation = ContextAutomationEngine(
+        context = appContext,
+        router = router,
+        isAndroidDndActiveProvider = { systemSync.isLocalDndEnabled() },
+        onApplyDnd = { enabled, mode -> systemSync.applyExternalDnd(enabled, mode) }
+    )
+
     private val modules: List<DroidLinkFeatureModule> = listOf(
         notificationSync,
         smsAndCall,
@@ -400,7 +446,10 @@ class DroidLinkV2Bridge(
         wirelessApkInstaller,
         onDeviceOcr,
         universalControlReceiver,
-        sidecarDisplay
+        sidecarDisplay,
+        instantHotspot,
+        documentScanner,
+        contextAutomation
     )
 
     @Volatile
@@ -423,9 +472,18 @@ class DroidLinkV2Bridge(
         smsAndCall.onIncomingSmsObserved = { sender, body ->
             smartOtpAndHandoff.onIncomingSms(sender = sender, body = body)
         }
+        smsAndCall.onCallStateObserved = { call ->
+            contextAutomation.onCallStateObserved(call)
+        }
+        systemSync.onBatteryObserved = { levelPercent, isCharging, isPowerSave ->
+            contextAutomation.onBatteryObserved(levelPercent, isCharging, isPowerSave)
+        }
         bleProximity.onVerifiedPeerRssi = { _, rssiDbm, nowMs ->
             proximityAutoLock.onLocalBleRssiSample(rssiDbm)
             ecoPower.onPeerBleRssiObserved(rssiDbm, nowMs)
+        }
+        bleProximity.onInstantHotspotWindowRequested = {
+            instantHotspot.armOnDemandGattServer()
         }
         DroidLinkAccessibilityService.onForegroundPackageChanged = { pkg ->
             privacyShield.onForegroundPackageChanged(pkg)
@@ -450,6 +508,7 @@ class DroidLinkV2Bridge(
         }
         parallelChunkedTransfer.onInboundFileCompleted = { transferId, file, _ ->
             wirelessApkInstaller.onFileTransferCompleted(transferId, file)
+            documentScanner.registerIncomingMarkupFile(file)
         }
         scope.launch {
             offlineQueue.observePendingCount().collect { count ->
@@ -497,6 +556,7 @@ class DroidLinkV2Bridge(
         sidecarDisplay.stopSession(notifyMac = false)
         reverseAudioPlayer.stopStreaming(notifyMac = false)
         findMyPhone.stopRinging(notifyMac = false)
+        instantHotspot.stopAll()
         bleProximity.stop()
         parallelChunkedTransfer.stopServer()
         reconnectEngine.stop()

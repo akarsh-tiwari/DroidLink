@@ -39,4 +39,14 @@
     <string name="sidecar_hide_hud">Hide Display Controls</string>
     <string name="sidecar_show_hud">Show Display Controls</string>
     <string name="sidecar_disconnect">Disconnect Extended Display</string>
+    <string name="doc_scanner_title">Continuity Document Scanner</string>
+    <string name="doc_scanner_close">Close Document Scanner</string>
+    <string name="doc_scanner_camera_permission_rationale">Camera access is required to scan multi-page documents and stream them securely to your Mac over mTLS.</string>
+    <string name="doc_scanner_grant_camera">Grant Camera Access</string>
+    <string name="doc_scanner_capture_page">Capture Page</string>
+    <string name="doc_scanner_send_to_mac">Send to Mac</string>
+    <string name="pdf_markup_title">Live PDF Markup &amp; Signature</string>
+    <string name="pdf_markup_undo">Undo Last Stroke</string>
+    <string name="pdf_markup_close">Close Markup</string>
+    <string name="pdf_markup_sync_back">Sign &amp; Sync</string>
 </resources>

@@ -157,6 +157,10 @@ class SystemSyncModule(
     val lowBatteryMonitor = LowBatteryCycleMonitor(_lowBatteryThreshold.value)
     val batteryDebouncer = BatteryChangeDebouncer()
 
+    /** Optional hook forwarding debounced battery transitions (`[OPT-6]`) to `[FEAT-15]` Context Automation. */
+    @Volatile
+    var onBatteryObserved: ((levelPercent: Int, isCharging: Boolean, isPowerSave: Boolean) -> Unit)? = null
+
     private var systemReceiver: BroadcastReceiver? = null
     @Volatile
     private var lastRemoteDndAppliedAtMs: Long = 0L
@@ -332,6 +336,7 @@ class SystemSyncModule(
 
         // [OPT-6] Debounce strictly to % / charging / power-save transitions (zero thermal spam)
         if (!batteryDebouncer.shouldEmit(percent, isCharging, isPowerSave)) return
+        onBatteryObserved?.invoke(percent, isCharging, isPowerSave)
 
         val payload = BatteryStatusPayload(
             levelPercent = percent,
@@ -451,6 +456,14 @@ class SystemSyncModule(
             else -> false to "off"
         }
         return DndStatePayload(enabled = enabled, mode = mode, untilTimestamp = null)
+    }
+
+    fun isLocalDndEnabled(): Boolean = readCurrentDndState().enabled
+
+    fun applyExternalDnd(enabled: Boolean, mode: String = "priority"): Boolean {
+        if (!notificationManager.isNotificationPolicyAccessGranted) return false
+        applyAndroidDnd(DndSetPayload(enabled = enabled, mode = if (enabled) mode else "off"))
+        return true
     }
 
     private fun applyAndroidDnd(req: DndSetPayload) {

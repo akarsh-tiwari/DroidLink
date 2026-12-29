@@ -489,6 +489,13 @@ class BleProximityEngine(
     @Volatile
     var onVerifiedPeerRssi: ((peerDeviceId: String, rssiDbm: Int, nowMs: Long) -> Unit)? = null
 
+    /** `[FEAT-6]` Optional hook invoked when on-demand Instant Hotspot GATT boost window activates. */
+    @Volatile
+    var onInstantHotspotWindowRequested: (() -> Unit)? = null
+
+    @Volatile
+    private var instantHotspotConnectable: Boolean = false
+
     private var advertiser: BluetoothLeAdvertiser? = null
     private var scanner: BluetoothLeScanner? = null
     private var rotationJob: Job? = null
@@ -528,6 +535,7 @@ class BleProximityEngine(
         screenOn = isScreenOn
         if (!isScreenOn) {
             boostActive = false
+            instantHotspotConnectable = false
             boostResetJob?.cancel()
             boostResetJob = null
         }
@@ -541,6 +549,7 @@ class BleProximityEngine(
         deepSleep = isDeepSleep
         if (isDeepSleep) {
             boostActive = false
+            instantHotspotConnectable = false
             boostResetJob?.cancel()
             boostResetJob = null
         }
@@ -563,7 +572,22 @@ class BleProximityEngine(
         boostResetJob = scope.launch {
             delay(clampedMs)
             boostActive = false
+            instantHotspotConnectable = false
             applyEffectivePowerMode()
+        }
+    }
+
+    /**
+     * `[FEAT-6]` Opens a bounded connectable BLE GATT advertisement window for Instant Hotspot
+     * without breaking `[OPT-1]` 0% idle duty-cycling.
+     */
+    fun requestOnDemandHotspotWindow(durationMs: Long = 15_000L) {
+        if (deepSleep) return
+        instantHotspotConnectable = true
+        onInstantHotspotWindowRequested?.invoke()
+        promoteHighFrequencyBoost(reason = "instant_hotspot", durationMs = durationMs)
+        if (running) {
+            restartRotatingAdvertisement(_powerMode.value)
         }
     }
 
@@ -683,7 +707,7 @@ class BleProximityEngine(
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(mode.advertiseMode)
             .setTxPowerLevel(mode.txPowerLevel)
-            .setConnectable(false)
+            .setConnectable(instantHotspotConnectable)
             .build()
         val data = AdvertiseData.Builder()
             .addServiceUuid(DroidLinkBleSpec.PARCEL_SERVICE_UUID)

@@ -193,6 +193,10 @@ public final class ReverseAudioStreamer: NSObject, ObservableObject, DroidLinkFe
         }
     }
 
+    public func setMuted(_ muted: Bool) {
+        audioOutputHandler?.setMuted(muted)
+    }
+
     public func handle(envelope: RawWireEnvelope) async {
         switch envelope.type {
         case .reverseAudioStart:

@@ -225,6 +225,10 @@ final class AppState: ObservableObject {
     lazy var onDeviceOcr = OnDeviceOcrEngine(router: v2TransportRouter)
     lazy var universalControl = UniversalControlManager(router: v2TransportRouter)
     lazy var sidecarDisplay = SidecarVirtualDisplayManager(router: v2TransportRouter, keychain: keychain)
+    lazy var instantHotspot = InstantHotspotClient(router: v2TransportRouter)
+    lazy var continuityScanner = ContinuityScannerManager(router: v2TransportRouter)
+    lazy var callAudioHelper = CallAudioAndHfpHelper(router: v2TransportRouter)
+    lazy var contextAutomation = ContextAutomationManager(router: v2TransportRouter)
     lazy var discovery = DroidLinkDiscovery(localDeviceId: keychain.localDeviceId)
 
     var mirroredSerial: String?
@@ -811,6 +815,8 @@ final class AppState: ObservableObject {
         }
         universalControl.stop(notifyPeer: false)
         sidecarDisplay.stopSession(notifyPeer: false)
+        contextAutomation.stopObservingConferenceApps()
+        ActiveCallHudPanelController.shared.dismiss()
         discovery.stop()
         transferEngine.stop()
         sessionManager.stopAndWait()

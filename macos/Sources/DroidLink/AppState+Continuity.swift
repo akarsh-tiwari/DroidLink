@@ -102,6 +102,35 @@ extension AppState {
         sidecarDisplay.targetDeviceIdProvider = { [weak self] in
             self?.activeContinuityDevice?.deviceId
         }
+        continuityScanner.onSendFileForMarkup = { [weak self] url, _ in
+            self?.sendFilesViaContinuity([url])
+        }
+        contextAutomation.targetDeviceIdProvider = { [weak self] in
+            self?.activeContinuityDevice?.deviceId
+        }
+        contextAutomation.isReverseAudioStreamingProvider = { [weak self] in
+            self?.reverseAudioStreamer.isStreaming ?? false
+        }
+        contextAutomation.onSetReverseAudioPausedForCall = { [weak self] paused in
+            self?.reverseAudioStreamer.setMuted(paused)
+        }
+        smsAndCallV2.onCallStateChanged = { [weak self] devId, call in
+            guard let self else { return }
+            _ = self.contextAutomation.handlePhoneCallState(callId: call.callId, state: call.state)
+            if call.state == "idle" || call.state == "disconnected" {
+                self.callAudioHelper.resetForCallEnded()
+                ActiveCallHudPanelController.shared.dismiss()
+            } else {
+                ActiveCallHudPanelController.shared.present(
+                    smsAndCall: self.smsAndCallV2,
+                    audioHelper: self.callAudioHelper,
+                    deviceId: devId,
+                    peerName: self.activeContinuityPeerName ?? "Android Phone"
+                )
+            }
+        }
+        contextAutomation.startObservingConferenceApps()
+        instantHotspot.refreshWifiReachability()
         if bleProximityEnabled {
             bleProximityEngine.start()
         }
@@ -570,6 +599,11 @@ extension AppState {
                         bat,
                         deviceName: s.activeContinuityPeerName ?? "Android Phone"
                     )
+                    _ = s.contextAutomation.ingestPhoneBattery(
+                        levelPercent: payload.percent,
+                        isCharging: payload.isCharging,
+                        deviceName: s.activeContinuityPeerName ?? "Android Phone"
+                    )
                 }
             }
         }
@@ -751,6 +785,18 @@ extension AppState {
                 if s.sidecarDisplay.handledTypes.contains(envelope.type) {
                     await s.sidecarDisplay.handle(envelope: envelope)
                 }
+                if s.instantHotspot.handledTypes.contains(envelope.type) {
+                    await s.instantHotspot.handle(envelope: envelope)
+                }
+                if s.continuityScanner.handledTypes.contains(envelope.type) {
+                    await s.continuityScanner.handle(envelope: envelope)
+                }
+                if s.callAudioHelper.handledTypes.contains(envelope.type) {
+                    await s.callAudioHelper.handle(envelope: envelope)
+                }
+                if s.contextAutomation.handledTypes.contains(envelope.type) {
+                    await s.contextAutomation.handle(envelope: envelope)
+                }
                 if envelope.type == .fsListResponse,
                    let vfsResp = try? envelope.decodePayload(FsListResponsePayload.self),
                    let cont = s.pendingVfsListRequests.removeValue(forKey: vfsResp.requestId) {
@@ -920,6 +966,7 @@ extension AppState {
 
     func handleNetworkPathChanged(_ snapshot: MacNetworkPathMonitor.Snapshot) {
         macRouterIP = MacNetwork.wifiRouterIP()
+        instantHotspot.updateWifiReachability(hasActiveWifi: snapshot.isSatisfied)
         if let primary = snapshot.localIPv4s.first {
             localMacLANIP = primary
         }

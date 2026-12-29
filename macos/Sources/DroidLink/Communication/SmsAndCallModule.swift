@@ -1,3 +1,6 @@
+#if canImport(AppKit)
+import AppKit
+#endif
 import Foundation
 import SwiftUI
 import UserNotifications
@@ -34,6 +37,11 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
     @Published public var confirmBeforeDial: Bool = false
     /// Dual-SIM slot preference (`nil` = default SIM, `0` = SIM 1, `1` = SIM 2).
     @Published public var selectedSimSlot: Int? = nil
+    /// Cached MMS image thumbnail payloads keyed by `messageId` for inline thread previews (`[FEAT-3]`).
+    @Published public private(set) var mmsThumbnailDataByMessageId: [String: Data] = [:]
+
+    /// Hook invoked whenever live call state changes (`ringing` / `offhook` / `idle` / `disconnected`).
+    public var onCallStateChanged: ((_ deviceId: String, _ call: CallStatePayload) -> Void)?
 
     public let handledTypes: Set<MessageType> = [
         .smsThreadsResponse,
@@ -196,6 +204,11 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
         missedCalls.removeAll()
     }
 
+    public func registerMmsThumbnail(_ imageData: Data, forMessageId messageId: String) {
+        guard !imageData.isEmpty else { return }
+        mmsThumbnailDataByMessageId[messageId] = imageData
+    }
+
     // MARK: - DroidLinkFeatureModule
 
     public func handle(envelope: RawWireEnvelope) async {
@@ -261,6 +274,7 @@ public final class SmsAndCallModule: ObservableObject, DroidLinkFeatureModule {
                     )
                 }
             }
+            onCallStateChanged?(devId, call)
 
         case .callMissedAlert:
             guard let missed = try? envelope.decodePayload(CallMissedAlertPayload.self) else { return }
@@ -517,7 +531,23 @@ public struct SmsAndCallView: View {
                                 ForEach(messages) { msg in
                                     HStack {
                                         if !msg.isIncoming { Spacer(minLength: 48) }
-                                        VStack(alignment: .leading, spacing: 2) {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            #if canImport(AppKit)
+                                            if let thumbData = module.mmsThumbnailDataByMessageId[msg.messageId],
+                                               let thumbImage = NSImage(data: thumbData) {
+                                                Image(nsImage: thumbImage)
+                                                    .resizable()
+                                                    .scaledToFill()
+                                                    .frame(maxWidth: 210, maxHeight: 150)
+                                                    .clipShape(RoundedRectangle(cornerRadius: 10))
+                                            } else if msg.isMms && msg.attachmentMimeTypes.contains(where: { $0.hasPrefix("image/") }) {
+                                                Label("MMS Image Attachment", systemImage: "photo.fill")
+                                                    .font(.caption.bold())
+                                                    .padding(.horizontal, 8)
+                                                    .padding(.vertical, 5)
+                                                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.accentColor.opacity(0.18)))
+                                            }
+                                            #endif
                                             Text(msg.body)
                                                 .font(.body)
                                                 .padding(10)
