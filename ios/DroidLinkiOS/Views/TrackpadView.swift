@@ -8,6 +8,7 @@ public struct TrackpadView: View {
     @EnvironmentObject private var manager: IOSConnectionManager
     @State private var keyboardText: String = ""
     @State private var showKeyboardInput: Bool = false
+    @State private var selectedMode: Int = 0 // 0 = Trackpad, 1 = Macro Deck
 
     public init() {}
 
@@ -15,80 +16,92 @@ public struct TrackpadView: View {
         VStack(spacing: 12) {
             statusHeader
 
-            if !manager.trackpad.macAccessibilityGranted {
-                DroidLinkCard(padding: 12) {
-                    Label(
-                        manager.trackpad.guidanceMessage ?? "Grant Accessibility permission to DroidLink in macOS System Settings -> Privacy & Security.",
-                        systemImage: "exclamationmark.triangle.fill"
-                    )
-                    .font(.caption)
-                    .foregroundStyle(DroidLinkTheme.amber)
-                }
-                .padding(.horizontal)
+            Picker("Control Mode", selection: $selectedMode) {
+                Text("Trackpad").tag(0)
+                Text("Macro Deck").tag(1)
             }
+            .pickerStyle(.segmented)
+            .padding(.horizontal)
 
-            shortcutToolbar
+            if selectedMode == 1 {
+                MacroDeckView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                if !manager.trackpad.macAccessibilityGranted {
+                    DroidLinkCard(padding: 12) {
+                        Label(
+                            manager.trackpad.guidanceMessage ?? "Grant Accessibility permission to DroidLink in macOS System Settings -> Privacy & Security.",
+                            systemImage: "exclamationmark.triangle.fill"
+                        )
+                        .font(.caption)
+                        .foregroundStyle(DroidLinkTheme.amber)
+                    }
+                    .padding(.horizontal)
+                }
 
-            if showKeyboardInput {
-                HStack(spacing: 8) {
-                    TextField("Type text to send to Mac...", text: $keyboardText)
-                        .textFieldStyle(.roundedBorder)
-                        .submitLabel(.send)
-                        .onSubmit {
+                shortcutToolbar
+
+                if showKeyboardInput {
+                    HStack(spacing: 8) {
+                        TextField("Type text to send to Mac...", text: $keyboardText)
+                            .textFieldStyle(.roundedBorder)
+                            .submitLabel(.send)
+                            .onSubmit {
+                                sendTypedText()
+                            }
+                        Button("Send") {
                             sendTypedText()
                         }
-                    Button("Send") {
-                        sendTypedText()
+                        .buttonStyle(.borderedProminent)
+                        .tint(DroidLinkTheme.cobalt)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .tint(DroidLinkTheme.cobalt)
+                    .padding(.horizontal)
+                }
+
+                MultiTouchTrackpadSurface(service: manager.trackpad)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 20, style: .continuous)
+                            .strokeBorder(
+                                manager.trackpad.isSessionActive ? DroidLinkTheme.cobalt.opacity(0.5) : Color.primary.opacity(0.1),
+                                lineWidth: 1.5
+                            )
+                    )
+                    .overlay(alignment: .bottom) {
+                        Text("1-finger move/tap • 2-finger scroll/right-click • Pinch to zoom")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.bottom, 10)
+                            .allowsHitTesting(false)
+                    }
+                    .padding(.horizontal)
+
+                HStack(spacing: 12) {
+                    Button {
+                        manager.trackpad.sendLeftClick(clickCount: 1)
+                    } label: {
+                        Text("Left Click")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button {
+                        manager.trackpad.sendRightClick(clickCount: 1)
+                    } label: {
+                        Text("Right Click")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                    .buttonStyle(.bordered)
                 }
                 .padding(.horizontal)
+                .padding(.bottom, 8)
             }
-
-            MultiTouchTrackpadSurface(service: manager.trackpad)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 20, style: .continuous)
-                        .strokeBorder(
-                            manager.trackpad.isSessionActive ? DroidLinkTheme.cobalt.opacity(0.5) : Color.primary.opacity(0.1),
-                            lineWidth: 1.5
-                        )
-                )
-                .overlay(alignment: .bottom) {
-                    Text("1-finger move/tap • 2-finger scroll/right-click • Pinch to zoom")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .padding(.bottom, 10)
-                        .allowsHitTesting(false)
-                }
-                .padding(.horizontal)
-
-            HStack(spacing: 12) {
-                Button {
-                    manager.trackpad.sendLeftClick(clickCount: 1)
-                } label: {
-                    Text("Left Click")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.bordered)
-
-                Button {
-                    manager.trackpad.sendRightClick(clickCount: 1)
-                } label: {
-                    Text("Right Click")
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                }
-                .buttonStyle(.bordered)
-            }
-            .padding(.horizontal)
-            .padding(.bottom, 8)
         }
         .background(Color(.systemGroupedBackground))
-        .navigationTitle("Mac Trackpad")
+        .navigationTitle(selectedMode == 1 ? "Touch Macro Deck" : "Mac Trackpad")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             if manager.isConnected {

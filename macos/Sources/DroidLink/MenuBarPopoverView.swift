@@ -118,6 +118,8 @@ public final class DroidLinkAppState: ObservableObject {
     public let liveDictation: LiveDictationReceiver
     public let biometricAuth: BiometricAuthSocketServer
     public let localIpcBridge: LocalIpcBridgeServer
+    public let quickTogglesStore: MenuBarQuickTogglesStore
+    public let macroDeck: MacroDeckActionExecutor
 
     public init(
         localDeviceId: String = UserDefaults.standard.string(forKey: "droidlink.localDeviceId") ?? UUID().uuidString,
@@ -188,11 +190,19 @@ public final class DroidLinkAppState: ObservableObject {
         self.liveDictation = LiveDictationReceiver()
         self.biometricAuth = BiometricAuthSocketServer(router: engine)
         self.localIpcBridge = LocalIpcBridgeServer(router: engine)
+        self.quickTogglesStore = MenuBarQuickTogglesStore()
+        self.macroDeck = MacroDeckActionExecutor(router: engine)
+
+        let shield = self.privacyShield
+        self.multiNetwork.lanOnlyStrictModeProvider = { [weak shield] in
+            shield?.isLanOnlyStrictModeActive ?? false
+        }
 
         self.webCompanion = LocalWebCompanionServer(
             clipboardModule: clipboard,
             fileSyncModule: fileSync,
             quickNotesModule: quickNotes,
+            mediaModule: mediaAndRemote,
             androidDevicesProvider: {
                 trustStore.pairedDevices.map(\.deviceId)
             }
@@ -282,8 +292,32 @@ public final class DroidLinkAppState: ObservableObject {
             webcamLiveControl,
             liveDictation,
             biometricAuth,
-            localIpcBridge
+            localIpcBridge,
+            macroDeck
         ].forEach { engine.register(module: $0) }
+
+        self.macroDeck.onToggleVirtualCam = { [weak self] in
+            guard let self else { return false }
+            if self.avBridge.isStreaming {
+                self.avBridge.stopStream(deviceId: self.effectiveDeviceId)
+                return false
+            } else if let devId = self.effectiveDeviceId {
+                self.avBridge.startStream(deviceId: devId)
+                return true
+            }
+            return false
+        }
+        self.macroDeck.onMediaCommand = { [weak self] command in
+            guard let self else { return false }
+            switch command {
+            case "play_pause": self.mediaAndRemote.togglePlayPause(deviceId: self.effectiveDeviceId)
+            default: self.mediaAndRemote.sendMediaCommand(deviceId: self.effectiveDeviceId, command: command)
+            }
+            return true
+        }
+        self.macroDeck.onScreenshotCaptured = { [weak self] fileURL, targetId in
+            self?.sendOrQueueFiles([fileURL], deviceId: targetId)
+        }
 
         self.universalControl.targetDeviceIdProvider = { [weak self] in
             self?.effectiveDeviceId
@@ -680,12 +714,14 @@ public struct MenuBarPopoverView: View {
     @ObservedObject private var ecoPower: EcoPowerCoordinator
     @ObservedObject private var offlineQueue: OfflineQueueCoordinator
     @ObservedObject private var instantHotspot: InstantHotspotClient
+    @ObservedObject private var quickTogglesStore: MenuBarQuickTogglesStore
     @ObservedObject private var themeSettings = ContinuityThemeSettings.shared
 
     private let onOpenDashboard: (DashboardSection?) -> Void
     private let onOpenCommandPalette: () -> Void
 
     @State private var isDropTargeted: Bool = false
+    @State private var isCustomizingQuickToggles: Bool = false
 
     public init(
         appState: DroidLinkAppState,
@@ -701,6 +737,7 @@ public struct MenuBarPopoverView: View {
         self.ecoPower = appState.ecoPower
         self.offlineQueue = appState.offlineQueue
         self.instantHotspot = appState.instantHotspot
+        self.quickTogglesStore = appState.quickTogglesStore
         self.onOpenDashboard = onOpenDashboard
         self.onOpenCommandPalette = onOpenCommandPalette
     }
@@ -894,65 +931,38 @@ public struct MenuBarPopoverView: View {
                 }
             }
 
-            // 2x2 AV & Continuity Quick Toggles
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
-                quickActionTile(
-                    title: (appState.zeroAdbMirror.isStreaming || scrcpy.isRunning) ? "Stop Mirror" : "Mirror Screen",
-                    subtitle: appState.privacyShield.mirrorPrivacyBlackoutActive ? "Privacy Shield On" : "Zero-ADB mTLS",
-                    icon: "iphone.and.arrow.forward",
-                    tint: (appState.zeroAdbMirror.isStreaming || scrcpy.isRunning) ? ContinuityTheme.emerald : ContinuityTheme.skyBlue
-                ) {
-                    if appState.zeroAdbMirror.isStreaming {
-                        appState.zeroAdbMirror.stopMirrorSession()
-                    } else if scrcpy.isRunning {
-                        scrcpy.stopMirroring()
-                    } else if let deviceId {
-                        appState.zeroAdbMirror.startMirrorSession(deviceId: deviceId)
-                    } else {
-                        onOpenDashboard(.mediaAndRemote)
-                    }
-                }
-
-                quickActionTile(
-                    title: appState.reverseAudioStreamer.isStreaming ? "Stop Audio" : "Reverse Audio",
-                    subtitle: appState.reverseAudioStreamer.isStreaming ? "Streaming Opus" : "Mac → Phone",
-                    icon: "headphones",
-                    tint: appState.reverseAudioStreamer.isStreaming ? ContinuityTheme.emerald : ContinuityTheme.skyBlue
-                ) {
-                    if appState.reverseAudioStreamer.isStreaming {
-                        appState.reverseAudioStreamer.stopStreaming()
-                    } else {
-                        let host = device?.lastKnownIp ?? ""
-                        Task {
-                            await appState.reverseAudioStreamer.startStreaming(
-                                targetHost: host,
-                                peerDeviceId: deviceId
-                            )
+            // [FEAT-13] Customizable Menu Bar Quick Toggles
+            VStack(spacing: 6) {
+                HStack {
+                    Text("Quick Toggles")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(ContinuityTheme.subtleText)
+                    Spacer()
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) {
+                            isCustomizingQuickToggles.toggle()
                         }
+                    } label: {
+                        Label(
+                            isCustomizingQuickToggles ? "Done" : "Customize",
+                            systemImage: isCustomizingQuickToggles ? "checkmark" : "slider.horizontal.3"
+                        )
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(ContinuityTheme.skyBlue)
                     }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Customize Menu Bar Quick Toggles")
                 }
 
-                quickActionTile(
-                    title: "Auto-Lock",
-                    subtitle: appState.proximityAutoLock.policy.autoLockEnabled ? "BLE Armed" : "Standby",
-                    icon: "lock.shield.fill",
-                    tint: appState.proximityAutoLock.policy.autoLockEnabled ? ContinuityTheme.emerald : .secondary
-                ) {
-                    var next = appState.proximityAutoLock.policy
-                    next.autoLockEnabled.toggle()
-                    appState.proximityAutoLock.policy = next
-                }
-
-                quickActionTile(
-                    title: isRinging ? "Stop Alarm" : "Find Phone",
-                    subtitle: isRinging ? "Ringing now" : "Override Silent",
-                    icon: "bell.and.waves.left.and.right.fill",
-                    tint: isRinging ? ContinuityTheme.crimson : ContinuityTheme.amber
-                ) {
-                    if isRinging {
-                        findMyPhone.stopRinging(deviceId: deviceId)
-                    } else {
-                        findMyPhone.ringPhone(deviceId: deviceId)
+                if isCustomizingQuickToggles {
+                    MenuBarQuickTogglesCustomizeView(store: quickTogglesStore) {
+                        isCustomizingQuickToggles = false
+                    }
+                } else {
+                    LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                        ForEach(quickTogglesStore.visibleEntries) { entry in
+                            configuredQuickToggleTile(kind: entry.kind, deviceId: deviceId, device: device, isRinging: isRinging)
+                        }
                     }
                 }
             }
@@ -1045,6 +1055,118 @@ public struct MenuBarPopoverView: View {
         }
         .frame(width: 40, height: 40)
         .accessibilityLabel(battery.map { "Phone battery \($0.levelPercent) percent" } ?? "Phone battery unavailable")
+    }
+
+    @ViewBuilder
+    private func configuredQuickToggleTile(
+        kind: MenuBarQuickToggleKind,
+        deviceId: String?,
+        device: PairedDeviceRecord?,
+        isRinging: Bool
+    ) -> some View {
+        switch kind {
+        case .clipboardPush:
+            quickActionTile(
+                title: "Clipboard Push",
+                subtitle: "Mac → Phone",
+                icon: kind.symbolName,
+                tint: ContinuityTheme.skyBlue
+            ) {
+                if let text = NSPasteboard.general.string(forType: .string), !text.isEmpty {
+                    let entry = ClipboardPushPayload(mimeType: "text/plain", text: text, sourceApp: "Menu Bar")
+                    appState.clipboard.copyItemToMacClipboard(entry, alsoPushToPhone: true)
+                    appState.lastActionBanner = "Pushed Mac clipboard to phone"
+                } else {
+                    appState.lastActionBanner = "Mac clipboard is empty"
+                }
+            }
+
+        case .dndSync:
+            let phoneDnd = deviceId.flatMap { systemSync.phoneDndByDevice[$0]?.enabled } ?? false
+            quickActionTile(
+                title: phoneDnd ? "DND Active" : "DND Sync",
+                subtitle: phoneDnd ? "Tap to disable" : "Sync Focus",
+                icon: kind.symbolName,
+                tint: phoneDnd ? ContinuityTheme.violet : ContinuityTheme.skyBlue
+            ) {
+                systemSync.setPhoneDnd(deviceId: deviceId, enabled: !phoneDnd)
+                appState.lastActionBanner = !phoneDnd ? "Enabled DND on phone" : "Disabled DND on phone"
+            }
+
+        case .reverseAudio:
+            quickActionTile(
+                title: appState.reverseAudioStreamer.isStreaming ? "Stop Audio" : "Reverse Audio",
+                subtitle: appState.reverseAudioStreamer.isStreaming ? "Streaming Opus" : "Mac → Phone",
+                icon: kind.symbolName,
+                tint: appState.reverseAudioStreamer.isStreaming ? ContinuityTheme.emerald : ContinuityTheme.skyBlue
+            ) {
+                if appState.reverseAudioStreamer.isStreaming {
+                    appState.reverseAudioStreamer.stopStreaming()
+                } else {
+                    let host = device?.lastKnownIp ?? ""
+                    Task {
+                        await appState.reverseAudioStreamer.startStreaming(
+                            targetHost: host,
+                            peerDeviceId: deviceId
+                        )
+                    }
+                }
+            }
+
+        case .virtualCam:
+            quickActionTile(
+                title: appState.avBridge.isStreaming ? "Stop Cam" : "Virtual Cam",
+                subtitle: appState.avBridge.isStreaming ? "Camera Live" : "Phone Webcam",
+                icon: kind.symbolName,
+                tint: appState.avBridge.isStreaming ? ContinuityTheme.emerald : ContinuityTheme.skyBlue
+            ) {
+                if appState.avBridge.isStreaming {
+                    appState.avBridge.stopStream(deviceId: deviceId)
+                } else if let deviceId {
+                    appState.avBridge.startStream(deviceId: deviceId)
+                } else {
+                    onOpenDashboard(.mediaAndRemote)
+                }
+            }
+
+        case .instantHotspot:
+            quickActionTile(
+                title: appState.instantHotspotRequested ? "Hotspot Active" : "Instant Hotspot",
+                subtitle: appState.instantHotspotRequested ? "Connected" : "BLE 1-Click",
+                icon: kind.symbolName,
+                tint: appState.instantHotspotRequested ? ContinuityTheme.emerald : ContinuityTheme.skyBlue
+            ) {
+                appState.toggleInstantHotspot()
+            }
+
+        case .ecoProfile:
+            let allProfiles = EcoPowerProfile.allCases
+            let currentIdx = allProfiles.firstIndex(of: ecoPower.selectedProfile) ?? 0
+            let nextProfile = allProfiles[(currentIdx + 1) % allProfiles.count]
+            quickActionTile(
+                title: "Eco Profile",
+                subtitle: ecoPower.selectedProfile.rawValue.replacingOccurrences(of: "_", with: " ").capitalized,
+                icon: kind.symbolName,
+                tint: ContinuityTheme.emerald
+            ) {
+                ecoPower.selectProfile(nextProfile, syncToDeviceId: deviceId)
+                appState.lastActionBanner = "Eco Profile: \(nextProfile.rawValue.replacingOccurrences(of: "_", with: " ").capitalized)"
+            }
+
+        case .lockOrRingPhone:
+            quickActionTile(
+                title: isRinging ? "Stop Alarm" : "Ring Phone",
+                subtitle: isRinging ? "Ringing now" : "Override Silent",
+                icon: kind.symbolName,
+                tint: isRinging ? ContinuityTheme.crimson : ContinuityTheme.amber
+            ) {
+                if isRinging {
+                    findMyPhone.stopRinging(deviceId: deviceId)
+                } else {
+                    findMyPhone.ringPhone(deviceId: deviceId)
+                }
+            }
+        }
     }
 
     @ViewBuilder

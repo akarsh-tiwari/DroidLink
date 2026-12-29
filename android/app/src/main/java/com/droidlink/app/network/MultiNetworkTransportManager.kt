@@ -98,7 +98,8 @@ data class MultiNetworkUiState(
  */
 class MultiNetworkTransportManager(
     context: Context,
-    private val router: DroidLinkTransportRouter? = null
+    private val router: DroidLinkTransportRouter? = null,
+    var lanOnlyStrictModeProvider: () -> Boolean = { false }
 ) : DroidLinkFeatureModule {
 
     private val appContext = context.applicationContext
@@ -117,26 +118,37 @@ class MultiNetworkTransportManager(
     private var p2pUdpSocket: DatagramSocket? = null
 
     fun refreshLocalInterfaces(publishToPeer: Boolean = true) {
-        val discovered = scanNetworkInterfaces()
+        val strictLanOnly = lanOnlyStrictModeProvider()
+        val discovered = scanNetworkInterfaces().filter { ep ->
+            VpnPeerEndpointResolver.evaluateEndpoint(
+                host = ep.host,
+                port = ep.port,
+                interfaceName = ep.interfaceName,
+                explicitMode = ep.mode,
+                lanOnlyStrictMode = strictLanOnly
+            ).allowed
+        }
         val usb = discovered.firstOrNull { it.mode == ZeroDevTransportMode.USB_TETHERING.wireId }
         val wifi = discovered.firstOrNull {
             it.mode == ZeroDevTransportMode.WIFI_LAN_OR_HOTSPOT.wireId || it.mode == "hotspot"
         }
-        val vpn = discovered.firstOrNull { it.mode == ZeroDevTransportMode.MESH_VPN.wireId }
+        val vpn = if (strictLanOnly) null else discovered.firstOrNull { it.mode == ZeroDevTransportMode.MESH_VPN.wireId }
 
         val current = _state.value
         val combined = buildList {
             addAll(discovered)
-            current.stunReflexive?.let { stun ->
-                add(
-                    NetworkEndpointDescriptor(
-                        mode = ZeroDevTransportMode.P2P_WEBRTC_ICE.wireId,
-                        host = stun.ip,
-                        port = stun.port,
-                        priority = ZeroDevTransportMode.P2P_WEBRTC_ICE.priority,
-                        interfaceName = "stun-udp"
+            if (!strictLanOnly) {
+                current.stunReflexive?.let { stun ->
+                    add(
+                        NetworkEndpointDescriptor(
+                            mode = ZeroDevTransportMode.P2P_WEBRTC_ICE.wireId,
+                            host = stun.ip,
+                            port = stun.port,
+                            priority = ZeroDevTransportMode.P2P_WEBRTC_ICE.priority,
+                            interfaceName = "stun-udp"
+                        )
                     )
-                )
+                }
             }
         }.sortedBy { it.priority }
 
@@ -282,6 +294,14 @@ class MultiNetworkTransportManager(
         stunHost: String = DEFAULT_STUN_HOST,
         stunPort: Int = DEFAULT_STUN_PORT
     ) {
+        if (lanOnlyStrictModeProvider()) {
+            _state.value = _state.value.copy(
+                stunReflexive = null,
+                p2pHolePunchReady = false,
+                statusDetail = "Direct VPN & P2P STUN disabled while LAN-Only Strict Mode is enabled"
+            )
+            return
+        }
         scope.launch {
             val reflexive = discoverStunReflexiveAddress(stunHost, stunPort)
             if (reflexive != null) {
@@ -304,12 +324,15 @@ class MultiNetworkTransportManager(
      * Returns deduplicated Mac host IPs ranked strictly by Zero-Dev transport priority:
      * 1. USB Tethering (10)
      * 2. Direct Wi-Fi / Hotspot (20)
-     * 3. Mesh VPN — Tailscale / WireGuard (30)
-     * 4. P2P STUN / ICE Reflexive (40)
+     * 3. Mesh VPN — Tailscale / WireGuard (30) [only when lanOnlyStrictMode == false]
+     * 4. P2P STUN / ICE Reflexive (40) [only when lanOnlyStrictMode == false]
      * followed by any caller-supplied fallback hosts (e.g., mDNS/cached Mac IP).
      */
-    fun rankedPeerHosts(fallbackHosts: List<String> = emptyList()): List<String> {
-        return rankCandidateHosts(_state.value.peerEndpoints, fallbackHosts)
+    fun rankedPeerHosts(
+        fallbackHosts: List<String> = emptyList(),
+        lanOnlyStrictMode: Boolean = lanOnlyStrictModeProvider()
+    ): List<String> {
+        return rankCandidateHosts(_state.value.peerEndpoints, fallbackHosts, lanOnlyStrictMode)
     }
 
     override suspend fun handle(envelope: RawWireEnvelope) {
@@ -328,6 +351,7 @@ class MultiNetworkTransportManager(
             }
 
             MessageTypes.P2P_ICE_SIGNAL -> {
+                if (lanOnlyStrictModeProvider()) return
                 val signal = runCatching {
                     ProtocolCodec.decodePayload(envelope, P2pIceSignalPayload.serializer())
                 }.getOrNull() ?: return
@@ -537,13 +561,15 @@ class MultiNetworkTransportManager(
          */
         fun rankCandidateHosts(
             peerEndpoints: List<NetworkEndpointDescriptor>,
-            fallbackHosts: List<String> = emptyList()
+            fallbackHosts: List<String> = emptyList(),
+            lanOnlyStrictMode: Boolean = false
         ): List<String> {
-            val ranked = peerEndpoints
-                .filter { it.host.isNotBlank() && it.host != "127.0.0.1" }
-                .sortedWith(compareBy<NetworkEndpointDescriptor> { ZeroDevTransportMode.fromWireId(it.mode).priority }.thenBy { it.priority })
-                .map { it.host }
-            return (ranked + fallbackHosts.filter { it.isNotBlank() && it != "127.0.0.1" }).distinct()
+            val resolved = VpnPeerEndpointResolver.resolvePrioritizedEndpoints(
+                endpoints = peerEndpoints.filter { it.host.isNotBlank() && it.host != "127.0.0.1" },
+                fallbackHosts = fallbackHosts.filter { it.isNotBlank() && it != "127.0.0.1" },
+                lanOnlyStrictMode = lanOnlyStrictMode
+            )
+            return resolved.map { it.host }.distinct()
         }
 
         /**

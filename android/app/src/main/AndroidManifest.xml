@@ -261,6 +261,67 @@
             </intent-filter>
         </service>
 
+        <!-- [FEAT-13] Quick Settings Tiles Suite v3.1 -->
+        <service
+            android:name="com.droidlink.app.tiles.SendClipboardTileService"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_clipboard"
+            android:label="@string/tile_send_clipboard_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.TileService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name="com.droidlink.app.tiles.LockMacTileService"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_lock_mac"
+            android:label="@string/tile_lock_mac_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.TileService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name="com.droidlink.app.tiles.ScreenMirrorTileService"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_screen_mirror"
+            android:label="@string/tile_screen_mirror_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.TileService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name="com.droidlink.app.tiles.VirtualWebcamTileService"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_virtual_webcam"
+            android:label="@string/tile_virtual_webcam_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.TileService" />
+            </intent-filter>
+        </service>
+
+        <service
+            android:name="com.droidlink.app.tiles.RingMyMacTileService"
+            android:enabled="true"
+            android:exported="true"
+            android:icon="@drawable/ic_tile_ring_mac"
+            android:label="@string/tile_ring_mac_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.TileService" />
+            </intent-filter>
+        </service>
+
         <receiver
             android:name=".sync.SmsReceiver"
             android:enabled="true"

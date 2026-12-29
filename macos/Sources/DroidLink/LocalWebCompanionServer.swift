@@ -29,18 +29,29 @@ public final class LocalWebCompanionServer: ObservableObject {
     @Published public private(set) var sharedFiles: [SharedWebFileItem] = []
     @Published public private(set) var receivedFromIPhoneCount: Int = 0
     @Published public private(set) var connectedWebSocketClients: Int = 0
+    @Published public private(set) var guestDropStatus: GuestDropPublicStatus = GuestDropPublicStatus(
+        active: false,
+        remainingSeconds: 0,
+        expiresAtEpochMs: nil,
+        maxUploadBytes: GuestDropSessionManager.defaultMaxUploadBytes,
+        uploadedFileCount: 0
+    )
 
     nonisolated public static let webPort: UInt16 = 47980
     nonisolated private static let maxHeaderBytes = 64 * 1024
     nonisolated private static let maxApiJsonBodyBytes = 2 * 1024 * 1024
     nonisolated private static let streamChunkSize = 65_536
 
+    public let guestDrop: GuestDropSessionManager
+
     private let macName: String
     private let downloadsDir: URL
     private let sharedDir: URL
+    private let guestDropDir: URL
     private weak var clipboardModule: ClipboardHistoryModule?
     private weak var fileSyncModule: FileAndFolderSyncModule?
     private weak var quickNotesModule: QuickNotesModule?
+    private weak var mediaModule: MediaAndRemoteModule?
     private var androidDevicesProvider: (() -> [String])?
     private var listener: NWListener?
     private let serverQueue = DispatchQueue(label: "com.droidlink.macos.webcompanion", qos: .userInitiated)
@@ -59,21 +70,35 @@ public final class LocalWebCompanionServer: ObservableObject {
         clipboardModule: ClipboardHistoryModule? = nil,
         fileSyncModule: FileAndFolderSyncModule? = nil,
         quickNotesModule: QuickNotesModule? = nil,
+        mediaModule: MediaAndRemoteModule? = nil,
+        guestDropManager: GuestDropSessionManager? = nil,
         androidDevicesProvider: (() -> [String])? = nil
     ) {
         self.macName = macName
         self.clipboardModule = clipboardModule
         self.fileSyncModule = fileSyncModule
         self.quickNotesModule = quickNotesModule
+        self.mediaModule = mediaModule
+        self.guestDrop = guestDropManager ?? GuestDropSessionManager()
         self.androidDevicesProvider = androidDevicesProvider
 
         let home = FileManager.default.homeDirectoryForCurrentUser
         self.downloadsDir = home.appendingPathComponent("Downloads/DroidLink/iPhone", isDirectory: true)
         self.sharedDir = home.appendingPathComponent("Downloads/DroidLink/SharedForIPhone", isDirectory: true)
+        self.guestDropDir = home.appendingPathComponent("Downloads/DroidLink/GuestDrop", isDirectory: true)
         try? FileManager.default.createDirectory(at: downloadsDir, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: sharedDir, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: guestDropDir, withIntermediateDirectories: true)
 
         self.cachedHtml = Self.loadCompanionHtml()
+        self.guestDropStatus = self.guestDrop.publicStatus()
+        self.guestDrop.onSessionChanged = { [weak self] status in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.guestDropStatus = status
+                self.broadcastLiveStatus(event: "guest_drop_updated")
+            }
+        }
         rotateSessionCredentials(refreshQr: false)
         refreshSharedFilesList()
     }
@@ -317,8 +342,8 @@ public final class LocalWebCompanionServer: ObservableObject {
             return
         }
 
-        // Streaming upload directly to disk (POST /api/upload) — zero full-file RAM buffering
-        if method == "POST" && rawPath == "/api/upload" {
+        // Streaming upload directly to disk (POST /api/upload or POST /api/files/upload)
+        if method == "POST" && (rawPath == "/api/upload" || rawPath == "/api/files/upload") {
             guard isAuthorized(headers: headers, queryParams: queryParams) else {
                 sendJsonError(connection: connection, status: "401 Unauthorized", message: "Session PIN or QR token required")
                 return
@@ -335,6 +360,42 @@ public final class LocalWebCompanionServer: ObservableObject {
                 connection: connection
             )
             return
+        }
+
+        // [FEAT-21] Guest Drop streaming upload (POST /api/guest/upload) with strict size & path-traversal guards
+        if method == "POST" && rawPath == "/api/guest/upload" {
+            let token = Self.extractBearerOrQueryToken(headers: headers, queryParams: queryParams)
+            guard guestDrop.isValidGuestToken(token) else {
+                sendJsonError(connection: connection, status: "401 Unauthorized", message: "Valid Guest Drop session token required")
+                return
+            }
+            let contentLength = Int64(headers["content-length"] ?? "") ?? -1
+            guard contentLength >= 0 else {
+                sendJsonError(connection: connection, status: "411 Length Required", message: "Content-Length header is required")
+                return
+            }
+            let rawName = (headers["x-file-name"] ?? queryParams["name"] ?? "guest_upload.bin")
+                .removingPercentEncoding ?? "guest_upload.bin"
+            switch guestDrop.validateGuestUpload(
+                requestedFilename: rawName,
+                contentLength: contentLength,
+                rootDirectory: guestDropDir
+            ) {
+            case .rejected(let code, let reason):
+                let statusStr = code == 413 ? "413 Payload Too Large" : (code == 403 ? "403 Forbidden" : "400 Bad Request")
+                sendJsonError(connection: connection, status: statusStr, message: reason)
+                return
+            case .allowed(let destURL, let safeName):
+                handleConfinedStreamingUpload(
+                    destURL: destURL,
+                    safeName: safeName,
+                    contentLength: contentLength,
+                    initialBody: initialBody,
+                    connection: connection,
+                    isGuestDrop: true
+                )
+                return
+            }
         }
 
         // Small JSON / static HTTP routes
@@ -445,10 +506,14 @@ public final class LocalWebCompanionServer: ObservableObject {
         safeName: String,
         forwardAndroid: Bool,
         writtenSoFar: Int64,
-        totalExpected: Int64
+        totalExpected: Int64,
+        isGuestDrop: Bool = false
     ) {
         if writtenSoFar >= totalExpected {
             try? fileHandle.close()
+            if isGuestDrop {
+                guestDrop.recordCompletedUpload()
+            }
             struct UploadResponse: Codable {
                 let ok: Bool
                 let fileName: String
@@ -459,11 +524,15 @@ public final class LocalWebCompanionServer: ObservableObject {
             sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
 
             Task { @MainActor in
-                self.receivedFromIPhoneCount += 1
-                if forwardAndroid, let firstAndroid = self.androidDevicesProvider?().first {
-                    self.fileSyncModule?.sendFiles([destURL], toDeviceId: firstAndroid)
+                if isGuestDrop {
+                    self.guestDropStatus = self.guestDrop.publicStatus()
+                } else {
+                    self.receivedFromIPhoneCount += 1
+                    if forwardAndroid, let firstAndroid = self.androidDevicesProvider?().first {
+                        self.fileSyncModule?.sendFiles([destURL], toDeviceId: firstAndroid)
+                    }
                 }
-                self.broadcastLiveStatus(event: "upload_complete")
+                self.broadcastLiveStatus(event: isGuestDrop ? "guest_upload_complete" : "upload_complete")
             }
             return
         }
@@ -508,7 +577,8 @@ public final class LocalWebCompanionServer: ObservableObject {
                 safeName: safeName,
                 forwardAndroid: forwardAndroid,
                 writtenSoFar: nextWritten,
-                totalExpected: totalExpected
+                totalExpected: totalExpected,
+                isGuestDrop: isGuestDrop
             )
         }
     }
@@ -544,7 +614,104 @@ public final class LocalWebCompanionServer: ObservableObject {
             return
         }
 
-        // All remaining /api/* endpoints require valid session token
+        // [FEAT-21] Guest Drop Public Status (never leaks PIN or token)
+        if method == "GET" && rawPath == "/api/guest/status" {
+            let status = guestDrop.publicStatus()
+            guestDropStatus = status
+            let json = (try? JSONEncoder().encode(status)) ?? Data("{\"active\":false}".utf8)
+            sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
+            return
+        }
+
+        // [FEAT-21] Guest Drop 4-digit PIN authentication with constant-time check & brute-force rate limit
+        if method == "POST" && rawPath == "/api/guest/auth" {
+            struct GuestAuthReq: Codable { let pin: String }
+            struct GuestAuthResp: Codable {
+                let ok: Bool
+                let token: String
+                let expiresAtEpochMs: Int64
+                let remainingSeconds: Int
+            }
+            guard let req = try? JSONDecoder().decode(GuestAuthReq.self, from: bodyData) else {
+                sendJsonError(connection: connection, status: "400 Bad Request", message: "Invalid JSON payload")
+                return
+            }
+            let clientKey = Self.clientRateLimitKey(from: connection, headers: headers)
+            switch guestDrop.authenticate(pin: req.pin, clientKey: clientKey) {
+            case .authenticated(let token, let expiresMs, let remaining):
+                let resp = GuestAuthResp(ok: true, token: token, expiresAtEpochMs: expiresMs, remainingSeconds: remaining)
+                let json = (try? JSONEncoder().encode(resp)) ?? Data("{\"ok\":false}".utf8)
+                sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
+            case .inactiveOrExpired:
+                sendJsonError(connection: connection, status: "403 Forbidden", message: "Guest Drop mode is not active or has expired")
+            case .invalidPin(let attemptsRemaining):
+                sendJsonError(connection: connection, status: "401 Unauthorized", message: "Invalid Guest Drop PIN (\(attemptsRemaining) attempts remaining)")
+            case .rateLimited(let retryAfter):
+                let body = Data("{\"ok\":false,\"error\":\"Too many failed PIN attempts\",\"retryAfterSeconds\":\(retryAfter)}".utf8)
+                let header = "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nRetry-After: \(retryAfter)\r\nContent-Length: \(body.count)\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n"
+                var packet = Data(header.utf8)
+                packet.append(body)
+                connection.send(content: packet, completion: .contentProcessed { _ in connection.cancel() })
+            }
+            return
+        }
+
+        // [FEAT-21] Guest Drop confined file list (guest-token or host-token authorized)
+        if method == "GET" && rawPath == "/api/guest/files" {
+            let token = Self.extractBearerOrQueryToken(headers: headers, queryParams: queryParams)
+            guard guestDrop.isValidGuestToken(token) || isAuthorized(headers: headers, queryParams: queryParams) else {
+                sendJsonError(connection: connection, status: "401 Unauthorized", message: "Guest Drop token required")
+                return
+            }
+            struct GuestFileEntry: Codable {
+                let name: String
+                let sizeBytes: Int64
+                let source: String
+            }
+            struct GuestFilesResp: Codable {
+                let status: GuestDropPublicStatus
+                let files: [GuestFileEntry]
+            }
+            var entries: [GuestFileEntry] = []
+            for (dir, source) in [(guestDropDir, "guest"), (sharedDir, "shared")] {
+                let urls = (try? FileManager.default.contentsOfDirectory(
+                    at: dir,
+                    includingPropertiesForKeys: [.fileSizeKey, .isRegularFileKey],
+                    options: [.skipsHiddenFiles]
+                )) ?? []
+                for url in urls {
+                    let vals = try? url.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+                    guard vals?.isRegularFile == true else { continue }
+                    entries.append(GuestFileEntry(name: url.lastPathComponent, sizeBytes: Int64(vals?.fileSize ?? 0), source: source))
+                }
+            }
+            let payload = GuestFilesResp(status: guestDrop.publicStatus(), files: entries)
+            let json = (try? JSONEncoder().encode(payload)) ?? Data("{\"files\":[]}".utf8)
+            sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
+            return
+        }
+
+        // [FEAT-21] Guest Drop confined streaming download (guest-token or host-token authorized)
+        if method == "GET" && rawPath.hasPrefix("/api/guest/download/") {
+            let token = Self.extractBearerOrQueryToken(headers: headers, queryParams: queryParams)
+            guard guestDrop.isValidGuestToken(token) || isAuthorized(headers: headers, queryParams: queryParams) else {
+                sendJsonError(connection: connection, status: "401 Unauthorized", message: "Guest Drop token required")
+                return
+            }
+            let encoded = String(rawPath.dropFirst("/api/guest/download/".count))
+            let decoded = encoded.removingPercentEncoding ?? encoded
+            let candidate = GuestDropSessionManager.resolveConfinedFileURL(requestedName: decoded, inside: guestDropDir)
+                .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+                ?? GuestDropSessionManager.resolveConfinedFileURL(requestedName: decoded, inside: sharedDir)
+            guard let targetURL = candidate else {
+                sendJsonError(connection: connection, status: "403 Forbidden", message: "Invalid or confined path rejected")
+                return
+            }
+            streamConfinedFileDownload(from: targetURL, downloadName: targetURL.lastPathComponent, connection: connection)
+            return
+        }
+
+        // All remaining /api/* endpoints require valid host session token
         guard isAuthorized(headers: headers, queryParams: queryParams) else {
             sendJsonError(connection: connection, status: "401 Unauthorized", message: "Session PIN or QR token required")
             return
@@ -706,7 +873,237 @@ public final class LocalWebCompanionServer: ObservableObject {
             return
         }
 
+        // [FEAT-21] Host-authorized Guest Drop control (start / instant revoke)
+        if method == "POST" && rawPath == "/api/guest/start" {
+            struct GuestStartResp: Codable {
+                let ok: Bool
+                let pin: String
+                let expiresAtEpochMs: Int64
+                let remainingSeconds: Int
+                let maxUploadBytes: Int64
+            }
+            let session = guestDrop.startSession()
+            let status = guestDrop.publicStatus()
+            guestDropStatus = status
+            let resp = GuestStartResp(
+                ok: true,
+                pin: session.pin,
+                expiresAtEpochMs: Int64(session.expiresAt.timeIntervalSince1970 * 1000),
+                remainingSeconds: status.remainingSeconds,
+                maxUploadBytes: session.maxUploadBytes
+            )
+            let json = (try? JSONEncoder().encode(resp)) ?? Data("{\"ok\":true}".utf8)
+            sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
+            return
+        }
+
+        if method == "POST" && rawPath == "/api/guest/revoke" {
+            struct OkResp: Codable { let ok: Bool }
+            guestDrop.revokeSession()
+            guestDropStatus = guestDrop.publicStatus()
+            let json = (try? JSONEncoder().encode(OkResp(ok: true))) ?? Data("{\"ok\":true}".utf8)
+            sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
+            return
+        }
+
+        // [FEAT-21] Wireless File Browser REST API (GET /api/files/list, GET /api/files/download?path=...)
+        if method == "GET" && rawPath == "/api/files/list" {
+            struct BrowserEntry: Codable {
+                let name: String
+                let relativePath: String
+                let isDirectory: Bool
+                let sizeBytes: Int64
+                let modifiedAtMs: Int64
+            }
+            struct BrowserListResp: Codable {
+                let path: String
+                let entries: [BrowserEntry]
+            }
+            let rel = queryParams["path"] ?? ""
+            guard let targetDir = GuestDropSessionManager.resolveConfinedRelativePath(rel, inside: sharedDir) else {
+                sendJsonError(connection: connection, status: "403 Forbidden", message: "Path escapes Wireless File Browser root")
+                return
+            }
+            let urls = (try? FileManager.default.contentsOfDirectory(
+                at: targetDir,
+                includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
+            let cleanBase = rel.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            let entries: [BrowserEntry] = urls.compactMap { url in
+                let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
+                let name = url.lastPathComponent
+                let entryRel = cleanBase.isEmpty ? name : "\(cleanBase)/\(name)"
+                return BrowserEntry(
+                    name: name,
+                    relativePath: entryRel,
+                    isDirectory: vals?.isDirectory ?? false,
+                    sizeBytes: Int64(vals?.fileSize ?? 0),
+                    modifiedAtMs: Int64((vals?.contentModificationDate?.timeIntervalSince1970 ?? 0) * 1000)
+                )
+            }.sorted {
+                if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
+                return $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending
+            }
+            let json = (try? JSONEncoder().encode(BrowserListResp(path: cleanBase, entries: entries))) ?? Data("{\"entries\":[]}".utf8)
+            sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
+            return
+        }
+
+        if method == "GET" && rawPath == "/api/files/download" {
+            let rel = queryParams["path"] ?? ""
+            guard !rel.isEmpty,
+                  let targetFile = GuestDropSessionManager.resolveConfinedRelativePath(rel, inside: sharedDir) else {
+                sendJsonError(connection: connection, status: "403 Forbidden", message: "Invalid or out-of-bounds file path")
+                return
+            }
+            streamConfinedFileDownload(from: targetFile, downloadName: targetFile.lastPathComponent, connection: connection)
+            return
+        }
+
+        // [FEAT-21] Clipboard & Media Parity REST APIs
+        if method == "GET" && rawPath == "/api/clipboard" {
+            struct ClipListResp: Codable { let items: [ClipboardPushPayload] }
+            let items = Array((clipboardModule?.history ?? []).prefix(25))
+            let json = (try? ProtocolCodec.encoder.encode(ClipListResp(items: items))) ?? Data("{\"items\":[]}".utf8)
+            sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
+            return
+        }
+
+        if method == "GET" && rawPath == "/api/media/state" {
+            struct MediaStateResp: Codable {
+                let available: Bool
+                let nowPlaying: MediaStatePayload?
+            }
+            let current = mediaModule?.mediaStateByDevice.values.first
+            let json = (try? ProtocolCodec.encoder.encode(MediaStateResp(available: mediaModule != nil, nowPlaying: current))) ?? Data("{\"available\":false}".utf8)
+            sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
+            return
+        }
+
+        if method == "POST" && rawPath == "/api/media/command" {
+            struct MediaCmdReq: Codable {
+                let command: String
+                let volumePercent: Int?
+                let seekPositionMs: Int64?
+            }
+            struct OkResp: Codable { let ok: Bool }
+            guard let mediaModule else {
+                sendJsonError(connection: connection, status: "503 Service Unavailable", message: "Media module unavailable")
+                return
+            }
+            guard let req = try? JSONDecoder().decode(MediaCmdReq.self, from: bodyData) else {
+                sendJsonError(connection: connection, status: "400 Bad Request", message: "Invalid media command JSON")
+                return
+            }
+            switch req.command.lowercased() {
+            case "play_pause": mediaModule.togglePlayPause()
+            case "next": mediaModule.nextTrack()
+            case "previous": mediaModule.previousTrack()
+            case "volume_set":
+                guard let pct = req.volumePercent else {
+                    sendJsonError(connection: connection, status: "400 Bad Request", message: "volumePercent required")
+                    return
+                }
+                mediaModule.setVolume(percent: pct)
+            case "seek":
+                guard let pos = req.seekPositionMs else {
+                    sendJsonError(connection: connection, status: "400 Bad Request", message: "seekPositionMs required")
+                    return
+                }
+                mediaModule.seek(positionMs: pos)
+            default:
+                sendJsonError(connection: connection, status: "400 Bad Request", message: "Unsupported media command")
+                return
+            }
+            broadcastLiveStatus(event: "media_command")
+            let json = (try? JSONEncoder().encode(OkResp(ok: true))) ?? Data("{\"ok\":true}".utf8)
+            sendHttp(connection: connection, status: "200 OK", contentType: "application/json", body: json)
+            return
+        }
+
         sendJsonError(connection: connection, status: "404 Not Found", message: "Endpoint not found")
+    }
+
+    private nonisolated func streamConfinedFileDownload(from fileURL: URL, downloadName: String, connection: NWConnection) {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: fileURL.path),
+              (attrs[.type] as? FileAttributeType) == .typeRegular,
+              let fileSize = attrs[.size] as? NSNumber,
+              let readHandle = try? FileHandle(forReadingFrom: fileURL) else {
+            sendJsonError(connection: connection, status: "404 Not Found", message: "File not found")
+            return
+        }
+        let safeDispositionName = downloadName.replacingOccurrences(of: "\"", with: "_")
+        var header = "HTTP/1.1 200 OK\r\n"
+        header += "Content-Type: application/octet-stream\r\n"
+        header += "Content-Length: \(fileSize.int64Value)\r\n"
+        header += "Content-Disposition: attachment; filename=\"\(safeDispositionName)\"\r\n"
+        header += "Connection: close\r\n"
+        header += "Cache-Control: no-store\r\n\r\n"
+
+        connection.send(content: Data(header.utf8), completion: .contentProcessed { [weak self] err in
+            guard let self, err == nil else {
+                try? readHandle.close()
+                connection.cancel()
+                return
+            }
+            self.streamDownloadChunk(connection: connection, fileHandle: readHandle)
+        })
+    }
+
+    private nonisolated func handleConfinedStreamingUpload(
+        destURL: URL,
+        safeName: String,
+        contentLength: Int64,
+        initialBody: Data,
+        connection: NWConnection,
+        isGuestDrop: Bool
+    ) {
+        FileManager.default.createFile(atPath: destURL.path, contents: nil)
+        guard let fileHandle = try? FileHandle(forWritingTo: destURL) else {
+            sendJsonError(connection: connection, status: "500 Internal Server Error", message: "Unable to create destination file")
+            return
+        }
+        var written: Int64 = 0
+        if !initialBody.isEmpty && contentLength > 0 {
+            let firstSlice = initialBody.prefix(Int(min(Int64(initialBody.count), contentLength)))
+            do {
+                try fileHandle.write(contentsOf: firstSlice)
+                written += Int64(firstSlice.count)
+            } catch {
+                try? fileHandle.close()
+                try? FileManager.default.removeItem(at: destURL)
+                sendJsonError(connection: connection, status: "500 Internal Server Error", message: error.localizedDescription)
+                return
+            }
+        }
+        streamUploadChunk(
+            connection: connection,
+            fileHandle: fileHandle,
+            destURL: destURL,
+            safeName: safeName,
+            forwardAndroid: false,
+            writtenSoFar: written,
+            totalExpected: contentLength,
+            isGuestDrop: isGuestDrop
+        )
+    }
+
+    private nonisolated static func extractBearerOrQueryToken(headers: [String: String], queryParams: [String: String]) -> String? {
+        if let auth = headers["authorization"], auth.lowercased().hasPrefix("bearer ") {
+            return String(auth.dropFirst(7)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let headerToken = headers["x-droidlink-token"] ?? headers["x-guest-token"] {
+            return headerToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return queryParams["token"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private nonisolated static func clientRateLimitKey(from connection: NWConnection, headers: [String: String]) -> String {
+        if case .hostPort(let host, _) = connection.endpoint {
+            return "\(host)"
+        }
+        return headers["x-forwarded-for"] ?? "local-peer"
     }
 
     private nonisolated func streamDownloadChunk(connection: NWConnection, fileHandle: FileHandle) {

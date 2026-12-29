@@ -56,6 +56,7 @@ import com.droidlink.app.transfer.ParallelChunkedTransferEngine
 import com.droidlink.app.transfer.ScreenshotAutoPushModule
 import com.droidlink.app.transfer.db.TransferDatabase
 import com.droidlink.app.transfer.db.TransferHistoryRepository
+import com.droidlink.app.ui.MacroDeckViewModel
 import com.droidlink.app.vfs.AndroidVfsModule
 import com.droidlink.app.webcam.CameraXWebcamHardwareAdapter
 import com.droidlink.app.webcam.WebcamLiveControlHandler
@@ -259,6 +260,7 @@ class DroidLinkV2Bridge(
         }
     )
     val quickNotes = QuickNotesModule(context = appContext, router = router)
+    val macroDeck = MacroDeckViewModel(context = appContext, router = router)
     val continuityV3 = ContinuityV3Module(
         context = appContext,
         router = router,
@@ -512,7 +514,8 @@ class DroidLinkV2Bridge(
         contextAutomation,
         webcamLiveControl,
         remoteAuth,
-        singleAppMirrorLauncher
+        singleAppMirrorLauncher,
+        macroDeck
     )
 
     @Volatile
@@ -522,6 +525,7 @@ class DroidLinkV2Bridge(
     private var cachedPendingOfflineCount = 0
 
     init {
+        multiNetwork.lanOnlyStrictModeProvider = { privacyShield.state.value.lanOnlyStrictMode }
         modules.forEach { reconnectEngine.registerModule(it) }
         sessionManager.isHostAllowedPolicy = { host -> privacyShield.isHostPermitted(host) }
         clipboardHistory.shouldBlockClipboardForPrivacy = { privacyShield.shouldBlockClipboardSync() }

@@ -73,8 +73,15 @@ public final class MultiNetworkTransportManager: ObservableObject, DroidLinkFeat
     private weak var router: DroidLinkTransportRouter?
     private let stunQueue = DispatchQueue(label: "com.droidlink.multinetwork.stun", qos: .utility)
 
-    public init(router: DroidLinkTransportRouter? = nil) {
+    /// `[FEAT-11]` Thread-safe policy provider queried to block VPN/P2P when LAN-Only Strict Mode is ON.
+    public var lanOnlyStrictModeProvider: (@Sendable () -> Bool)?
+
+    public init(
+        router: DroidLinkTransportRouter? = nil,
+        lanOnlyStrictModeProvider: (@Sendable () -> Bool)? = nil
+    ) {
         self.router = router
+        self.lanOnlyStrictModeProvider = lanOnlyStrictModeProvider
     }
 
     public func attach(router: DroidLinkTransportRouter) {
@@ -82,13 +89,22 @@ public final class MultiNetworkTransportManager: ObservableObject, DroidLinkFeat
     }
 
     public func refreshLocalInterfaces(publishToPeer: Bool = true) {
-        let scanned = Self.scanLocalInterfaces()
+        let strictLanOnly = lanOnlyStrictModeProvider?() ?? false
+        let scanned = Self.scanLocalInterfaces().filter { ep in
+            VpnPeerEndpointResolver.evaluateEndpoint(
+                host: ep.host,
+                port: ep.port,
+                interfaceName: ep.interfaceName,
+                explicitMode: ep.mode,
+                lanOnlyStrictMode: strictLanOnly
+            ).allowed
+        }
         let usb = scanned.first { $0.mode == ZeroDevTransportMode.usbTethering.rawValue }
         let wifi = scanned.first { $0.mode == ZeroDevTransportMode.wifiLanOrHotspot.rawValue }
-        let vpn = scanned.first { $0.mode == ZeroDevTransportMode.meshVpn.rawValue }
+        let vpn = strictLanOnly ? nil : scanned.first { $0.mode == ZeroDevTransportMode.meshVpn.rawValue }
 
         var combined = scanned
-        if let stun = stunReflexive {
+        if !strictLanOnly, let stun = stunReflexive {
             combined.append(
                 NetworkEndpointDescriptor(
                     mode: ZeroDevTransportMode.p2pIce.rawValue,
@@ -137,10 +153,16 @@ public final class MultiNetworkTransportManager: ObservableObject, DroidLinkFeat
         stunHost: String = MultiNetworkTransportManager.defaultStunHost,
         stunPort: UInt16 = MultiNetworkTransportManager.defaultStunPort
     ) {
+        if lanOnlyStrictModeProvider?() == true {
+            stunReflexive = nil
+            statusDetail = "Direct VPN & P2P STUN disabled while LAN-Only Strict Mode is enabled"
+            return
+        }
         stunQueue.async { [weak self] in
             guard let self else { return }
             let result = Self.performStunProbe(host: stunHost, port: stunPort)
             Task { @MainActor in
+                if self.lanOnlyStrictModeProvider?() == true { return }
                 if let result {
                     self.stunReflexive = result
                     self.refreshLocalInterfaces(publishToPeer: true)
@@ -153,25 +175,21 @@ public final class MultiNetworkTransportManager: ObservableObject, DroidLinkFeat
     }
 
     /// Returns deduplicated Android target hosts ranked strictly by Zero-Dev transport priority:
-    /// USB Tethering -> Direct Wi-Fi / Hotspot -> Mesh VPN -> P2P STUN/ICE -> fallback LAN hosts.
-    public func rankedPeerHosts(fallbackHosts: [String] = []) -> [String] {
-        let ranked = peerEndpoints
-            .filter { !$0.host.isEmpty && $0.host != "127.0.0.1" }
-            .sorted {
-                let p0 = ZeroDevTransportMode.fromWireId($0.mode).priority
-                let p1 = ZeroDevTransportMode.fromWireId($1.mode).priority
-                return p0 != p1 ? p0 < p1 : $0.priority < $1.priority
-            }
-            .map(\.host)
-
+    /// USB Tethering -> Direct Wi-Fi / Hotspot -> Mesh VPN (when LAN-only is OFF) -> Direct P2P -> fallback LAN hosts.
+    public func rankedPeerHosts(
+        fallbackHosts: [String] = [],
+        lanOnlyStrictMode: Bool? = nil
+    ) -> [String] {
+        let strict = lanOnlyStrictMode ?? (lanOnlyStrictModeProvider?() ?? false)
+        let filteredEndpoints = peerEndpoints.filter { !$0.host.isEmpty && $0.host != "127.0.0.1" }
+        let filteredFallbacks = fallbackHosts.filter { !$0.isEmpty && $0 != "127.0.0.1" }
+        let resolved = VpnPeerEndpointResolver.resolvePrioritizedEndpoints(
+            endpoints: filteredEndpoints,
+            fallbackHosts: filteredFallbacks,
+            lanOnlyStrictMode: strict
+        )
         var seen = Set<String>()
-        var output: [String] = []
-        for host in ranked + fallbackHosts where !host.isEmpty && host != "127.0.0.1" {
-            if seen.insert(host).inserted {
-                output.append(host)
-            }
-        }
-        return output
+        return resolved.map(\.host).filter { seen.insert($0).inserted }
     }
 
     public func handle(envelope: RawWireEnvelope) async {
@@ -184,6 +202,7 @@ public final class MultiNetworkTransportManager: ObservableObject, DroidLinkFeat
             await broadcastEndpointsToPeer(toDeviceId: envelope.deviceId)
 
         case .p2pIceSignal:
+            if lanOnlyStrictModeProvider?() == true { return }
             guard let signal = try? envelope.decodePayload(P2pIceSignalPayload.self),
                   let peerIp = signal.candidateIp,
                   let peerPort = signal.candidatePort,

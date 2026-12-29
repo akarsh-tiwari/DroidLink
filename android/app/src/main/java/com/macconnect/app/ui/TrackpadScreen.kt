@@ -28,9 +28,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
@@ -40,6 +42,10 @@ import com.droidlink.app.input.MacMediaKeys
 import com.droidlink.app.input.TrackpadGestureInterpreter
 import com.droidlink.app.input.TrackpadUiState
 import com.droidlink.app.input.WirelessTrackpadClient
+import com.droidlink.app.ui.MacroDeckScreen
+import com.droidlink.app.ui.MacroDeckViewModel
+import com.macconnect.app.MacConnectApplication
+import com.macconnect.app.R
 import kotlin.math.hypot
 
 /**
@@ -57,10 +63,15 @@ import kotlin.math.hypot
 fun WirelessTrackpadScreen(
     client: WirelessTrackpadClient,
     macName: String,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    macroDeckViewModel: MacroDeckViewModel? = null
 ) {
     BackHandler(onBack = onBack)
 
+    val context = LocalContext.current
+    val resolvedMacroDeckVm = remember(context, macroDeckViewModel) {
+        macroDeckViewModel ?: MacConnectApplication.repository(context).v2Bridge.macroDeck
+    }
     val state by client.uiState.collectAsState()
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current.density.coerceAtLeast(1f)
@@ -68,6 +79,7 @@ fun WirelessTrackpadScreen(
     var showSettingsBar by remember { mutableStateOf(false) }
     var showKeyboardBar by remember { mutableStateOf(false) }
     var showMacroDeck by remember { mutableStateOf(false) }
+    var activeTab by remember { mutableIntStateOf(0) } // 0 = Trackpad, 1 = Full Macro Deck
     var keyboardDraft by remember { mutableStateOf("") }
     var activeTouchPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
 
@@ -128,13 +140,16 @@ fun WirelessTrackpadScreen(
                 },
                 actions = {
                     IconButton(
-                        onClick = { showMacroDeck = !showMacroDeck },
+                        onClick = {
+                            activeTab = if (activeTab == 1) 0 else 1
+                            showMacroDeck = activeTab == 1
+                        },
                         modifier = Modifier.testTag("trackpad_toggle_macros_button")
                     ) {
                         Icon(
                             Icons.Default.GridView,
                             contentDescription = "Toggle Touch Macro Deck",
-                            tint = if (showMacroDeck) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
+                            tint = if (activeTab == 1) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurface
                         )
                     }
                     IconButton(
@@ -170,52 +185,87 @@ fun WirelessTrackpadScreen(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            if (!state.accessibilityGranted) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth()
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("trackpad_mode_segmented_tabs")
+            ) {
+                SegmentedButton(
+                    selected = activeTab == 0,
+                    onClick = {
+                        activeTab = 0
+                        showMacroDeck = false
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                    modifier = Modifier.testTag("trackpad_tab_surface")
                 ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Default.AdminPanelSettings,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onErrorContainer
-                        )
-                        Text(
-                            text = state.accessibilityGuidance
-                                ?: "Grant Accessibility permission to DroidLink on your Mac in System Settings → Privacy & Security → Accessibility.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onErrorContainer
-                        )
-                    }
+                    Text(stringResource(R.string.macro_deck_tab_trackpad))
+                }
+                SegmentedButton(
+                    selected = activeTab == 1,
+                    onClick = {
+                        activeTab = 1
+                        showMacroDeck = true
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                    modifier = Modifier.testTag("trackpad_tab_macro_deck")
+                ) {
+                    Text(stringResource(R.string.macro_deck_tab_macros))
                 }
             }
 
-            AnimatedVisibility(visible = showSettingsBar) {
-                TrackpadSettingsPanel(
-                    state = state,
-                    onSensitivityChange = { client.setSensitivity(it) },
-                    onNaturalScrollChange = { client.setNaturalScroll(it) }
+            if (activeTab == 1) {
+                MacroDeckScreen(
+                    viewModel = resolvedMacroDeckVm,
+                    modifier = Modifier.weight(1f)
                 )
-            }
+            } else {
+                if (!state.accessibilityGranted) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.AdminPanelSettings,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                text = state.accessibilityGuidance
+                                    ?: "Grant Accessibility permission to DroidLink on your Mac in System Settings → Privacy & Security → Accessibility.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
 
-            AnimatedVisibility(visible = showMacroDeck) {
-                TrackpadMacroDeckStrip(
-                    onSpotlight = { client.sendKeyCombo(MacKeyCodes.KEY_SPACE, MacKeyModifiers.COMMAND) },
-                    onAppSwitch = { client.sendKeyCombo(MacKeyCodes.KEY_TAB, MacKeyModifiers.COMMAND) },
-                    onPlayPause = { client.sendMediaKey(MacMediaKeys.PLAY_PAUSE) },
-                    onMute = { client.sendMediaKey(MacMediaKeys.MUTE) }
-                )
-            }
+                AnimatedVisibility(visible = showSettingsBar) {
+                    TrackpadSettingsPanel(
+                        state = state,
+                        onSensitivityChange = { client.setSensitivity(it) },
+                        onNaturalScrollChange = { client.setNaturalScroll(it) }
+                    )
+                }
 
-            // macOS Shortcut & Media Key Bar
-            MacShortcutAndMediaBar(client = client)
+                AnimatedVisibility(visible = showMacroDeck) {
+                    TrackpadMacroDeckStrip(
+                        onSpotlight = { client.sendKeyCombo(MacKeyCodes.KEY_SPACE, MacKeyModifiers.COMMAND) },
+                        onAppSwitch = { client.sendKeyCombo(MacKeyCodes.KEY_TAB, MacKeyModifiers.COMMAND) },
+                        onPlayPause = { client.sendMediaKey(MacMediaKeys.PLAY_PAUSE) },
+                        onMute = { client.sendMediaKey(MacMediaKeys.MUTE) }
+                    )
+                }
+
+                // macOS Shortcut & Media Key Bar
+                MacShortcutAndMediaBar(client = client)
 
             // Main Multi-Touch Capacitive Trackpad Surface
             val gridColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f)
@@ -474,6 +524,7 @@ fun WirelessTrackpadScreen(
                 ) {
                     Text("Right Click", fontWeight = FontWeight.Medium)
                 }
+            }
             }
         }
     }

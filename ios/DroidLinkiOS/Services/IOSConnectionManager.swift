@@ -52,6 +52,10 @@ public final class IOSConnectionManager: ObservableObject {
     @Published public private(set) var ecoPowerState: EcoPowerState = .connectedIdle
     @Published public private(set) var offlineQueueEntries: [OfflineQueueEntry] = []
     @Published public var lanOnlyStrictMode: Bool = false
+    @Published public private(set) var macroDeckButtons: [MacroDeckButtonItem] = IOSConnectionManager.defaultMacroDeckButtons()
+    @Published public private(set) var hiddenMacroButtonIds: Set<String> = []
+    @Published public private(set) var allowedMacroShortcuts: Set<String> = ["Morning Workspace"]
+    @Published public private(set) var lastMacroFeedback: String?
 
     public let platformProfile: PlatformCapabilityProfile = .iosDefault
     public let identityManager: DroidLinkLocalIdentityManager
@@ -668,6 +672,14 @@ public final class IOSConnectionManager: ObservableObject {
                url.scheme == "https" || url.scheme == "http" {
                 await UIApplication.shared.open(url)
             }
+        case .macroDeckState:
+            if let remote = try? envelope.decodePayload(MacroDeckStatePayload.self) {
+                applyRemoteMacroDeckState(remote)
+            }
+        case .macroDeckResult:
+            if let result = try? envelope.decodePayload(MacroDeckResultPayload.self) {
+                applyMacroDeckResult(result)
+            }
         default:
             break
         }
@@ -744,5 +756,141 @@ public final class IOSConnectionManager: ObservableObject {
             guard let self, !Task.isCancelled, !self.isConnected else { return }
             self.connect(to: profile)
         }
+    }
+
+    // MARK: - [FEAT-16] Touch Macro Deck
+
+    public var visibleMacroButtons: [MacroDeckButtonItem] {
+        macroDeckButtons.filter { !hiddenMacroButtonIds.contains($0.buttonId) }
+    }
+
+    public func requestMacroDeckSync() {
+        guard let client = wsClient else { return }
+        let snapshot = MacroDeckStatePayload(
+            deckId: "default",
+            profileName: "DroidLink Studio Deck",
+            buttons: macroDeckButtons
+        )
+        Task {
+            try? await client.send(type: .macroDeckState, payload: snapshot, toDeviceId: activeProfile?.deviceId)
+        }
+    }
+
+    public func triggerMacroButton(_ button: MacroDeckButtonItem) {
+        let arg: String? = (button.actionKind == "run_shortcut") ? (button.badgeText ?? button.label) : nil
+        let trigger = MacroDeckTriggerPayload(
+            invocationId: UUID().uuidString,
+            deckId: "default",
+            buttonId: button.buttonId,
+            pressKind: "tap",
+            argument: arg
+        )
+        lastMacroFeedback = "Triggered \(button.label)"
+        guard let client = wsClient else { return }
+        Task {
+            try? await client.send(type: .macroDeckTrigger, payload: trigger, toDeviceId: activeProfile?.deviceId)
+        }
+    }
+
+    public func moveMacroButton(buttonId: String, offset: Int) {
+        guard let idx = macroDeckButtons.firstIndex(where: { $0.buttonId == buttonId }) else { return }
+        let target = idx + offset
+        guard macroDeckButtons.indices.contains(target) else { return }
+        let item = macroDeckButtons.remove(at: idx)
+        macroDeckButtons.insert(item, at: target)
+    }
+
+    public func setMacroButtonVisible(_ visible: Bool, buttonId: String) {
+        if visible {
+            hiddenMacroButtonIds.remove(buttonId)
+        } else {
+            hiddenMacroButtonIds.insert(buttonId)
+        }
+    }
+
+    @discardableResult
+    public func addAllowlistedMacroShortcut(_ rawName: String) -> Bool {
+        let trimmed = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 64, !trimmed.hasPrefix("-"), !trimmed.contains("..") else {
+            lastMacroFeedback = "Shortcut name contains disallowed characters"
+            return false
+        }
+        let allowedChars = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " _.-"))
+        guard trimmed.unicodeScalars.allSatisfy({ allowedChars.contains($0) }) else {
+            lastMacroFeedback = "Shortcut name contains disallowed characters"
+            return false
+        }
+        allowedMacroShortcuts.insert(trimmed)
+        let id = "shortcut_\(trimmed.lowercased().replacingOccurrences(of: " ", with: "_"))"
+        if !macroDeckButtons.contains(where: { $0.buttonId == id }) {
+            macroDeckButtons.append(
+                MacroDeckButtonItem(
+                    buttonId: id,
+                    label: trimmed,
+                    iconName: "sparkles",
+                    accentHex: "#EC4899",
+                    actionKind: "run_shortcut",
+                    isToggle: false,
+                    isActive: false,
+                    badgeText: trimmed
+                )
+            )
+        }
+        lastMacroFeedback = "Added Shortcut '\(trimmed)'"
+        return true
+    }
+
+    public func resetMacroDeckDefaults() {
+        hiddenMacroButtonIds = []
+        allowedMacroShortcuts = ["Morning Workspace"]
+        macroDeckButtons = Self.defaultMacroDeckButtons()
+        lastMacroFeedback = "Reset Macro Deck to defaults"
+    }
+
+    private func applyRemoteMacroDeckState(_ remote: MacroDeckStatePayload) {
+        let byId = Dictionary(uniqueKeysWithValues: remote.buttons.map { ($0.buttonId, $0) })
+        var updated = macroDeckButtons.map { byId[$0.buttonId] ?? $0 }
+        let existingIds = Set(updated.map(\.buttonId))
+        for btn in remote.buttons where !existingIds.contains(btn.buttonId) {
+            updated.append(btn)
+        }
+        macroDeckButtons = updated
+    }
+
+    private func applyMacroDeckResult(_ result: MacroDeckResultPayload) {
+        if let active = result.isActive,
+           let idx = macroDeckButtons.firstIndex(where: { $0.buttonId == result.buttonId }) {
+            let old = macroDeckButtons[idx]
+            macroDeckButtons[idx] = MacroDeckButtonItem(
+                buttonId: old.buttonId,
+                label: old.label,
+                iconName: old.iconName,
+                accentHex: old.accentHex,
+                actionKind: old.actionKind,
+                isToggle: old.isToggle,
+                isActive: active,
+                badgeText: active ? "ON" : "OFF"
+            )
+        }
+        if let msg = result.feedbackMessage {
+            lastMacroFeedback = msg
+        }
+    }
+
+    private static func defaultMacroDeckButtons() -> [MacroDeckButtonItem] {
+        [
+            MacroDeckButtonItem(buttonId: "mute_mic", label: "Mute Mic", iconName: "mic.slash.fill", accentHex: "#EF4444", actionKind: "mute_conference_mic", isToggle: true, isActive: false, badgeText: "LIVE"),
+            MacroDeckButtonItem(buttonId: "virtual_cam", label: "Virtual Cam", iconName: "video.fill", accentHex: "#10B981", actionKind: "toggle_virtual_cam", isToggle: true, isActive: false, badgeText: "OFF"),
+            MacroDeckButtonItem(buttonId: "screenshot", label: "Screenshot", iconName: "camera.viewfinder", accentHex: "#38BDF8", actionKind: "capture_screenshot", isToggle: false, isActive: false, badgeText: "MAC"),
+            MacroDeckButtonItem(buttonId: "split_left", label: "Split Left", iconName: "rectangle.lefthalf.filled", accentHex: "#6366F1", actionKind: "split_window_left", isToggle: false, isActive: false, badgeText: "50%"),
+            MacroDeckButtonItem(buttonId: "split_right", label: "Split Right", iconName: "rectangle.righthalf.filled", accentHex: "#6366F1", actionKind: "split_window_right", isToggle: false, isActive: false, badgeText: "50%"),
+            MacroDeckButtonItem(buttonId: "dark_mode", label: "Dark Mode", iconName: "moon.stars.fill", accentHex: "#8B5CF6", actionKind: "toggle_dark_mode", isToggle: true, isActive: false, badgeText: "LIGHT"),
+            MacroDeckButtonItem(buttonId: "caffeine", label: "Caffeine", iconName: "cup.and.saucer.fill", accentHex: "#F59E0B", actionKind: "toggle_caffeine", isToggle: true, isActive: false, badgeText: "IDLE"),
+            MacroDeckButtonItem(buttonId: "media_play_pause", label: "Play / Pause", iconName: "playpause.fill", accentHex: "#10B981", actionKind: "media_play_pause", isToggle: false, isActive: false, badgeText: "MEDIA"),
+            MacroDeckButtonItem(buttonId: "volume_down", label: "Vol -", iconName: "speaker.wave.1.fill", accentHex: "#38BDF8", actionKind: "volume_down", isToggle: false, isActive: false, badgeText: "-10%"),
+            MacroDeckButtonItem(buttonId: "volume_up", label: "Vol +", iconName: "speaker.wave.3.fill", accentHex: "#38BDF8", actionKind: "volume_up", isToggle: false, isActive: false, badgeText: "+10%"),
+            MacroDeckButtonItem(buttonId: "vscode_build", label: "VS Code Build", iconName: "hammer.fill", accentHex: "#0EA5E9", actionKind: "vscode_build", isToggle: false, isActive: false, badgeText: "⌘⇧B"),
+            MacroDeckButtonItem(buttonId: "shortcut_primary", label: "Morning Workspace", iconName: "sparkles", accentHex: "#EC4899", actionKind: "run_shortcut", isToggle: false, isActive: false, badgeText: "Morning Workspace")
+        ]
     }
 }
