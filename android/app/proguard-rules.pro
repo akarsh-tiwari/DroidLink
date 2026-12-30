@@ -1,5 +1,5 @@
 # ==============================================================================
-# DroidLink v3.0.0 — Airtight Android R8 / ProGuard Rules
+# DroidLink v3.1.0 — Airtight Android R8 / ProGuard Rules
 # ==============================================================================
 # Enables full R8 minification, optimization, and log stripping while keeping
 # ProtocolV2/v3 serialization, Room DB, CameraX, ML Kit, MediaProjection,
@@ -99,6 +99,7 @@
 -keep class com.droidlink.app.mirror.SingleAppMirrorLauncher { *; }
 -keep class com.droidlink.app.communication.DroidLinkNotificationListenerService { *; }
 -keep class com.droidlink.app.transfer.DroidLinkClipboardTileService { *; }
+-keep class com.droidlink.app.tiles.** { *; }
 -keep class com.droidlink.app.control.FindMyPhoneAlertActivity { *; }
 -keep class com.droidlink.app.display.SidecarDisplayActivity { *; }
 -keep class com.droidlink.app.display.MacRemoteDesktopActivity { *; }

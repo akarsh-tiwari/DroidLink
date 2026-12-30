@@ -32,10 +32,12 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.macconnect.app.R
 import com.droidlink.app.control.FindMacState
 import com.droidlink.app.diagnostics.DiagnosticsTelemetrySnapshot
 import com.droidlink.app.diagnostics.PermissionHealthItem
@@ -763,11 +765,17 @@ fun MirrorPrivacyBlackoutBanner(
 fun MirrorAvExtensionsBentoCard(
     isMacConnected: Boolean,
     onTriggerQuickAction: (MacRemoteActionKind) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    extendedDisplayActive: Boolean = false,
+    onToggleExtendedDisplay: (() -> Unit)? = null,
+    onOpenSingleAppMirrorPicker: (() -> Unit)? = null,
+    onPickImageForOcr: (() -> Unit)? = null,
+    ocrStatusBanner: String? = null
 ) {
     var singleAppMirrorEnabled by remember { mutableStateOf(false) }
-    var extendedDisplayEnabled by remember { mutableStateOf(false) }
+    var localExtendedDisplayEnabled by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf<String?>(null) }
+    val effectiveExtendedActive = if (onToggleExtendedDisplay != null) extendedDisplayActive else localExtendedDisplayEnabled
 
     Surface(
         modifier = modifier
@@ -784,35 +792,48 @@ fun MirrorAvExtensionsBentoCard(
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
-                    selected = singleAppMirrorEnabled,
+                    selected = singleAppMirrorEnabled && onOpenSingleAppMirrorPicker == null,
                     onClick = {
-                        singleAppMirrorEnabled = !singleAppMirrorEnabled
-                        statusBanner = if (singleAppMirrorEnabled) "Single-App Mirror slot armed" else "Full-screen mirror mode"
+                        if (onOpenSingleAppMirrorPicker != null) {
+                            onOpenSingleAppMirrorPicker()
+                        } else {
+                            singleAppMirrorEnabled = !singleAppMirrorEnabled
+                            statusBanner = if (singleAppMirrorEnabled) "Single-App Mirror slot armed" else "Full-screen mirror mode"
+                        }
                     },
-                    label = { Text("Single-App") },
+                    label = { Text("Single-App", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("single_app_mirror_chip")
                 )
                 FilterChip(
-                    selected = extendedDisplayEnabled,
+                    selected = effectiveExtendedActive,
                     onClick = {
-                        extendedDisplayEnabled = !extendedDisplayEnabled
-                        statusBanner = if (extendedDisplayEnabled) "Extended 2nd Display requested" else "Extended display off"
+                        if (onToggleExtendedDisplay != null) {
+                            onToggleExtendedDisplay()
+                            statusBanner = if (!effectiveExtendedActive) "Starting Mac Sidecar 2nd Display…" else "Stopping Sidecar 2nd Display…"
+                        } else {
+                            localExtendedDisplayEnabled = !localExtendedDisplayEnabled
+                            statusBanner = if (localExtendedDisplayEnabled) "Extended 2nd Display requested" else "Extended display off"
+                        }
                     },
-                    label = { Text("2nd Display") },
+                    label = { Text("2nd Display", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("extended_display_chip")
                 )
                 FilledTonalButton(
-                    enabled = isMacConnected,
+                    enabled = onPickImageForOcr != null || isMacConnected,
                     onClick = {
-                        onTriggerQuickAction(MacRemoteActionKind.CAPTURE_SCREENSHOT)
-                        statusBanner = "Live Text OCR capture triggered on Mac"
+                        if (onPickImageForOcr != null) {
+                            onPickImageForOcr()
+                        } else {
+                            onTriggerQuickAction(MacRemoteActionKind.CAPTURE_SCREENSHOT)
+                            statusBanner = "Live Text OCR capture triggered on Mac"
+                        }
                     },
                     modifier = Modifier.heightIn(min = 48.dp).testTag("live_text_ocr_button")
                 ) {
                     Text("Live Text")
                 }
             }
-            statusBanner?.let {
+            (ocrStatusBanner ?: statusBanner)?.let {
                 Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
         }
@@ -829,7 +850,12 @@ fun InputControlExtensionsCard(
     onTriggerMacAction: (MacRemoteActionKind) -> Unit,
     modifier: Modifier = Modifier,
     dictationState: VoiceDictationSenderState? = null,
-    onToggleDictation: (() -> Unit)? = null
+    onToggleDictation: (() -> Unit)? = null,
+    onLaunchDocScanner: (() -> Unit)? = null,
+    hasActiveMarkupDoc: Boolean = false,
+    onLaunchPdfMarkup: (() -> Unit)? = null,
+    onSelectUniversalControlEdge: ((String) -> Unit)? = null,
+    onOpenMacroDeck: (() -> Unit)? = null
 ) {
     var selectedEdge by remember { mutableStateOf("Right") }
     var localDictationActive by remember { mutableStateOf(false) }
@@ -890,6 +916,21 @@ fun InputControlExtensionsCard(
                 }
             }
 
+            if (onOpenMacroDeck != null) {
+                OutlinedButton(
+                    onClick = onOpenMacroDeck,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("open_macro_deck_screen_button")
+                ) {
+                    Icon(Icons.Default.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.batch9_customize_macro_deck_cta))
+                }
+            }
+
             // Universal Control Edge Configurator
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
@@ -903,6 +944,7 @@ fun InputControlExtensionsCard(
                             selected = selectedEdge == edge,
                             onClick = {
                                 selectedEdge = edge
+                                onSelectUniversalControlEdge?.invoke(edge)
                                 lastActionNote = "Universal Control edge set to $edge"
                             },
                             label = { Text(edge) },
@@ -937,10 +979,14 @@ fun InputControlExtensionsCard(
                     Text(if (liveDictationActive) "Stop Dictation" else "Dictate")
                 }
                 OutlinedButton(
-                    enabled = isMacConnected,
+                    enabled = onLaunchDocScanner != null || isMacConnected,
                     onClick = {
-                        onTriggerMacAction(MacRemoteActionKind.CAPTURE_SCREENSHOT)
-                        lastActionNote = "Continuity Document Scanner / PDF Markup capture requested"
+                        if (onLaunchDocScanner != null) {
+                            onLaunchDocScanner()
+                            lastActionNote = "Opening Continuity Document Scanner…"
+                        } else {
+                            lastActionNote = "Continuity Document Scanner ready"
+                        }
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -950,6 +996,21 @@ fun InputControlExtensionsCard(
                     Icon(Icons.Default.DocumentScanner, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Scan PDF")
+                }
+            }
+
+            if (hasActiveMarkupDoc && onLaunchPdfMarkup != null) {
+                FilledTonalButton(
+                    onClick = onLaunchPdfMarkup,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("continuity_pdf_markup_button")
+                ) {
+                    Icon(Icons.Default.Draw, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.batch9_markup_pdf_cta))
                 }
             }
 

@@ -12,6 +12,7 @@ import android.os.Build
 import android.provider.Settings
 import android.text.format.Formatter
 import android.util.Base64
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,6 +35,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -83,10 +85,17 @@ import com.macconnect.app.service.ConnectionUiState
 import com.macconnect.app.service.MacConnectRepository
 import com.macconnect.app.service.ThemePreference
 import androidx.compose.ui.platform.testTag
+import com.droidlink.app.mirror.LaunchableAndroidApp
+import com.droidlink.app.protocol.MessageTypes
+import com.droidlink.app.protocol.SingleAppMirrorLaunchPayload
+import com.droidlink.app.protocol.UcStatePayload
+import com.droidlink.app.ui.MacroDeckScreen
 import com.macconnect.app.transfer.TransferCoordinator
 import com.macconnect.app.transfer.TransferJob
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private enum class NavSection(val title: String, val icon: ImageVector, val testTag: String) {
     OVERVIEW("Overview", Icons.Default.Dashboard, "nav_tab_overview"),
@@ -150,6 +159,8 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     val qosStatus by repository.v2Bridge.bandwidthQos.status.collectAsState()
     val dictationState by repository.v2Bridge.voiceDictation.state.collectAsState()
     val macRemoteDesktopState by repository.v2Bridge.macRemoteDesktop.state.collectAsState()
+    val sidecarDisplayState by repository.v2Bridge.sidecarDisplay.state.collectAsState()
+    val activeMarkupSession by repository.v2Bridge.documentScanner.activeMarkupSession.collectAsState()
     val updaterState by repository.v2Bridge.githubUpdater.uiState.collectAsState()
     val updaterAutoCheck by repository.v2Bridge.githubUpdater.autoCheckEnabled.collectAsState()
     val updaterLastCheckedMs by repository.v2Bridge.githubUpdater.lastCheckedEpochMs.collectAsState()
@@ -160,6 +171,11 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     var currentTab by remember { mutableStateOf(NavSection.OVERVIEW) }
     var showTrackpadScreen by remember { mutableStateOf(false) }
     var showQuickNotesScreen by remember { mutableStateOf(false) }
+    var showMacroDeckScreen by remember { mutableStateOf(false) }
+    var showSingleAppPicker by remember { mutableStateOf(false) }
+    var launchableApps by remember { mutableStateOf<List<LaunchableAndroidApp>>(emptyList()) }
+    var singleAppFilterQuery by remember { mutableStateOf("") }
+    var ocrStatusBanner by remember { mutableStateOf<String?>(null) }
     var showQrScanner by remember { mutableStateOf(false) }
     var showManualCodeDialog by remember { mutableStateOf(false) }
     var showQuickShareSheet by remember { mutableStateOf(false) }
@@ -272,6 +288,48 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
         }
     }
 
+    val docScannerPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            repository.v2Bridge.documentScanner.launchScannerActivity()
+        }
+    }
+
+    val ocrImagePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            ocrStatusBanner = context.getString(R.string.batch9_ocr_processing)
+            uiScope.launch {
+                val bitmap = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { stream ->
+                            BitmapFactory.decodeStream(stream)
+                        }
+                    }.getOrNull()
+                }
+                if (bitmap == null) {
+                    ocrStatusBanner = context.getString(R.string.batch9_ocr_empty)
+                    return@launch
+                }
+                val result = try {
+                    repository.v2Bridge.onDeviceOcr.recognizeBitmap(bitmap)
+                } finally {
+                    bitmap.recycle()
+                }
+                val extracted = result.fullText.trim()
+                if (extracted.isNotEmpty()) {
+                    repository.v2Bridge.onDeviceOcr.copyExtractedTextToClipboard(extracted)
+                    val preview = extracted.replace('\n', ' ').take(48)
+                    ocrStatusBanner = context.getString(R.string.batch9_ocr_copied, extracted.length, preview)
+                } else {
+                    ocrStatusBanner = result.errorMessage ?: context.getString(R.string.batch9_ocr_empty)
+                }
+            }
+        }
+    }
+
     val mediaProjectionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -313,9 +371,16 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     }
 
     LaunchedEffect(pendingWidgetAction) {
-        if (pendingWidgetAction == com.droidlink.app.widget.DroidLinkWidgetStateStore.ACTION_SEND_FILE) {
-            repository.consumeWidgetAction()
-            filePicker.launch(arrayOf("*/*"))
+        when (pendingWidgetAction) {
+            com.droidlink.app.widget.DroidLinkWidgetStateStore.ACTION_SEND_FILE -> {
+                repository.consumeWidgetAction()
+                filePicker.launch(arrayOf("*/*"))
+            }
+            com.droidlink.app.tiles.ScreenMirrorTileService.ACTION_START_MIRROR -> {
+                currentTab = NavSection.MIRROR_AV
+                repository.consumeWidgetAction()
+                requestZeroAdbMirrorConsent()
+            }
         }
     }
 
@@ -337,6 +402,46 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
             onBack = { showQuickNotesScreen = false },
             pendingOfflineCount = pendingOfflineQueueCount
         )
+        return
+    }
+
+    if (showMacroDeckScreen) {
+        BackHandler { showMacroDeckScreen = false }
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background
+                    ),
+                    navigationIcon = {
+                        IconButton(
+                            onClick = { showMacroDeckScreen = false },
+                            modifier = Modifier.testTag("macro_deck_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = stringResource(R.string.batch9_back_cta)
+                            )
+                        }
+                    },
+                    title = {
+                        Text(
+                            text = stringResource(R.string.macro_deck_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                )
+            }
+        ) { macroPad ->
+            MacroDeckScreen(
+                viewModel = repository.v2Bridge.macroDeck,
+                modifier = Modifier
+                    .padding(macroPad)
+                    .fillMaxSize()
+            )
+        }
         return
     }
 
@@ -495,6 +600,58 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     onReverseAudioRoute = { repository.selectReverseAudioRoute(it) },
                     onUpdateProximityLockPolicy = { repository.updateProximityLockPolicy(it) },
                     bentoHeaderContent = {
+                        pendingMirrorRequest?.let {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("overview_pending_mirror_banner"),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Cast,
+                                        contentDescription = stringResource(R.string.batch9_pending_mirror_title),
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stringResource(R.string.batch9_pending_mirror_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.batch9_pending_mirror_subtitle),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { repository.dismissMirrorRequest() },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("overview_dismiss_mirror_button")
+                                    ) {
+                                        Text(stringResource(R.string.batch9_dismiss_cta))
+                                    }
+                                    Button(
+                                        onClick = { requestZeroAdbMirrorConsent() },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("overview_approve_mirror_button")
+                                    ) {
+                                        Text(stringResource(R.string.batch9_approve_cta))
+                                    }
+                                }
+                            }
+                        }
                         UpdateAvailableOverviewBanner(
                             state = updaterState,
                             dismissedForSession = updaterBannerDismissed,
@@ -734,13 +891,7 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                             state = macRemoteDesktopState,
                             isMacConnected = connectionState.isConnected,
                             macName = connectionState.activeMac?.displayLabel ?: "Mac",
-                            onOpenRemoteDesktop = { mode, curtain ->
-                                repository.v2Bridge.macRemoteDesktop.startSession(
-                                    displayMode = mode,
-                                    privacyCurtainEnabled = curtain,
-                                    targetDeviceId = connectionState.activeMac?.deviceId
-                                )
-                            },
+                            onOpenRemoteDesktop = { _, _ -> },
                             onStopRemoteDesktop = {
                                 repository.v2Bridge.macRemoteDesktop.stopSession(
                                     notifyMac = true,
@@ -752,7 +903,30 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     item {
                         MirrorAvExtensionsBentoCard(
                             isMacConnected = connectionState.isConnected,
-                            onTriggerQuickAction = { repository.triggerMacQuickAction(it) }
+                            onTriggerQuickAction = { repository.triggerMacQuickAction(it) },
+                            extendedDisplayActive = sidecarDisplayState.active,
+                            onToggleExtendedDisplay = {
+                                if (sidecarDisplayState.active) {
+                                    repository.v2Bridge.sidecarDisplay.stopSession(notifyMac = true)
+                                } else {
+                                    repository.v2Bridge.sidecarDisplay.requestStartFromAndroid()
+                                }
+                            },
+                            onOpenSingleAppMirrorPicker = {
+                                singleAppFilterQuery = ""
+                                uiScope.launch {
+                                    launchableApps = withContext(Dispatchers.IO) {
+                                        repository.v2Bridge.singleAppMirrorLauncher.queryLaunchableApps()
+                                    }
+                                    showSingleAppPicker = true
+                                }
+                            },
+                            onPickImageForOcr = {
+                                ocrImagePicker.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            },
+                            ocrStatusBanner = ocrStatusBanner
                         )
                     }
                     item {
@@ -803,13 +977,7 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                             state = macRemoteDesktopState,
                             isMacConnected = connectionState.isConnected,
                             macName = connectionState.activeMac?.displayLabel ?: "Mac",
-                            onOpenRemoteDesktop = { mode, curtain ->
-                                repository.v2Bridge.macRemoteDesktop.startSession(
-                                    displayMode = mode,
-                                    privacyCurtainEnabled = curtain,
-                                    targetDeviceId = connectionState.activeMac?.deviceId
-                                )
-                            },
+                            onOpenRemoteDesktop = { _, _ -> },
                             onStopRemoteDesktop = {
                                 repository.v2Bridge.macRemoteDesktop.stopSession(
                                     notifyMac = true,
@@ -839,7 +1007,42 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                                         dictationPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                                     }
                                 }
-                            }
+                            },
+                            onLaunchDocScanner = {
+                                val hasCam = ContextCompat.checkSelfPermission(
+                                    context,
+                                    Manifest.permission.CAMERA
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (hasCam) {
+                                    repository.v2Bridge.documentScanner.launchScannerActivity()
+                                } else {
+                                    docScannerPermLauncher.launch(Manifest.permission.CAMERA)
+                                }
+                            },
+                            hasActiveMarkupDoc = activeMarkupSession != null,
+                            onLaunchPdfMarkup = {
+                                repository.v2Bridge.documentScanner.launchMarkupActivity()
+                            },
+                            onSelectUniversalControlEdge = { edge ->
+                                uiScope.launch {
+                                    runCatching {
+                                        val ucSessionId = repository.v2Bridge.universalControlReceiver.state.value.sessionId
+                                            ?: java.util.UUID.randomUUID().toString()
+                                        repository.v2Bridge.router.send(
+                                            type = MessageTypes.UC_STATE,
+                                            payload = UcStatePayload(
+                                                sessionId = ucSessionId,
+                                                active = false,
+                                                focusedDeviceId = repository.v2Bridge.router.localDeviceId,
+                                                arrangedEdge = edge.lowercase()
+                                            ),
+                                            serializer = UcStatePayload.serializer(),
+                                            targetDeviceId = connectionState.activeMac?.deviceId
+                                        )
+                                    }
+                                }
+                            },
+                            onOpenMacroDeck = { showMacroDeckScreen = true }
                         )
                     }
                     item {
@@ -1047,6 +1250,120 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                 editingProfileMac = null
             },
             onDismiss = { editingProfileMac = null }
+        )
+    }
+
+    if (showSingleAppPicker) {
+        val filteredApps = remember(launchableApps, singleAppFilterQuery) {
+            val q = singleAppFilterQuery.trim()
+            if (q.isEmpty()) launchableApps
+            else launchableApps.filter {
+                it.appName.contains(q, ignoreCase = true) ||
+                    it.packageName.contains(q, ignoreCase = true)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { showSingleAppPicker = false },
+            title = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.batch9_single_app_picker_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = stringResource(R.string.batch9_single_app_picker_subtitle),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 360.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    OutlinedTextField(
+                        value = singleAppFilterQuery,
+                        onValueChange = { singleAppFilterQuery = it },
+                        placeholder = { Text(stringResource(R.string.batch9_single_app_search_placeholder)) },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("single_app_picker_search")
+                    )
+                    if (filteredApps.isEmpty()) {
+                        Text(
+                            text = stringResource(R.string.batch9_single_app_empty),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+                    } else {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(filteredApps, key = { it.packageName }) { app ->
+                                Surface(
+                                    onClick = {
+                                        showSingleAppPicker = false
+                                        uiScope.launch {
+                                            repository.v2Bridge.singleAppMirrorLauncher.launchPackageForMirror(
+                                                request = SingleAppMirrorLaunchPayload(
+                                                    packageName = app.packageName,
+                                                    activityName = app.activityName
+                                                ),
+                                                requesterDeviceId = connectionState.activeMac?.deviceId.orEmpty()
+                                            )
+                                        }
+                                        requestZeroAdbMirrorConsent()
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("single_app_row_${app.packageName}")
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    ) {
+                                        Text(
+                                            text = app.appName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = app.packageName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = { showSingleAppPicker = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(stringResource(R.string.batch9_close_cta))
+                }
+            }
         )
     }
 

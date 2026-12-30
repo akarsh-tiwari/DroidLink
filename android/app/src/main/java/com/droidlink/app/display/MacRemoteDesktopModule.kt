@@ -460,7 +460,7 @@ class MacRemoteDesktopModule(
         }
 
         val shouldRestartDecoder = attachedSurface != null &&
-            (activeDecoder == null || prev.streamPort != resolvedPort)
+            (activeDecoder == null || activeDecoder?.isConnectedOrConnecting != true || prev.streamPort != resolvedPort)
 
         _state.update { cur ->
             cur.copy(
@@ -718,6 +718,7 @@ class MacRemoteDesktopModule(
                 }
             },
             onError = { err ->
+                activeDecoder = null
                 _state.update { cur ->
                     cur.copy(
                         connecting = false,
@@ -725,7 +726,8 @@ class MacRemoteDesktopModule(
                         statusMessage = err
                     )
                 }
-            }
+            },
+            streamLabel = "Mac Remote Desktop"
         )
         activeDecoder = decoder
         decoder.start(surface = surface, port = port)

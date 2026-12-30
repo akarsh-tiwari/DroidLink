@@ -1192,8 +1192,12 @@ data class ProximityHandoffConfirmPayload(
     val handoffId: String,
     val accepted: Boolean = true,
     val transferId: String? = null,
+    val transferSessionId: String? = null,
     val reason: String? = null
-)
+) {
+    val effectiveTransferId: String?
+        get() = transferId ?: transferSessionId
+}
 
 @Serializable
 data class ProximityHandoffRejectPayload(
@@ -1295,8 +1299,12 @@ data class HostProfileSyncPayload(
     val deviceId: String,
     val friendlyLabel: String,
     val mdnsHostname: String? = null,
-    val connectionPriority: Int = 0
-)
+    val connectionPriority: Int = 0,
+    val priority: Int? = null
+) {
+    val effectivePriority: Int
+        get() = priority ?: connectionPriority
+}
 
 @Serializable
 data class TrackpadStartPayload(

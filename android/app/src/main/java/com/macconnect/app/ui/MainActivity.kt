@@ -57,9 +57,17 @@ class MainActivity : ComponentActivity() {
             MacConnectApplication.repository(this).dispatchWidgetAction(widgetAction)
             incoming.removeExtra(com.droidlink.app.widget.DroidLinkWidgetStateStore.EXTRA_WIDGET_ACTION)
         }
+        val tileAction = incoming.getStringExtra(com.droidlink.app.tiles.ScreenMirrorTileService.EXTRA_TILE_ACTION)
+        if (tileAction == com.droidlink.app.tiles.ScreenMirrorTileService.ACTION_START_MIRROR) {
+            MacConnectApplication.repository(this).dispatchWidgetAction(
+                com.droidlink.app.tiles.ScreenMirrorTileService.ACTION_START_MIRROR
+            )
+            incoming.removeExtra(com.droidlink.app.tiles.ScreenMirrorTileService.EXTRA_TILE_ACTION)
+        }
         if (incoming.action == Intent.ACTION_VIEW) {
             val dataStr = incoming.dataString ?: return
-            if (dataStr.startsWith("droidlink://pair", ignoreCase = true) ||
+            if (dataStr.startsWith("dl2://", ignoreCase = true) ||
+                dataStr.startsWith("droidlink://pair", ignoreCase = true) ||
                 dataStr.startsWith("macconnect://pair", ignoreCase = true)
             ) {
                 if (MacConnectApplication.repository(this).pairWithQrString(dataStr)) {

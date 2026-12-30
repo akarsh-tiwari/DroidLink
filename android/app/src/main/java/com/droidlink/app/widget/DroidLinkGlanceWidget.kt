@@ -37,6 +37,7 @@ import androidx.glance.text.TextStyle
 import com.droidlink.app.control.FindMyMacBridge
 import com.droidlink.app.transfer.ClipboardTileBridge
 import com.macconnect.app.MacConnectApplication
+import com.macconnect.app.sync.ClipboardSyncActivity
 import com.macconnect.app.ui.MainActivity
 
 data class DroidLinkWidgetSnapshot(
@@ -115,9 +116,20 @@ object DroidLinkWidgetStateStore {
 
 class PushClipboardWidgetAction : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
-        val repo = MacConnectApplication.repository(context)
-        repo.pushClipboardNow()
-        ClipboardTileBridge.triggerPushFromTile()
+        val clipboardIntent = Intent(context.applicationContext, ClipboardSyncActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val launchedForeground = runCatching {
+            context.applicationContext.startActivity(clipboardIntent)
+            true
+        }.getOrDefault(false)
+        if (!launchedForeground) {
+            val repo = MacConnectApplication.repository(context)
+            repo.pushClipboardNow()
+            ClipboardTileBridge.triggerPushFromTile()
+        }
         val prev = DroidLinkWidgetStateStore.read(context)
         DroidLinkWidgetStateStore.updateAndRefreshWidgets(
             context,
@@ -168,6 +180,12 @@ private fun DroidLinkWidgetContent(
     val sendFileIntent = Intent(context, MainActivity::class.java).apply {
         flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
         putExtra(DroidLinkWidgetStateStore.EXTRA_WIDGET_ACTION, DroidLinkWidgetStateStore.ACTION_SEND_FILE)
+    }
+
+    val clipboardIntent = Intent(context, ClipboardSyncActivity::class.java).apply {
+        flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+            Intent.FLAG_ACTIVITY_NO_ANIMATION or
+            Intent.FLAG_ACTIVITY_CLEAR_TOP
     }
 
     val openAppIntent = Intent(context, MainActivity::class.java).apply {
@@ -315,7 +333,7 @@ private fun DroidLinkWidgetContent(
                 label = "Push Clip",
                 modifier = GlanceModifier
                     .defaultWeight()
-                    .clickable(actionRunCallback<PushClipboardWidgetAction>(actionParametersOf())),
+                    .clickable(actionStartActivity(clipboardIntent)),
                 primary = false
             )
             Spacer(modifier = GlanceModifier.width(8.dp))

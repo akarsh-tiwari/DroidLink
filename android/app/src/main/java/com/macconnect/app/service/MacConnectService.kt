@@ -50,7 +50,13 @@ class MacConnectService : Service() {
         repo.startEventDrivenEngine()
 
         serviceScope.launch {
-            val streamAndTransferFlow = combine(
+            val remoteDisplayFlow = combine(
+                repo.v2Bridge.macRemoteDesktop.state,
+                repo.v2Bridge.sidecarDisplay.state
+            ) { remote, sidecar ->
+                (remote.active || remote.connecting) to sidecar.active
+            }
+            val baseStreamFlow = combine(
                 repo.webcamState,
                 repo.reverseAudioState,
                 repo.mirrorState,
@@ -70,7 +76,15 @@ class MacConnectService : Service() {
                     webcamFps = webcam.fps.toInt(),
                     reverseAudioActive = reverseAudioActive,
                     mirrorActive = mirrorActive,
+                    remoteDesktopActive = false,
+                    sidecarActive = false,
                     activeTransfer = activeTransfer
+                )
+            }
+            val streamAndTransferFlow = combine(baseStreamFlow, remoteDisplayFlow) { base, (remoteActive, sidecarActive) ->
+                base.copy(
+                    remoteDesktopActive = remoteActive,
+                    sidecarActive = sidecarActive
                 )
             }
             combine(repo.connectionState, streamAndTransferFlow) { conn, work ->
@@ -78,6 +92,8 @@ class MacConnectService : Service() {
                     work.webcamVideoActive -> "Virtual Webcam live (${work.webcamFps} FPS · mTLS)"
                     work.webcamAudioActive -> "Virtual Mic live · mTLS 1.3"
                     work.mirrorActive -> "Screen Mirroring live · mTLS 1.3"
+                    work.remoteDesktopActive -> "Mac Remote Desktop live · mTLS 1.3"
+                    work.sidecarActive -> "Sidecar Display live · mTLS 1.3"
                     work.reverseAudioActive -> "Reverse Audio playing from Mac"
                     work.activeTransfer -> "Transferring files over mTLS 1.3…"
                     conn.isConnected && conn.activeMac != null -> {
@@ -95,6 +111,8 @@ class MacConnectService : Service() {
                     work.webcamAudioActive ||
                     work.reverseAudioActive ||
                     work.mirrorActive ||
+                    work.remoteDesktopActive ||
+                    work.sidecarActive ||
                     work.activeTransfer
                 Triple(summary, targetTypes, needsWakeLock)
             }.collectLatest { (summary, targetTypes, needsWakeLock) ->
@@ -117,6 +135,8 @@ class MacConnectService : Service() {
         val webcamFps: Int,
         val reverseAudioActive: Boolean,
         val mirrorActive: Boolean,
+        val remoteDesktopActive: Boolean,
+        val sidecarActive: Boolean,
         val activeTransfer: Boolean
     )
 

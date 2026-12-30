@@ -178,19 +178,12 @@ class MacRemoteDesktopActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         enterImmersiveMode()
 
-        val bridge = MacConnectApplication.repository(this).v2Bridge
+        val repo = MacConnectApplication.repository(this)
+        val bridge = repo.v2Bridge
         remoteModule = bridge.macRemoteDesktop
         reverseAudioPlayer = bridge.reverseAudioPlayer
 
-        val requestedMode = intent.getStringExtra(MacRemoteDesktopModule.EXTRA_DISPLAY_MODE)
-        val requestedCurtain = intent.getBooleanExtra(MacRemoteDesktopModule.EXTRA_PRIVACY_CURTAIN, false)
-        val current = remoteModule.state.value
-        if (!current.active && !current.connecting) {
-            remoteModule.startSession(
-                displayMode = requestedMode ?: current.displayMode,
-                privacyCurtainEnabled = requestedCurtain || current.privacyCurtainEnabled
-            )
-        }
+        applyLaunchIntent(intent, repo.connectionState.value.activeMac?.deviceId)
 
         setContent {
             val useDark = isSystemInDarkTheme()
@@ -233,6 +226,42 @@ class MacRemoteDesktopActivity : ComponentActivity() {
                         remoteModule.stopSession(notifyMac = true)
                         finish()
                     }
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (::remoteModule.isInitialized) {
+            val activeMacId = MacConnectApplication.repository(this).connectionState.value.activeMac?.deviceId
+            applyLaunchIntent(intent, activeMacId)
+        }
+    }
+
+    private fun applyLaunchIntent(launchIntent: Intent?, targetDeviceId: String?) {
+        val requestedMode = launchIntent?.getStringExtra(MacRemoteDesktopModule.EXTRA_DISPLAY_MODE)
+        val hasCurtainExtra = launchIntent?.hasExtra(MacRemoteDesktopModule.EXTRA_PRIVACY_CURTAIN) == true
+        val requestedCurtain = if (hasCurtainExtra) {
+            launchIntent?.getBooleanExtra(MacRemoteDesktopModule.EXTRA_PRIVACY_CURTAIN, false) ?: false
+        } else {
+            null
+        }
+        val current = remoteModule.state.value
+        if (!current.active && !current.connecting) {
+            remoteModule.startSession(
+                displayMode = requestedMode ?: current.displayMode,
+                privacyCurtainEnabled = requestedCurtain ?: current.privacyCurtainEnabled,
+                targetDeviceId = targetDeviceId
+            )
+        } else {
+            val modeChanged = requestedMode != null && requestedMode != current.displayMode
+            val curtainChanged = requestedCurtain != null && requestedCurtain != current.privacyCurtainEnabled
+            if (modeChanged || curtainChanged) {
+                remoteModule.reconfigureSession(
+                    displayMode = requestedMode,
+                    privacyCurtainEnabled = requestedCurtain
                 )
             }
         }

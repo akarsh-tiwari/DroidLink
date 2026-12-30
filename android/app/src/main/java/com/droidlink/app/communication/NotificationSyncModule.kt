@@ -130,6 +130,9 @@ class NotificationSyncModule(
     @Volatile
     private var externalDismissHandler: ((String) -> Unit)? = null
 
+    @Volatile
+    private var externalActiveNotificationsProvider: (() -> Array<StatusBarNotification>)? = null
+
     private val recentlyPostedFingerprints = ConcurrentHashMap<String, Long>()
 
     @Volatile
@@ -149,6 +152,10 @@ class NotificationSyncModule(
 
     internal fun attachExternalDismissHandler(handler: ((String) -> Unit)?) {
         externalDismissHandler = handler
+    }
+
+    internal fun attachExternalActiveNotificationsProvider(provider: (() -> Array<StatusBarNotification>)?) {
+        externalActiveNotificationsProvider = provider
     }
 
     fun isPackageAllowed(packageName: String): Boolean {
@@ -383,7 +390,8 @@ class NotificationSyncModule(
     }
 
     private fun pushAllActiveNotifications(includeIcons: Boolean) {
-        val active = listenerService?.safeGetActiveNotifications().orEmpty()
+        val active = listenerService?.safeGetActiveNotifications()?.takeIf { it.isNotEmpty() }
+            ?: runCatching { externalActiveNotificationsProvider?.invoke() }.getOrNull().orEmpty()
         scope.launch {
             for (sbn in active) {
                 if (shouldIgnore(sbn)) continue
@@ -560,12 +568,16 @@ object NotificationSyncBridge {
     @Volatile
     private var externalDismissHandler: ((String) -> Unit)? = null
 
+    @Volatile
+    private var externalActiveNotificationsProvider: (() -> Array<StatusBarNotification>)? = null
+
     fun isModuleAttached(): Boolean = module != null
 
     fun attachModule(m: NotificationSyncModule) {
         module = m
         m.attachService(service)
         m.attachExternalDismissHandler(externalDismissHandler)
+        m.attachExternalActiveNotificationsProvider(externalActiveNotificationsProvider)
     }
 
     fun attachService(s: DroidLinkNotificationListenerService?) {
@@ -576,6 +588,11 @@ object NotificationSyncBridge {
     fun attachExternalDismissHandler(handler: ((String) -> Unit)?) {
         externalDismissHandler = handler
         module?.attachExternalDismissHandler(handler)
+    }
+
+    fun attachExternalActiveNotificationsProvider(provider: (() -> Array<StatusBarNotification>)?) {
+        externalActiveNotificationsProvider = provider
+        module?.attachExternalActiveNotificationsProvider(provider)
     }
 
     fun isPackageAllowed(packageName: String): Boolean =

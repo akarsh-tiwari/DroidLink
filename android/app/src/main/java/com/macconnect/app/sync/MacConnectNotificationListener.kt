@@ -32,12 +32,16 @@ class MacConnectNotificationListener : NotificationListenerService() {
         NotificationSyncBridge.attachExternalDismissHandler { key ->
             runCatching { cancelNotification(key) }
         }
+        NotificationSyncBridge.attachExternalActiveNotificationsProvider {
+            runCatching { activeNotifications ?: emptyArray() }.getOrDefault(emptyArray())
+        }
     }
 
     override fun onListenerDisconnected() {
         if (instance === this) {
             instance = null
             NotificationSyncBridge.attachExternalDismissHandler(null)
+            NotificationSyncBridge.attachExternalActiveNotificationsProvider(null)
         }
         replyActionsCache.clear()
         super.onListenerDisconnected()

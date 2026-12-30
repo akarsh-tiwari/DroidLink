@@ -22,6 +22,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -207,10 +209,16 @@ class SidecarVideoDecoder(
     private val socketFactoryProvider: () -> SSLSocketFactory,
     private val macHostsProvider: () -> List<String>,
     private val onStatsUpdated: (liveFps: Double, codecName: String, width: Int, height: Int) -> Unit,
-    private val onError: (String) -> Unit
+    private val onError: (String) -> Unit,
+    private val streamLabel: String = "Mac Sidecar",
+    private val maxConnectRetries: Int = 14,
+    private val initialRetryDelayMs: Long = 140L
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var readerJob: Job? = null
+
+    @Volatile var isConnectedOrConnecting: Boolean = false
+        private set
 
     @Volatile private var activeSocket: SSLSocket? = null
     @Volatile private var codec: MediaCodec? = null
@@ -220,14 +228,18 @@ class SidecarVideoDecoder(
 
     fun start(surface: Surface, port: Int = DroidLinkPorts.EXTENDED_DISPLAY_STREAM_PORT) {
         stop()
+        isConnectedOrConnecting = true
         readerJob = scope.launch {
-            val socket = connectPinnedSocket(port)
-            if (socket == null) {
-                onError("Unable to reach Mac Sidecar mTLS stream on port $port.")
-                return@launch
-            }
-            activeSocket = socket
             try {
+                val socket = connectPinnedSocket(port)
+                if (socket == null) {
+                    isConnectedOrConnecting = false
+                    if (isActive) {
+                        onError("Unable to reach $streamLabel mTLS stream on port $port.")
+                    }
+                    return@launch
+                }
+                activeSocket = socket
                 val input = DataInputStream(BufferedInputStream(socket.inputStream, 128 * 1024))
                 val headerBuf = ByteArray(SidecarFrameCodec.HEADER_BYTES)
                 val bufferInfo = MediaCodec.BufferInfo()
@@ -237,7 +249,7 @@ class SidecarVideoDecoder(
                 while (isActive) {
                     input.readFully(headerBuf)
                     val header = SidecarFrameCodec.decode(headerBuf)
-                        ?: throw IllegalStateException("Corrupt DLE3 Sidecar video header")
+                        ?: throw IllegalStateException("Corrupt DLE3 $streamLabel video header")
                     val payload = ByteArray(header.payloadLength)
                     input.readFully(payload)
 
@@ -273,37 +285,59 @@ class SidecarVideoDecoder(
                     }
                 }
             } catch (_: EOFException) {
-                onError("Mac closed Sidecar Extended Display stream.")
+                isConnectedOrConnecting = false
+                onError("Mac closed $streamLabel stream.")
             } catch (t: Throwable) {
                 if (isActive) {
-                    onError("Sidecar stream interrupted: ${t.message ?: "connection reset"}")
+                    isConnectedOrConnecting = false
+                    onError("$streamLabel stream interrupted: ${t.message ?: "connection reset"}")
                 }
             } finally {
+                isConnectedOrConnecting = false
                 releaseResources()
             }
         }
     }
 
     fun stop() {
+        isConnectedOrConnecting = false
         readerJob?.cancel()
         readerJob = null
         releaseResources()
     }
 
-    private fun connectPinnedSocket(port: Int): SSLSocket? {
-        val hosts = macHostsProvider().distinct().filter { it.isNotBlank() }
-        val factory = runCatching { socketFactoryProvider() }.getOrNull() ?: return null
-        for (host in hosts) {
-            val socket = runCatching {
-                val ssl = factory.createSocket() as SSLSocket
-                IdentityStore.configureTls13(ssl)
-                ssl.tcpNoDelay = true
-                ssl.soTimeout = 10_000
-                ssl.connect(InetSocketAddress(host, port), 4_000)
-                ssl.startHandshake()
-                ssl
-            }.getOrNull()
-            if (socket != null) return socket
+    private suspend fun connectPinnedSocket(port: Int): SSLSocket? {
+        val totalAttempts = maxConnectRetries.coerceAtLeast(1)
+        var retryDelayMs = initialRetryDelayMs.coerceAtLeast(10L)
+        for (attempt in 0 until totalAttempts) {
+            if (!currentCoroutineContext().isActive) return null
+            val hosts = macHostsProvider().distinct().filter { it.isNotBlank() }
+            val factory = runCatching { socketFactoryProvider() }.getOrNull() ?: return null
+            for (host in hosts) {
+                if (!currentCoroutineContext().isActive) return null
+                var candidate: SSLSocket? = null
+                val socket = runCatching {
+                    val ssl = factory.createSocket() as SSLSocket
+                    candidate = ssl
+                    IdentityStore.configureTls13(ssl)
+                    ssl.tcpNoDelay = true
+                    ssl.soTimeout = 10_000
+                    ssl.connect(InetSocketAddress(host, port), 4_000)
+                    ssl.startHandshake()
+                    ssl
+                }.onFailure {
+                    runCatching { candidate?.close() }
+                }.getOrNull()
+                if (socket != null) return socket
+            }
+            if (attempt + 1 < totalAttempts && currentCoroutineContext().isActive) {
+                delay(retryDelayMs)
+                retryDelayMs = if (retryDelayMs == 140L) {
+                    250L
+                } else {
+                    ((retryDelayMs * 18L) / 10L).coerceAtMost(400L)
+                }
+            }
         }
         return null
     }
@@ -387,6 +421,7 @@ class SidecarDisplayModule(
 
     @Volatile private var activeMacDeviceId: String? = null
     @Volatile private var activeDecoder: SidecarVideoDecoder? = null
+    @Volatile private var attachedSurface: Surface? = null
 
     override suspend fun handle(envelope: RawWireEnvelope) {
         when (envelope.type) {
@@ -426,6 +461,8 @@ class SidecarDisplayModule(
                     activeDecoder?.stop()
                     activeDecoder = null
                 } else {
+                    val shouldRestartDecoder = attachedSurface != null &&
+                        (activeDecoder == null || activeDecoder?.isConnectedOrConnecting != true)
                     _state.value = _state.value.copy(
                         active = true,
                         width = if (status.actualWidth > 0) status.actualWidth else _state.value.width,
@@ -433,12 +470,16 @@ class SidecarDisplayModule(
                         statusMessage = status.message ?: _state.value.statusMessage,
                         errorMessage = null
                     )
+                    if (shouldRestartDecoder) {
+                        attachedSurface?.let { attachSurfaceAndStartDecoder(it) }
+                    }
                 }
             }
         }
     }
 
     fun attachSurfaceAndStartDecoder(surface: Surface) {
+        attachedSurface = surface
         activeDecoder?.stop()
         val current = _state.value
         val decoder = SidecarVideoDecoder(
@@ -455,17 +496,20 @@ class SidecarDisplayModule(
                 )
             },
             onError = { err ->
+                activeDecoder = null
                 _state.value = _state.value.copy(
                     errorMessage = err,
                     statusMessage = err
                 )
-            }
+            },
+            streamLabel = "Mac Sidecar"
         )
         activeDecoder = decoder
         decoder.start(surface = surface, port = current.streamPort)
     }
 
     fun detachSurface() {
+        attachedSurface = null
         activeDecoder?.stop()
         activeDecoder = null
     }

@@ -68,6 +68,7 @@ import com.macconnect.app.security.TrustedMacDevice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.serialization.KSerializer
 
@@ -582,8 +583,14 @@ class DroidLinkV2Bridge(
             }
         }
         scope.launch {
-            zeroAdbMirror.streamState.collect { st ->
-                bandwidthQos.setScreenMirrorActive(st.isActive)
+            combine(
+                zeroAdbMirror.streamState,
+                macRemoteDesktop.state,
+                sidecarDisplay.state
+            ) { mirrorSt, remoteSt, sidecarSt ->
+                mirrorSt.isActive || remoteSt.active || remoteSt.connecting || sidecarSt.active
+            }.collect { anyDisplayStreamActive ->
+                bandwidthQos.setScreenMirrorActive(anyDisplayStreamActive)
             }
         }
         scope.launch {

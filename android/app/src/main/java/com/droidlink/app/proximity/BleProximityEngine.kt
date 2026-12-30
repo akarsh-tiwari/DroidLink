@@ -496,6 +496,10 @@ class BleProximityEngine(
     @Volatile
     private var instantHotspotConnectable: Boolean = false
 
+    @Volatile
+    var lastConfirmedTransferId: String? = null
+        private set
+
     private var advertiser: BluetoothLeAdvertiser? = null
     private var scanner: BluetoothLeScanner? = null
     private var rotationJob: Job? = null
@@ -883,6 +887,7 @@ class BleProximityEngine(
             MessageTypes.PROXIMITY_HANDOFF_CONFIRM -> {
                 val confirm = ProtocolCodec.decodePayload(envelope, ProximityHandoffConfirmPayload.serializer())
                 if (confirm.accepted) {
+                    lastConfirmedTransferId = confirm.effectiveTransferId
                     val descriptor = activePayloadProvider()
                     onExecuteWifiHandoff(envelope.deviceId, descriptor.kind)
                 }

@@ -63,6 +63,17 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.min
 
+fun isSupportedDroidLinkPairingUri(raw: String): Boolean {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return false
+    val schemeOk = trimmed.startsWith("dl2://", ignoreCase = true) ||
+        trimmed.startsWith("droidlink://pair", ignoreCase = true) ||
+        trimmed.startsWith("macconnect://pair", ignoreCase = true)
+    if (!schemeOk) return false
+    return com.droidlink.app.protocol.DroidLinkPairingInvitation.parse(trimmed) != null ||
+        com.macconnect.app.protocol.PairingUri.parse(trimmed) != null
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QrScannerSheet(
@@ -128,9 +139,7 @@ fun QrScannerSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     FastCameraQrViewfinder { code ->
-                        if (code.startsWith("droidlink://pair", ignoreCase = true) ||
-                            code.startsWith("macconnect://pair", ignoreCase = true)
-                        ) {
+                        if (isSupportedDroidLinkPairingUri(code)) {
                             completeWithHaptics(code)
                         }
                     }
@@ -155,16 +164,13 @@ fun QrScannerSheet(
                 OutlinedTextField(
                     value = manualUri,
                     onValueChange = { manualUri = it },
-                    placeholder = { Text("droidlink://pair?...") },
+                    placeholder = { Text("dl2://... or droidlink://pair?...") },
                     singleLine = true,
                     modifier = Modifier.weight(1f)
                 )
                 Button(
                     onClick = { completeWithHaptics(manualUri.trim()) },
-                    enabled = manualUri.trim().let {
-                        it.startsWith("droidlink://pair", ignoreCase = true) ||
-                                it.startsWith("macconnect://pair", ignoreCase = true)
-                    }
+                    enabled = isSupportedDroidLinkPairingUri(manualUri)
                 ) {
                     Text("Pair")
                 }

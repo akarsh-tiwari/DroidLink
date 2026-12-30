@@ -105,6 +105,13 @@
                 <data android:scheme="droidlink" android:host="pair" />
                 <data android:scheme="macconnect" android:host="pair" />
             </intent-filter>
+
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="dl2" />
+            </intent-filter>
         </activity>
 
         <!-- Zero-Open Instant Share Receiver: sends from Gallery/Files in the background with no full-screen UI -->
@@ -235,35 +242,12 @@
             </intent-filter>
         </service>
 
-        <!-- v2 Notification Mirroring, Inline Reply & Media Session Listener -->
-        <service
-            android:name="com.droidlink.app.communication.DroidLinkNotificationListenerService"
-            android:exported="true"
-            android:label="DroidLink Notifications"
-            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
-            <intent-filter>
-                <action android:name="android.service.notification.NotificationListenerService" />
-            </intent-filter>
-        </service>
-
         <service
             android:name=".sync.MacConnectTileService"
             android:enabled="true"
             android:exported="true"
             android:icon="@drawable/ic_tile_link"
             android:label="@string/tile_mac_connect"
-            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
-            <intent-filter>
-                <action android:name="android.service.quicksettings.TileService" />
-            </intent-filter>
-        </service>
-
-        <!-- Quick Settings Tile: Send Clipboard to Mac (v2) -->
-        <service
-            android:name="com.droidlink.app.transfer.DroidLinkClipboardTileService"
-            android:exported="true"
-            android:icon="@android:drawable/ic_menu_share"
-            android:label="Sync Clipboard"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
             <intent-filter>
                 <action android:name="android.service.quicksettings.TileService" />
