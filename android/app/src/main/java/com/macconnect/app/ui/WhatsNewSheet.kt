@@ -1,5 +1,8 @@
+// Built with DroidLink by Vaibhav Tripathi.
 package com.macconnect.app.ui
 
+import android.content.SharedPreferences
+import androidx.annotation.StringRes
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -7,29 +10,23 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.FolderZip
-import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.NotificationsActive
-import androidx.compose.material.icons.filled.PhonelinkRing
-import androidx.compose.material.icons.filled.QrCodeScanner
-import androidx.compose.material.icons.filled.Slideshow
-import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.DesktopMac
+import androidx.compose.material.icons.filled.EnergySavingsLeaf
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.Lan
+import androidx.compose.material.icons.filled.ScreenshotMonitor
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -43,90 +40,76 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.macconnect.app.R
 
-private data class WhatsNewFeatureItem(
+/**
+ * Single source of truth for the current release's post-update "What's New" state.
+ * Displays ONLY the current release ([CURRENT_VERSION]) — never prior version history.
+ */
+object WhatsNewVersionStore {
+    const val CURRENT_VERSION = "3.1.0"
+    const val KEY_LAST_SEEN_VERSION = "lastSeenWhatsNewVersion"
+
+    fun shouldShowOnLaunch(
+        prefs: SharedPreferences,
+        installedVersion: String = CURRENT_VERSION
+    ): Boolean = prefs.getString(KEY_LAST_SEEN_VERSION, null) != installedVersion
+
+    fun markSeen(
+        prefs: SharedPreferences,
+        installedVersion: String = CURRENT_VERSION
+    ) {
+        prefs.edit().putString(KEY_LAST_SEEN_VERSION, installedVersion).apply()
+    }
+}
+
+data class WhatsNewHighlight(
+    val id: String,
     val icon: ImageVector,
-    val title: String,
-    val description: String
+    @StringRes val titleRes: Int,
+    @StringRes val descriptionRes: Int
 )
 
-private val whatsNewV2Features = listOf(
-    WhatsNewFeatureItem(
-        icon = Icons.Default.AutoAwesome,
-        title = "Zero-ADB Screen Mirroring & Remote Control (v3.0.0)",
-        description = "Hardware H.264 MediaProjection streaming over mTLS 1.3 (port 47925) with full Accessibility touch/keyboard control — no Developer Options required."
+val currentReleaseWhatsNewHighlights: List<WhatsNewHighlight> = listOf(
+    WhatsNewHighlight(
+        id = "feat_23_remote_desktop",
+        icon = Icons.Default.DesktopMac,
+        titleRes = R.string.whats_new_item_remote_desktop_title,
+        descriptionRes = R.string.whats_new_item_remote_desktop_desc
     ),
-    WhatsNewFeatureItem(
-        icon = Icons.Default.VerifiedUser,
-        title = "Encrypted Virtual Webcam & Routerless Wi-Fi Direct QR (v3.0.0)",
-        description = "End-to-end mTLS 1.3 webcam streaming on port 47924, 10s transfer failover to direct Wi-Fi LAN, and scannable WPA2 QR hotspot credentials."
+    WhatsNewHighlight(
+        id = "feat_24_github_updater",
+        icon = Icons.Default.SystemUpdate,
+        titleRes = R.string.whats_new_item_github_updater_title,
+        descriptionRes = R.string.whats_new_item_github_updater_desc
     ),
-    WhatsNewFeatureItem(
-        icon = Icons.Default.AutoAwesome,
-        title = "Wireless Trackpad & macOS Keyboard",
-        description = "Sub-15ms cursor acceleration, tap/two-finger click, smooth scroll, pinch-to-zoom, drag-and-drop & macOS shortcut bar."
+    WhatsNewHighlight(
+        id = "feat_11_vpn_routing",
+        icon = Icons.Default.Lan,
+        titleRes = R.string.whats_new_item_vpn_routing_title,
+        descriptionRes = R.string.whats_new_item_vpn_routing_desc
     ),
-    WhatsNewFeatureItem(
-        icon = Icons.Default.Slideshow,
-        title = "Reverse Audio Streaming: Mac → Phone (v2.5.0)",
-        description = "Native ScreenCaptureKit system audio streamed in low-latency Opus/PCM to Android speakers, Bluetooth, or wired headsets."
+    WhatsNewHighlight(
+        id = "feat_4_5_sidecar_control",
+        icon = Icons.Default.ScreenshotMonitor,
+        titleRes = R.string.whats_new_item_sidecar_control_title,
+        descriptionRes = R.string.whats_new_item_sidecar_control_desc
     ),
-    WhatsNewFeatureItem(
-        icon = Icons.Default.Videocam,
-        title = "Native CoreAudio Virtual Mic — Zero BlackHole (v2.5.0)",
-        description = "Self-contained DroidLinkAudio.driver HAL plugin with shared-memory ring buffer & Android AEC/noise suppression."
+    WhatsNewHighlight(
+        id = "feat_8_bio_auth",
+        icon = Icons.Default.Fingerprint,
+        titleRes = R.string.whats_new_item_bio_auth_title,
+        descriptionRes = R.string.whats_new_item_bio_auth_desc
     ),
-    WhatsNewFeatureItem(
-        icon = Icons.Default.VerifiedUser,
-        title = "BLE Proximity Auto-Lock & Biometric Auto-Unlock (v2.5.0)",
-        description = "Kalman-filtered RSSI auto-lock with configurable grace timer and opt-in biometric-gated Mac unlock."
-    ),
-    WhatsNewFeatureItem(
-        icon = Icons.Default.QrCodeScanner,
-        title = "Mutual-TLS 1.3 & Fast CameraX QR Pairing",
-        description = "Sub-second ML Kit CameraX QR scan with ECDSA P-256 certificate pinning and zero cloud trust."
-    ),
-    WhatsNewFeatureItem(
-        icon = Icons.Default.Sync,
-        title = "Dual-Engine Auto-Reconnect",
-        description = "Automatic USB ADB (47931/47932) + Wi-Fi 5GHz (47921/47922) failover with 2s→4s→8s recovery."
-    ),
-    WhatsNewFeatureItem(
-        icon = Icons.Default.NotificationsActive,
-        title = "Notification & SMS/Call Sync",
-        description = "Mirror live Android alerts, reply to notifications & SMS threads inline, and answer/decline calls on Mac."
-    ),
-    WhatsNewFeatureItem(
-        icon = Icons.Default.ContentPaste,
-        title = "Universal Clipboard History",
-        description = "Encrypted bidirectional clipboard sync with searchable multi-item history across Mac and Android."
-    ),
-    WhatsNewFeatureItem(
-        icon = Icons.Default.FolderZip,
-        title = "High-Speed TCP File & Folder Sync",
-        description = "Chunked SHA-256 verified AirDrop-style file/folder transfers plus Wi-Fi Auto Photo Backup."
-    ),
-    WhatsNewFeatureItem(
-        icon = Icons.Default.Slideshow,
-        title = "Slide & Media Remote",
-        description = "Control macOS Keynote/PowerPoint presentations, Now Playing tracks, and volume from your phone."
-    ),
-    WhatsNewFeatureItem(
-        icon = Icons.Default.Videocam,
-        title = "Virtual Camera & Mic Bridge",
-        description = "Stream Android hardware H.264 camera & low-latency PCM mic audio straight to macOS."
-    ),
-    WhatsNewFeatureItem(
-        icon = Icons.Default.PhonelinkRing,
-        title = "Find My Phone",
-        description = "Trigger max-volume alarm, lockscreen alert, and LED flashlight strobe even in silent/DND mode."
-    ),
-    WhatsNewFeatureItem(
-        icon = Icons.Default.Language,
-        title = "Web Companion",
-        description = "Local browser hub (port 47980) for instant clipboard and file sharing from iPhone or any browser."
+    WhatsNewHighlight(
+        id = "eco_privacy_diagnostics",
+        icon = Icons.Default.EnergySavingsLeaf,
+        titleRes = R.string.whats_new_item_eco_privacy_title,
+        descriptionRes = R.string.whats_new_item_eco_privacy_desc
     )
 )
 
@@ -134,11 +117,13 @@ private val whatsNewV2Features = listOf(
 @Composable
 fun WhatsNewSheet(onDismiss: () -> Unit) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val currentVersion = WhatsNewVersionStore.CURRENT_VERSION
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.testTag("whats_new_sheet")
     ) {
         Column(
             modifier = Modifier
@@ -166,12 +151,13 @@ fun WhatsNewSheet(onDismiss: () -> Unit) {
                 }
                 Column {
                     Text(
-                        text = "What's New in DroidLink v3.0.0",
+                        text = stringResource(R.string.whats_new_title, currentVersion),
                         style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Zero-Cloud Continuity Ecosystem · Mutual-TLS 1.3",
+                        text = stringResource(R.string.whats_new_subtitle),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -181,16 +167,20 @@ fun WhatsNewSheet(onDismiss: () -> Unit) {
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 420.dp),
+                    .heightIn(max = 420.dp)
+                    .testTag("whats_new_highlights_list"),
                 contentPadding = PaddingValues(vertical = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(whatsNewV2Features) { item ->
+                items(
+                    items = currentReleaseWhatsNewHighlights,
+                    key = { it.id }
+                ) { item ->
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                     ) {
                         Row(
                             modifier = Modifier.padding(12.dp),
@@ -213,12 +203,13 @@ fun WhatsNewSheet(onDismiss: () -> Unit) {
                             }
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = item.title,
+                                    text = stringResource(item.titleRes),
                                     style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = item.description,
+                                    text = stringResource(item.descriptionRes),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -229,7 +220,7 @@ fun WhatsNewSheet(onDismiss: () -> Unit) {
             }
 
             Text(
-                text = "Built with DroidLink by Vaibhav Tripathi",
+                text = stringResource(R.string.whats_new_attribution),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.align(Alignment.CenterHorizontally)
@@ -239,10 +230,11 @@ fun WhatsNewSheet(onDismiss: () -> Unit) {
                 onClick = onDismiss,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp),
+                    .heightIn(min = 48.dp)
+                    .testTag("whats_new_continue_button"),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Text("Continue to DroidLink v3.0.0")
+                Text(stringResource(R.string.whats_new_continue_cta, currentVersion))
             }
         }
     }
@@ -251,10 +243,12 @@ fun WhatsNewSheet(onDismiss: () -> Unit) {
 @Composable
 fun LicenseAndCreditsCard(modifier: Modifier = Modifier) {
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("license_credits_card"),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Column(
             modifier = Modifier.padding(16.dp),
@@ -267,22 +261,23 @@ fun LicenseAndCreditsCard(modifier: Modifier = Modifier) {
                 Icon(
                     imageVector = Icons.Default.VerifiedUser,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
+                    tint = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.size(20.dp)
                 )
                 Text(
-                    text = "License & Credits",
+                    text = stringResource(R.string.whats_new_license_title),
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
             Text(
-                text = "DroidLink v3.0.0 — Created by Vaibhav Tripathi. Source-Available Dual License: Free for personal & non-commercial use with attribution; commercial use requires a royalty license.",
+                text = stringResource(R.string.whats_new_license_body, WhatsNewVersionStore.CURRENT_VERSION),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Text(
-                text = "Required Attribution: \"Built with DroidLink by Vaibhav Tripathi\" (Personal/Non-Commercial) · \"Powered by DroidLink — Created by Vaibhav Tripathi\" (Commercial).",
+                text = stringResource(R.string.whats_new_license_attribution),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -74,6 +74,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -85,9 +86,11 @@ import com.droidlink.app.pairing.DeviceTrustStore
 import com.droidlink.app.system.SystemSyncModule
 import com.droidlink.app.transfer.ClipboardHistoryModule
 import com.droidlink.app.transfer.FileAndFolderSyncModule
+import com.macconnect.app.R
 import com.macconnect.app.ui.LicenseAndCreditsCard
 import com.macconnect.app.ui.OfflineLicenseActivationBentoCard
 import com.macconnect.app.ui.WhatsNewSheet
+import com.macconnect.app.ui.WhatsNewVersionStore
 import java.util.Locale
 
 private enum class AndroidDashboardTab(val label: String, val icon: ImageVector) {
@@ -121,7 +124,7 @@ fun DashboardScreen(
     var autoBackupEnabled by remember { mutableStateOf(fileSyncModule.autoPhotoBackupEnabled) }
     val whatsNewPrefs = remember(context) { context.getSharedPreferences("macconnect_prefs", Context.MODE_PRIVATE) }
     var showWhatsNew by remember {
-        mutableStateOf(whatsNewPrefs.getString("last_seen_version", null) != "3.1.0")
+        mutableStateOf(WhatsNewVersionStore.shouldShowOnLaunch(whatsNewPrefs))
     }
 
     val multiFilePicker = rememberLauncherForActivityResult(
@@ -380,7 +383,7 @@ fun DashboardScreen(
 
         if (showWhatsNew) {
             WhatsNewSheet(onDismiss = {
-                whatsNewPrefs.edit().putString("last_seen_version", "3.1.0").apply()
+                WhatsNewVersionStore.markSeen(whatsNewPrefs)
                 showWhatsNew = false
             })
         }
@@ -722,9 +725,12 @@ private fun PermissionManagerTab(onOpenWhatsNew: () -> Unit = {}) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("What's New in v3.1.0", style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "Unified 5-View Bento UI, Smart Eco Power, Privacy Blackout Shield, Offline Queue & Diagnostic Bundles.",
+                            text = stringResource(R.string.whats_new_title, WhatsNewVersionStore.CURRENT_VERSION),
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = stringResource(R.string.whats_new_card_summary),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -733,7 +739,7 @@ private fun PermissionManagerTab(onOpenWhatsNew: () -> Unit = {}) {
                     FilledTonalButton(
                         onClick = onOpenWhatsNew,
                         modifier = Modifier.heightIn(min = 48.dp)
-                    ) { Text("What's New") }
+                    ) { Text(stringResource(R.string.whats_new_open_cta)) }
                 }
             }
         }

@@ -172,4 +172,25 @@
     <string name="updater_notification_channel_desc">Low-priority alerts when a newer DroidLink release is published on GitHub.</string>
     <string name="updater_notification_title">DroidLink %1$s Available</string>
     <string name="updater_notification_fallback_body">Tap to view release notes and verify update %1$s.</string>
+    <string name="whats_new_title">What\'s New in v%1$s</string>
+    <string name="whats_new_subtitle">Current release highlights only · Zero Cloud · mTLS 1.3</string>
+    <string name="whats_new_card_summary">Mac Remote Desktop (FEAT-23), verified GitHub Updates (FEAT-24), direct VPN routing &amp; v3.1.0 polish.</string>
+    <string name="whats_new_open_cta">What\'s New</string>
+    <string name="whats_new_continue_cta">Continue to DroidLink v%1$s</string>
+    <string name="whats_new_attribution">Built with DroidLink by Vaibhav Tripathi</string>
+    <string name="whats_new_item_remote_desktop_title">Mac Remote Desktop &amp; Headless Mac mini (FEAT-23)</string>
+    <string name="whats_new_item_remote_desktop_desc">Control your Mac or headless Mac mini over mTLS 1.3 with virtual display support and Privacy Curtain.</string>
+    <string name="whats_new_item_github_updater_title">In-App GitHub Release Updater (FEAT-24)</string>
+    <string name="whats_new_item_github_updater_desc">Zero-telemetry release checks with SHA-256 verification, automatically paused in LAN-Only Strict Mode.</string>
+    <string name="whats_new_item_vpn_routing_title">Direct Tailscale &amp; WireGuard Routing (FEAT-11)</string>
+    <string name="whats_new_item_vpn_routing_desc">Prioritizes USB Direct, LAN, and Mesh VPN peers while blocking cloud relays and honoring LAN-Only Strict Mode.</string>
+    <string name="whats_new_item_sidecar_control_title">Sidecar Display &amp; Universal Control (FEAT-4 / FEAT-5)</string>
+    <string name="whats_new_item_sidecar_control_desc">Low-latency hardware HEVC extended display with stylus pressure and cross-screen cursor sharing.</string>
+    <string name="whats_new_item_bio_auth_title">Biometric Mac sudo / SSH Approvals (FEAT-8)</string>
+    <string name="whats_new_item_bio_auth_desc">Approve single-use 30-second Mac authentication prompts with hardware-backed ECDSA P-256 signatures.</string>
+    <string name="whats_new_item_eco_privacy_title">Eco Power, Privacy Shield &amp; Diagnostics</string>
+    <string name="whats_new_item_eco_privacy_desc">Event-driven idle efficiency, sensitive-app blackout exclusions, offline queueing, and redacted diagnostic bundles.</string>
+    <string name="whats_new_license_title">License &amp; Credits</string>
+    <string name="whats_new_license_body">DroidLink v%1$s — Created by Vaibhav Tripathi. Source-Available Dual License: Free for personal &amp; non-commercial use with attribution; commercial use requires a royalty license.</string>
+    <string name="whats_new_license_attribution">Required Attribution: \"Built with DroidLink by Vaibhav Tripathi\" (Personal/Non-Commercial) · \"Powered by DroidLink — Created by Vaibhav Tripathi\" (Commercial).</string>
 </resources>

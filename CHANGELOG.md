@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [3.1.0] — 2026-12-29
+
+**DroidLink v3.1.0** delivers **Mac Remote Desktop & Headless Mac mini Mode (`FEAT-23`)**, an **In-App GitHub Release Notifier & Verified Updater (`FEAT-24`)**, direct **Tailscale / WireGuard Mesh VPN routing (`FEAT-11`)**, **Sidecar Extended Display & Universal Control (`FEAT-4` / `FEAT-5`)**, **Biometric Mac `sudo` / SSH approvals (`FEAT-8`)**, **Smart Eco Power & Privacy Shield (`FEAT-12` / `FEAT-18`)**, and **Current-Version-Only Post-Update Notes** across Android and macOS.
+
+### Added
+
+- **Mac Remote Desktop & Headless Mac mini Mode (`FEAT-23`):** Fullscreen Android client (`MacRemoteDesktopActivity` / `MacRemoteDesktopModule`) and macOS host (`MacRemoteDesktopManager`) for controlling a Mac or headless Mac mini over mTLS 1.3 with Trackpad and Direct Touch modes, resolution presets, dynamic virtual display support, Privacy Curtain blackout, and optional Mac audio streaming.
+- **In-App GitHub Release Notifier & Verified Updater (`FEAT-24`):** Zero-telemetry public GitHub Releases checker (`GitHubAppUpdater` on Android & macOS) with SHA-256 checksum verification (`SHA256SUMS.txt`), current-release-only preview notes, in-place APK update flow on Android, and automatic pause when `lanOnlyStrictMode` is enabled.
+- **Direct Tailscale & WireGuard Mesh VPN Routing (`FEAT-11`):** `VpnPeerEndpointResolver` classifies and prioritizes USB Direct, Local LAN, Tailscale, and WireGuard / `tun` / `utun` peers while unconditionally rejecting known cloud relay/TURN markers and honoring `lanOnlyStrictMode`.
+- **Sidecar Extended Display & Universal Control (`FEAT-4` / `FEAT-5`):** Hardware HEVC extended display with stylus pressure (`SidecarDisplayActivity`, `SidecarVirtualDisplayManager`) and cross-screen cursor/keyboard sharing (`UniversalControlReceiver`, `UniversalControlManager`).
+- **Biometric Mac `sudo` / SSH Approvals (`FEAT-8`):** Single-use 30-second challenge approval flow (`RemoteAuthPromptActivity`, `BiometricAuthSocketServer`) bound by hardware-backed ECDSA P-256 signatures over mTLS 1.3.
+- **Smart Eco Power, Privacy Shield, Offline Queue & Diagnostics (`FEAT-12`, `FEAT-17`, `FEAT-18`, `FEAT-19`):** Event-driven idle efficiency, sensitive-app blackout exclusions, tamper-evident local audit logs, offline queueing, smart OTP auto-fill, and 1-click redacted diagnostic bundles.
+- **Release Verification Checklist:** Added [`docs/RELEASE_CHECKLIST_v3.1.0.md`](docs/RELEASE_CHECKLIST_v3.1.0.md) for real-device M4 MacBook Air / Mac mini and Android release checks.
+
+### Changed
+
+- **Current-Version-Only Post-Update "What's New":** Removed all legacy `v2.x` / `v2.5.0` / `v3.0.0` entries from in-app post-update sheets on both Android (`WhatsNewSheet.kt` + `@string/whats_new_*`) and macOS (`WhatsNewView.swift`). Post-update dialogs now display **only** the `v3.1.0` highlights once per version via `lastSeenWhatsNewVersion` in `SharedPreferences` / `UserDefaults`.
+- **Version Sync:** Aligned macOS `Info.plist`, `Resources/Info.plist`, `ShareExtension-Info.plist`, `DroidLinkCameraExtension-Info.plist`, and `DroidLinkAudioDriver/Info.plist` to `3.1.0` (`310`) matching Android `versionName = "3.1.0"` (`versionCode = 310`) and `DroidLinkCore` `DroidLinkAppMetadata.appVersion = "3.1.0"`.
+
+---
+
 ## [3.0.0] — 2026-12-22
 
 **DroidLink v3.0.0** is a ground-up **Zero-Developer-Options** architectural overhaul across **Android (12–15)**, **macOS (14+ Apple Silicon)**, **iOS (16+ iPhone & iPad)**, **`DroidLinkCore`**, and the **Local Web Companion (`:47980`)** — delivering 60/120 FPS Zero-ADB hardware screen mirroring with internal audio & Finder Drag-and-Drop, a 4-Mode Zero-Dev Multi-Network transport engine, encrypted mTLS 1.3 media pipelines, studio-grade unity-gain `tanh` soft-limiter audio DSP, the Continuity v3 Suite (Handoff, Mac Quick Actions, Smart 2FA OTP Auto-Bridge, Shared Focus Timer), and airtight Android R8 obfuscation.

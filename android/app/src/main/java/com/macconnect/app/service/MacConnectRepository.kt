@@ -43,6 +43,7 @@ import com.macconnect.app.network.NetworkStateMonitor
 import com.macconnect.app.network.PeerSessionManager
 import com.macconnect.app.network.PendingMacPairingPrompt
 import com.macconnect.app.network.WifiDirectCredentials
+import com.macconnect.app.ui.WhatsNewVersionStore
 import com.macconnect.app.protocol.*
 import com.macconnect.app.security.IdentityStore
 import com.macconnect.app.security.IntegrityReport
@@ -447,7 +448,7 @@ class MacConnectRepository(context: Context) {
     private val _transferJobs = MutableStateFlow<List<TransferJob>>(emptyList())
     val transferJobs: StateFlow<List<TransferJob>> = _transferJobs.asStateFlow()
 
-    private val _showWhatsNew = MutableStateFlow(prefs.getString(KEY_LAST_SEEN_VERSION, null) != CURRENT_RELEASE_VERSION)
+    private val _showWhatsNew = MutableStateFlow(WhatsNewVersionStore.shouldShowOnLaunch(prefs, CURRENT_RELEASE_VERSION))
     val showWhatsNew: StateFlow<Boolean> = _showWhatsNew.asStateFlow()
 
     private val _batteryStatus = MutableStateFlow<BatteryStatusPayload?>(null)
@@ -1409,13 +1410,13 @@ class MacConnectRepository(context: Context) {
     }
 
     fun dismissWhatsNew() {
-        prefs.edit().putString(KEY_LAST_SEEN_VERSION, CURRENT_RELEASE_VERSION).apply()
+        WhatsNewVersionStore.markSeen(prefs, CURRENT_RELEASE_VERSION)
         _showWhatsNew.value = false
     }
 
     companion object {
-        private const val KEY_LAST_SEEN_VERSION = "last_seen_version"
-        private const val CURRENT_RELEASE_VERSION = "3.1.0"
+        private const val KEY_LAST_SEEN_VERSION = WhatsNewVersionStore.KEY_LAST_SEEN_VERSION
+        private const val CURRENT_RELEASE_VERSION = WhatsNewVersionStore.CURRENT_VERSION
         val RECONNECT_BACKOFF_MS: LongArray = longArrayOf(2_000L, 4_000L, 8_000L, 20_000L, 60_000L)
     }
 }

@@ -1,14 +1,14 @@
-# DroidLink `v3.0.0`
+# DroidLink `v3.1.0`
 
 > **Your Android. Your iPhone. Your Mac. One Zero-Cloud, Zero-Developer-Options Continuity Ecosystem.**
 
-![Version](https://img.shields.io/badge/version-3.0.0-38BDF8?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-3.1.0-38BDF8?style=for-the-badge)
 ![Platforms](https://img.shields.io/badge/Platforms-Android_%E2%80%A2_macOS_%E2%80%A2_iOS-0B0F17?style=for-the-badge)
 ![Security](https://img.shields.io/badge/Security-mTLS_1.3_%2B_R8-10B981?style=for-the-badge)
 ![Zero-Dev](https://img.shields.io/badge/Developer_Options-Not_Required-059669?style=for-the-badge)
 ![License](https://img.shields.io/badge/License-Source--Available_Dual_v1.0-1E293B?style=for-the-badge)
 
-**DroidLink v3.0.0** is a native **Android + macOS + iOS Continuity Ecosystem** created by **Vaibhav Tripathi**. Engineered with **zero cloud servers, zero accounts, zero telemetry, zero required Android Developer Options, and mandatory Mutual-TLS 1.3 across every control, data, webcam, and mirroring port**, DroidLink delivers 60/120 FPS Zero-ADB hardware screen mirroring with internal audio & Finder Drag-and-Drop, a 4-Mode Zero-Dev Multi-Network engine (USB Tethering, Direct Wi-Fi/Hotspot QR, Tailscale/WireGuard VPN, STUN/ICE), Pro 1080p60 CoreMediaIO Virtual Webcam, zero-driver CoreAudio HAL Virtual Microphone with unity-gain `tanh` soft-limiter DSP, Continuity v3 Suite (Cross-Device Handoff, Allowlisted Mac Quick Actions, Ephemeral 2FA OTP Auto-Bridge, Shared Focus Timer), 6-stream parallel SHA-256 transfers, BLE `"Chipkao-Transfer"`, and a native SwiftUI iOS companion powered by `DroidLinkCore`.
+**DroidLink v3.1.0** is a native **Android + macOS + iOS Continuity Ecosystem** created by **Vaibhav Tripathi**. Engineered with **zero cloud servers, zero accounts, zero telemetry, zero required Android Developer Options, and mandatory Mutual-TLS 1.3 across every control, data, webcam, and mirroring port**, DroidLink adds **Mac Remote Desktop & Headless Mac mini Mode (`FEAT-23`)**, an **In-App GitHub Release Notifier & Verified Updater (`FEAT-24`)**, direct **Tailscale/WireGuard Mesh VPN routing**, **Sidecar Extended Display & Universal Control**, **Biometric Mac `sudo`/SSH approvals**, **Smart Eco Power & Privacy Shield**, 60/120 FPS Zero-ADB screen mirroring with internal audio & Finder Drag-and-Drop, Pro 1080p60 CoreMediaIO Virtual Webcam, zero-driver CoreAudio HAL Virtual Microphone with unity-gain `tanh` soft-limiter DSP, 6-stream parallel SHA-256 transfers, BLE `"Chipkao-Transfer"`, and a native SwiftUI iOS companion powered by `DroidLinkCore`.
 
 ---
 
@@ -38,6 +38,8 @@
 | 8 | **Reverse Audio Streaming (Mac → Phone / iOS)** | Low-Latency `AudioTrack` (`0xD2` UDP) | `ScreenCaptureKit` Audio | `AVAudioEngine` Receiver (`DroidLinkCore`) | Listen to Mac system audio on Android or iPhone/iPad |
 | 9 | **Per-App Notification Filter & Rich Inline Actions** | Launcher Rules + `RemoteInput` | Reply / Read / Archive | — *(iOS sandbox)* | Android 13–15 Restricted Settings Helper guides sideload setup |
 | 10 | **Mac Dialer, Call Log, Trackpad, Glance Widget & Quick Notes** | Telephony · Trackpad · Glance · Room Notes | Dialpad · `CGEvent` · Web Companion (`:47980` PIN) | Trackpad · Quick Notes · Backup | Complete daily productivity across Android, macOS, and iOS |
+| 11 | **Mac Remote Desktop & Headless Mac mini Mode (`FEAT-23`)** | Trackpad / Direct Touch · Display Settings | Virtual Display · Privacy Curtain · Power Assertion | — *(Android client)* | Operate your Mac or headless Mac mini over LAN, USB, or Tailscale/WireGuard |
+| 12 | **In-App GitHub Release Notifier & Verified Updater (`FEAT-24`)** | Release Notes · SHA-256 Check · In-Place Install | Public Releases Check · SHA-256 Verification | — *(App Store / TestFlight)* | Zero-telemetry updates; paused automatically in LAN-Only Strict Mode |
 
 ---
 
@@ -316,7 +318,8 @@ See **[docs/PERMISSIONS.md](docs/PERMISSIONS.md)** for the full platform-by-plat
 
 ## Documentation & Security
 
-- **[CHANGELOG.md](CHANGELOG.md)** — Full `v3.0.0` & `v2.5.0` release notes (`Added`, `Changed`, `Security`)
+- **[CHANGELOG.md](CHANGELOG.md)** — Full `v3.1.0`, `v3.0.0` & `v2.5.0` release notes (`Added`, `Changed`, `Security`)
+- **[docs/RELEASE_CHECKLIST_v3.1.0.md](docs/RELEASE_CHECKLIST_v3.1.0.md)** — Real-device M4 Mac / Mac mini + Android `v3.1.0` verification checklist
 - **[INSTALL.md](INSTALL.md)** — Zero-Developer-Options setup guide for Android, macOS, and iOS
 - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — Protocol v2/v3, mTLS 1.3 pinning, 4-Mode Multi-Network, Zero-ADB Mirroring, CMIO Camera + CoreAudio HAL IPC, `DroidLinkCore`
 - **[docs/PERMISSIONS.md](docs/PERMISSIONS.md)** — Complete Android, macOS & iOS permissions table and graceful fallback behavior
@@ -327,7 +330,7 @@ See **[docs/PERMISSIONS.md](docs/PERMISSIONS.md)** for the full platform-by-plat
 
 ## License, Attribution & Commercial Royalty Terms
 
-**DroidLink v3.0.0** is created and maintained by **Vaibhav Tripathi** and released under the **[DroidLink Source-Available Dual License (v1.0)](LICENSE)**:
+**DroidLink v3.1.0** is created and maintained by **Vaibhav Tripathi** and released under the **[DroidLink Source-Available Dual License (v1.0)](LICENSE)**:
 
 - **Free Personal, Educational & Non-Commercial Use:**
   You may freely view, fork, build, modify, and use DroidLink for personal, educational, academic research, and non-commercial purposes — provided you retain copyright notices and display `"Built with DroidLink by Vaibhav Tripathi"` in source files and UI credits.
