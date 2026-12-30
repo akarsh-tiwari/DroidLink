@@ -58,7 +58,7 @@ struct Batch10MacOSControlPlaneTests {
             certFingerprint: fingerprint,
             lastKnownIP: "192.168.1.55",
             controlPort: Int(DroidLinkPorts.wsPort),
-            transferPort: Int(DroidLinkPorts.transferPort),
+            transferPort: Int(DroidLinkPorts.filePort),
             pairedAt: now,
             lastSeenAt: now,
             certDERBase64: derBase64
@@ -73,7 +73,7 @@ struct Batch10MacOSControlPlaneTests {
             certFingerprint: fingerprint,
             lastKnownIP: "192.168.1.56",
             controlPort: Int(DroidLinkPorts.wsPort),
-            transferPort: Int(DroidLinkPorts.transferPort),
+            transferPort: Int(DroidLinkPorts.filePort),
             pairedAt: now,
             lastSeenAt: now,
             certDERBase64: nil
