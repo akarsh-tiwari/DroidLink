@@ -210,10 +210,13 @@ struct Batch10MacOSControlPlaneTests {
         #expect(bridge.isConnecting == true)
         #expect(bridge.lastOfferLocalHost == "192.168.50.10")
 
-        // Let the signaling Task flush into the capturing router.
-        try await Task.sleep(nanoseconds: 50_000_000)
+        // Wait for the signaling Task to flush into the capturing router (CI runners can take >50ms under parallel load).
+        var frames = router.snapshot()
+        for _ in 0..<100 where !frames.contains(where: { $0.type == .avStreamOffer }) {
+            try await Task.sleep(nanoseconds: 20_000_000)
+            frames = router.snapshot()
+        }
 
-        let frames = router.snapshot()
         let offerFrame = try #require(frames.first(where: { $0.type == .avStreamOffer }))
         let offerPayload = try ProtocolCodec.decoder.decode(AvStreamSdpPayload.self, from: offerFrame.rawPayload)
         #expect(offerPayload.sdp.contains("c=IN IP4 192.168.50.10"))
