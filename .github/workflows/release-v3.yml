@@ -101,7 +101,7 @@ jobs:
       - name: Run DroidLinkCore & macOS Tests
         run: |
           (cd DroidLinkCore && swift test)
-          (cd macos && swift test)
+          (cd macos && swift test --no-parallel)
 
       - name: Build DroidLink.app Bundle
         working-directory: macos

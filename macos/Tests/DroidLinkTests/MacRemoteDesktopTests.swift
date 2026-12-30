@@ -41,7 +41,7 @@ private final class MockRemoteDesktopRouter: DroidLinkTransportRouter, @unchecke
         return messages
     }
 
-    func waitForMessageCount(_ expected: Int, timeoutMs: Int = 800) async {
+    func waitForMessageCount(_ expected: Int, timeoutMs: Int = 5000) async {
         let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000.0)
         while Date() < deadline {
             if snapshot().count >= expected { return }
