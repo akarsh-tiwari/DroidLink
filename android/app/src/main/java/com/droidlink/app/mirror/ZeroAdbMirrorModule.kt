@@ -55,10 +55,25 @@ class ZeroAdbMirrorModule(
     private val _pendingStartRequest = MutableStateFlow<PendingMirrorStartRequest?>(null)
     val pendingStartRequest: StateFlow<PendingMirrorStartRequest?> = _pendingStartRequest.asStateFlow()
 
+    private val _accessibilityWarning = MutableStateFlow(false)
+    val accessibilityWarning: StateFlow<Boolean> = _accessibilityWarning.asStateFlow()
+
+    @Volatile
+    private var lastAccessibilityAlertMs: Long = 0L
+
     init {
         scope.launch {
             ScreenMirrorService.state.collectLatest { st ->
                 publishStatus(st)
+            }
+        }
+        scope.launch {
+            DroidLinkAccessibilityService.isConnected.collectLatest { ready ->
+                if (ready && _accessibilityWarning.value) {
+                    _accessibilityWarning.value = false
+                    lastAccessibilityAlertMs = 0L
+                    publishStatus(streamState.value, messageOverride = streamState.value.lastError)
+                }
             }
         }
     }
@@ -137,9 +152,8 @@ class ZeroAdbMirrorModule(
         )
         scope.launch {
             publishStatus(
-                streamState.value.copy(
-                    lastError = "Tap 'Approve Mirroring' on your Android screen for Single-App Mirror"
-                )
+                st = streamState.value,
+                messageOverride = "Tap 'Approve Mirroring' on your Android screen for Single-App Mirror"
             )
         }
     }
@@ -169,9 +183,8 @@ class ZeroAdbMirrorModule(
                     config = payload
                 )
                 publishStatus(
-                    streamState.value.copy(
-                        lastError = "Tap 'Approve Mirroring' on your Android screen to begin"
-                    )
+                    st = streamState.value,
+                    messageOverride = "Tap 'Approve Mirroring' on your Android screen to begin"
                 )
             }
 
@@ -198,17 +211,26 @@ class ZeroAdbMirrorModule(
                 }.getOrNull() ?: return
                 val handled = DroidLinkAccessibilityService.handleMirrorInput(input)
                 if (!handled) {
-                    publishStatus(
-                        streamState.value.copy(
-                            lastError = "Enable DroidLink Accessibility Service on Android for remote touch & keys"
+                    _accessibilityWarning.value = true
+                    val now = System.currentTimeMillis()
+                    if (now - lastAccessibilityAlertMs >= ACCESSIBILITY_ALERT_THROTTLE_MS) {
+                        lastAccessibilityAlertMs = now
+                        publishStatus(
+                            st = streamState.value,
+                            messageOverride = "Enable DroidLink Accessibility Service on Android for remote touch & keys"
                         )
-                    )
+                    }
+                } else if (_accessibilityWarning.value) {
+                    _accessibilityWarning.value = false
                 }
             }
         }
     }
 
-    private suspend fun publishStatus(st: MirrorStreamUiState) {
+    private suspend fun publishStatus(
+        st: MirrorStreamUiState,
+        messageOverride: String? = st.lastError
+    ) {
         runCatching {
             router.send(
                 type = MessageTypes.MIRROR_STATUS,
@@ -220,7 +242,7 @@ class ZeroAdbMirrorModule(
                     fps = st.fps,
                     accessibilityReady = DroidLinkAccessibilityService.isConnected.value,
                     encryptedTls = st.encryptedTls,
-                    message = st.lastError,
+                    message = messageOverride,
                     audioActive = st.audioActive,
                     targetFps = st.targetFps,
                     bitrateBps = st.bitrateBps
@@ -228,5 +250,9 @@ class ZeroAdbMirrorModule(
                 serializer = MirrorStatusPayload.serializer()
             )
         }
+    }
+
+    companion object {
+        private const val ACCESSIBILITY_ALERT_THROTTLE_MS = 4_000L
     }
 }

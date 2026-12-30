@@ -43,8 +43,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import android.util.Log
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
-import com.droidlink.app.communication.DroidLinkNotificationListenerService
 import com.droidlink.app.protocol.DroidLinkFeatureModule
 import com.droidlink.app.protocol.DroidLinkTransportRouter
 import com.droidlink.app.protocol.MediaCommandPayload
@@ -81,7 +82,10 @@ class MediaAndRemoteModule(
     private val mainHandler = Handler(Looper.getMainLooper())
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val mediaSessionManager = appContext.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
-    private val listenerComponent = ComponentName(appContext, DroidLinkNotificationListenerService::class.java)
+    internal val listenerComponent: ComponentName = ComponentName(
+        appContext,
+        "com.macconnect.app.sync.MacConnectNotificationListener"
+    )
 
     override val handledTypes: Set<String> = setOf(
         MessageTypes.MEDIA_COMMAND,
@@ -92,6 +96,9 @@ class MediaAndRemoteModule(
         PresentationStatePayload(active = false, appName = "Mac")
     )
     val presentationState: StateFlow<PresentationStatePayload> = _presentationState.asStateFlow()
+
+    private val _isNotificationAccessGranted = MutableStateFlow(checkNotificationAccessGranted())
+    val isNotificationAccessGranted: StateFlow<Boolean> = _isNotificationAccessGranted.asStateFlow()
 
     @Volatile
     var isObserving: Boolean = false
@@ -120,7 +127,26 @@ class MediaAndRemoteModule(
         }
     }
 
+    fun refreshNotificationAccessStatus(): Boolean {
+        val granted = checkNotificationAccessGranted()
+        _isNotificationAccessGranted.value = granted
+        return granted
+    }
+
+    private fun checkNotificationAccessGranted(): Boolean {
+        return runCatching {
+            NotificationManagerCompat.getEnabledListenerPackages(appContext).contains(appContext.packageName)
+        }.getOrDefault(false)
+    }
+
     fun startMediaObserver() {
+        val accessGranted = refreshNotificationAccessStatus()
+        if (!accessGranted) {
+            Log.w(
+                TAG,
+                "Notification Listener access is not granted; enable DroidLink in Notification Access settings for Mac media control & Now Playing."
+            )
+        }
         if (isObserving) return
         isObserving = true
 
@@ -136,9 +162,21 @@ class MediaAndRemoteModule(
                 listenerComponent,
                 mainHandler
             )
+        }.onFailure { err ->
+            if (err is SecurityException) {
+                _isNotificationAccessGranted.value = false
+                Log.w(TAG, "MediaSessionManager listener registration denied (Notification Access missing)", err)
+            } else {
+                Log.w(TAG, "MediaSessionManager listener registration failed: ${err.message}")
+            }
         }
         val initialControllers = runCatching {
             mediaSessionManager.getActiveSessions(listenerComponent)
+        }.onFailure { err ->
+            if (err is SecurityException) {
+                _isNotificationAccessGranted.value = false
+                Log.w(TAG, "MediaSessionManager.getActiveSessions denied (Notification Access missing)", err)
+            }
         }.getOrDefault(emptyList())
         rebindControllerCallbacks(initialControllers)
 
@@ -394,6 +432,7 @@ class MediaAndRemoteModule(
     }.getOrNull()
 
     companion object {
+        private const val TAG = "MediaAndRemoteModule"
         private const val VOLUME_CHANGED_ACTION = "android.media.VOLUME_CHANGED_ACTION"
     }
 }

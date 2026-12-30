@@ -389,7 +389,7 @@ class NotificationSyncModule(
         }
     }
 
-    private fun pushAllActiveNotifications(includeIcons: Boolean) {
+    fun pushAllActiveNotifications(includeIcons: Boolean = true) {
         val active = listenerService?.safeGetActiveNotifications()?.takeIf { it.isNotEmpty() }
             ?: runCatching { externalActiveNotificationsProvider?.invoke() }.getOrNull().orEmpty()
         scope.launch {

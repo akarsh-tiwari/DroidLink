@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -266,29 +267,12 @@ class DroidLinkAccessibilityService : AccessibilityService() {
         return true
     }
 
-    private fun injectTextIntoFocusedNode(incomingText: String) {
-        val root = rootInActiveWindow ?: return
+    private fun injectTextIntoFocusedNode(incomingText: String): Boolean {
+        val root = rootInActiveWindow ?: return false
         val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             ?: findFirstEditableNode(root)
-            ?: return
-
-        if (incomingText == "\n" || incomingText == "\r") {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
-            }
-            return
-        }
-
-        val current = focused.text?.toString().orEmpty()
-        val updated = if (incomingText == "\b") {
-            if (current.isNotEmpty()) current.dropLast(1) else ""
-        } else {
-            current + incomingText
-        }
-        val args = Bundle().apply {
-            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, updated)
-        }
-        focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            ?: return false
+        return injectTextIntoNode(focused, incomingText)
     }
 
     private fun findFirstEditableNode(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
@@ -302,8 +286,106 @@ class DroidLinkAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private const val TAG = "DroidLinkAccessibility"
+
         @Volatile
         private var instanceRef: WeakReference<DroidLinkAccessibilityService?> = WeakReference(null)
+
+        /**
+         * Safely computes the next text buffer & cursor offset for remote text injection,
+         * honoring hint-text state, active selection range, and backspace semantics.
+         */
+        internal fun computeTextEdit(
+            rawText: String,
+            isShowingHint: Boolean,
+            selectionStart: Int,
+            selectionEnd: Int,
+            incomingText: String
+        ): Pair<String, Int> {
+            val current = if (isShowingHint) "" else rawText
+            val hasValidSelection = !isShowingHint &&
+                selectionStart in 0..current.length &&
+                selectionEnd in 0..current.length
+
+            if (hasValidSelection) {
+                val start = minOf(selectionStart, selectionEnd)
+                val end = maxOf(selectionStart, selectionEnd)
+                return if (incomingText == "\b") {
+                    when {
+                        end > start -> current.removeRange(start, end) to start
+                        start > 0 -> current.removeRange(start - 1, start) to (start - 1)
+                        else -> current to 0
+                    }
+                } else {
+                    val updated = buildString(current.length - (end - start) + incomingText.length) {
+                        append(current, 0, start)
+                        append(incomingText)
+                        append(current, end, current.length)
+                    }
+                    updated to (start + incomingText.length)
+                }
+            }
+
+            return if (incomingText == "\b") {
+                val updated = if (current.isNotEmpty()) current.dropLast(1) else ""
+                updated to updated.length
+            } else {
+                val updated = current + incomingText
+                updated to updated.length
+            }
+        }
+
+        /**
+         * Injects [incomingText] into [focused] with hint-text awareness, cursor selection
+         * replacement, cursor advancement (`ACTION_SET_SELECTION`), `ACTION_IME_ENTER`, and
+         * protection against OEM-masked password bullets (`•`, `●`, `*`).
+         */
+        internal fun injectTextIntoNode(
+            focused: AccessibilityNodeInfo,
+            incomingText: String
+        ): Boolean {
+            if (incomingText == "\n" || incomingText == "\r") {
+                return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    focused.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+                } else {
+                    false
+                }
+            }
+
+            val rawText = focused.text?.toString().orEmpty()
+            val isShowingHint = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && focused.isShowingHintText
+
+            if (focused.isPassword && !isShowingHint) {
+                val looksMasked = rawText.any { ch -> ch == '\u2022' || ch == '\u25CF' || ch == '*' }
+                if (looksMasked) {
+                    Log.w(
+                        TAG,
+                        "Refusing ACTION_SET_TEXT on OEM-masked password field to avoid corrupting masked input."
+                    )
+                    return false
+                }
+            }
+
+            val (updated, newCursor) = computeTextEdit(
+                rawText = rawText,
+                isShowingHint = isShowingHint,
+                selectionStart = focused.textSelectionStart,
+                selectionEnd = focused.textSelectionEnd,
+                incomingText = incomingText
+            )
+
+            val setTextArgs = Bundle().apply {
+                putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, updated)
+            }
+            val setOk = focused.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setTextArgs)
+
+            val selectionArgs = Bundle().apply {
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, newCursor)
+                putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, newCursor)
+            }
+            focused.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selectionArgs)
+            return setOk
+        }
 
         private val _isConnected = MutableStateFlow(false)
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()

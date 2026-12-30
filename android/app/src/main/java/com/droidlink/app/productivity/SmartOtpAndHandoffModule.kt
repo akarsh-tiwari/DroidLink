@@ -206,6 +206,10 @@ class SmartOtpAndHandoffModule(
 
         synchronized(otpLock) {
             pruneExpiredLocked(now)
+            val alreadyRecent = recentOtps.any { existing ->
+                existing.code == parsed.code && (now - existing.receivedAtMs) <= 10_000L
+            }
+            if (alreadyRecent) return null
             recentOtps.addFirst(parsed)
             while (recentOtps.size > 12) recentOtps.removeLast()
         }

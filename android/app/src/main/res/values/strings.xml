@@ -208,4 +208,15 @@
     <string name="batch9_dismiss_cta">Dismiss</string>
     <string name="batch9_close_cta">Close</string>
     <string name="batch9_back_cta">Back</string>
+    <string name="batch10_files_offline_banner_title">Mac Disconnected — Offline Queue Active</string>
+    <string name="batch10_files_offline_banner_body">Files, folders, and links you share now will queue locally and deliver automatically when your Mac reconnects.</string>
+    <string name="batch10_remote_desktop_warning_title">Mac Remote Desktop Notice</string>
+    <string name="batch10_mirror_accessibility_warning_title">Remote Touch &amp; Keys Paused</string>
+    <string name="batch10_mirror_accessibility_warning_body">Enable DroidLink Accessibility Service on Android so Mac clicks, scrolls, and keyboard input work during Zero-ADB Mirroring.</string>
+    <string name="batch10_accessibility_perm_title">Accessibility Service (Zero-ADB Touch &amp; Universal Control)</string>
+    <string name="batch10_accessibility_perm_enabled">Enabled — Remote touch, keys &amp; Universal Control ready</string>
+    <string name="batch10_accessibility_perm_disabled">Required for Zero-ADB screen control and cross-screen cursor</string>
+    <string name="batch10_open_accessibility_cta">Open Settings</string>
+    <string name="batch10_dictation_error_prefix">Dictation: %1$s</string>
+    <string name="batch10_uc_edge_active">Active edge: %1$s</string>
 </resources>

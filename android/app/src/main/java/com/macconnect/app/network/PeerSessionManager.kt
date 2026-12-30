@@ -1,6 +1,7 @@
 package com.macconnect.app.network
 
 import android.os.Build
+import com.google.gson.JsonObject
 import com.macconnect.app.protocol.*
 import com.macconnect.app.security.IdentityStore
 import com.macconnect.app.security.SessionCipher
@@ -371,16 +372,18 @@ class PeerSessionManager(
         if (hadAny) events.onMacDisconnected()
     }
 
-    fun revokeAndDisconnect(deviceId: String) {
+    fun revokeAndDisconnect(deviceId: String, notifyPeer: Boolean = true) {
         val target = synchronized(lock) { sessionsByDeviceId[deviceId] }
         if (target != null) {
-            target.sendText(
-                WireProtocol.encodeEnvelope(
-                    WireProtocol.MessageType.PAIR_REVOKE,
-                    identityStore.localDeviceId,
-                    EmptyPayload()
+            if (notifyPeer) {
+                target.sendText(
+                    WireProtocol.encodeEnvelope(
+                        WireProtocol.MessageType.PAIR_REVOKE,
+                        identityStore.localDeviceId,
+                        EmptyPayload()
+                    )
                 )
-            )
+            }
             target.close()
             handleTransportRemoved(target)
         }
@@ -991,19 +994,9 @@ class PeerSessionManager(
                     events.onClipboardReceived(unsealed)
                 }
             }
-            WireProtocol.MessageType.NOTIFICATION_REPLY -> {
-                if (raw.contains("\"key\"") && !raw.contains("\"notifKey\"")) {
-                    events.onV2EnvelopeReceived(raw)
-                } else {
-                    WireProtocol.decodeEnvelopePayload<NotificationReplyPayload>(raw)?.let { events.onNotificationReplyRequested(it.payload) }
-                }
-            }
+            WireProtocol.MessageType.NOTIFICATION_REPLY,
             WireProtocol.MessageType.NOTIFICATION_DISMISS -> {
-                if (raw.contains("\"key\"") && !raw.contains("\"notifKey\"")) {
-                    events.onV2EnvelopeReceived(raw)
-                } else {
-                    WireProtocol.decodeEnvelopePayload<NotificationDismissPayload>(raw)?.let { events.onNotificationDismissRequested(it.payload.notifKey) }
-                }
+                routeNotificationEnvelope(type, raw)
             }
             WireProtocol.MessageType.CALL_ACTION -> {
                 WireProtocol.decodeEnvelopePayload<CallActionPayload>(raw)?.let { events.onCallActionRequested(it.payload) }
@@ -1105,10 +1098,40 @@ class PeerSessionManager(
         transport.sendText(WireProtocol.encodeEnvelope(msgType, identityStore.localDeviceId, payload))
     }
 
+    /**
+     * Routes `notification_reply` and `notification_dismiss` using structured JSON payload key inspection
+     * (`payload.has("key")` -> Protocol V2) instead of fragile raw substring matching.
+     */
+    internal fun routeNotificationEnvelope(type: String, raw: String) {
+        if (isV2NotificationEnvelope(raw)) {
+            events.onV2EnvelopeReceived(raw)
+            return
+        }
+        when (type) {
+            WireProtocol.MessageType.NOTIFICATION_REPLY -> {
+                WireProtocol.decodeEnvelopePayload<NotificationReplyPayload>(raw)
+                    ?.let { events.onNotificationReplyRequested(it.payload) }
+            }
+            WireProtocol.MessageType.NOTIFICATION_DISMISS -> {
+                WireProtocol.decodeEnvelopePayload<NotificationDismissPayload>(raw)
+                    ?.let { events.onNotificationDismissRequested(it.payload.notifKey) }
+            }
+        }
+    }
+
     companion object {
         const val ACTIVE_PING_INTERVAL_MS: Long = 10_000L
         const val ACTIVE_PONG_TIMEOUT_MS: Long = 28_000L
         const val IDLE_PING_INTERVAL_MS: Long = 40_000L
         const val IDLE_PONG_TIMEOUT_MS: Long = 100_000L
+
+        internal fun isV2NotificationEnvelope(raw: String): Boolean {
+            return runCatching {
+                val root = WireProtocol.gson.fromJson(raw, JsonObject::class.java) ?: return false
+                val payloadElement = root.get("payload") ?: return false
+                if (!payloadElement.isJsonObject) return false
+                payloadElement.asJsonObject.has("key")
+            }.getOrDefault(false)
+        }
     }
 }

@@ -2,6 +2,7 @@ package com.macconnect.app.service
 
 import android.content.Context
 import android.os.Build
+import android.util.Log
 import com.droidlink.app.audio.ReverseAudioPlayer
 import com.droidlink.app.automation.ContextAutomationEngine
 import com.droidlink.app.backup.ScheduledBackupModule
@@ -68,6 +69,9 @@ import com.macconnect.app.security.TrustedMacDevice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.serialization.KSerializer
@@ -111,6 +115,12 @@ class DroidLinkV2Bridge(
         keyManagersProvider = { arrayOf(identityStore.createKeyManager()) }
     )
 
+    private val _lastTransportError = MutableStateFlow<String?>(null)
+    val lastTransportError: StateFlow<String?> = _lastTransportError.asStateFlow()
+
+    @Volatile
+    var onTransportDropped: ((type: String, reason: String) -> Unit)? = null
+
     val router = object : com.droidlink.app.protocol.DroidLinkTransportRouter {
         override val localDeviceId: String
             get() = identityStore.localDeviceId
@@ -122,10 +132,12 @@ class DroidLinkV2Bridge(
             targetDeviceId: String?
         ) {
             if (reconnectEngine.state.value is AndroidConnectionState.Connected) {
+                _lastTransportError.value = null
                 reconnectEngine.send(type, payload, serializer, targetDeviceId)
                 return
             }
             if (sessionManager.isConnected) {
+                _lastTransportError.value = null
                 val frame = ProtocolCodec.encodeEnvelope(
                     type = type,
                     deviceId = localDeviceId,
@@ -134,7 +146,12 @@ class DroidLinkV2Bridge(
                     serializer = serializer
                 )
                 sessionManager.sendRawJson(frame, targetDeviceId)
+                return
             }
+            val msg = "Not connected to Mac — action not sent"
+            Log.w("DroidLinkV2Bridge", "$msg (dropped V2 envelope type=$type target=${targetDeviceId ?: "active"})")
+            _lastTransportError.value = msg
+            onTransportDropped?.invoke(type, msg)
         }
     }
 
@@ -854,12 +871,20 @@ class DroidLinkV2Bridge(
     fun dispatchRawEnvelope(rawJson: String) {
         val envelope = runCatching {
             ProtocolCodec.json.decodeFromString(RawWireEnvelope.serializer(), rawJson)
+        }.onFailure { err ->
+            Log.e("DroidLinkV2Bridge", "Failed to decode incoming V2 wire envelope: ${err.message}", err)
         }.getOrNull() ?: return
 
         scope.launch {
             for (module in modules) {
                 if (envelope.type in module.handledTypes) {
-                    runCatching { module.handle(envelope) }
+                    runCatching { module.handle(envelope) }.onFailure { err ->
+                        Log.e(
+                            "DroidLinkV2Bridge",
+                            "Module ${module::class.java.simpleName} failed handling V2 envelope type=${envelope.type}: ${err.message}",
+                            err
+                        )
+                    }
                 }
             }
         }

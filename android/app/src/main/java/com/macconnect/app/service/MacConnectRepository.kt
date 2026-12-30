@@ -10,6 +10,7 @@ import android.provider.MediaStore
 import com.droidlink.app.audio.AudioOutputRoute
 import com.droidlink.app.audio.ReverseAudioUiState
 import com.droidlink.app.backup.ScheduledBackupStatus
+import com.droidlink.app.connection.AndroidConnectionState
 import com.droidlink.app.control.FindMacState
 import com.droidlink.app.input.WirelessTrackpadClient
 import com.droidlink.app.mirror.MirrorStreamUiState
@@ -19,6 +20,7 @@ import com.droidlink.app.productivity.ContinuityV3UiState
 import com.droidlink.app.productivity.MacRemoteActionKind
 import com.droidlink.app.protocol.ClipboardFileHandlePayload
 import com.droidlink.app.protocol.InstalledAppInfo
+import com.droidlink.app.protocol.MessageTypes
 import com.droidlink.app.protocol.PinnedSnippetItem
 import com.droidlink.app.protocol.QuickNoteItem
 import com.droidlink.app.protocol.ScheduledBackupConfigPayload
@@ -109,7 +111,10 @@ data class ConnectionUiState(
     val connectedMacIds: Set<String> = emptySet()
 )
 
-class MacConnectRepository(context: Context) {
+class MacConnectRepository(
+    context: Context,
+    identityStoreOverride: IdentityStore? = null
+) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences("macconnect_prefs", Context.MODE_PRIVATE)
     private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -117,8 +122,9 @@ class MacConnectRepository(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + errorGuard)
 
     val integrityReport: IntegrityReport = RuntimeIntegrityGuard.evaluate(appContext)
-    val identityStore = IdentityStore.fromAndroidKeystore(appContext)
+    val identityStore = identityStoreOverride ?: IdentityStore.fromAndroidKeystore(appContext)
     val sessionManager = PeerSessionManager(identityStore = identityStore)
+    @Volatile internal var isConnectedOverrideForTest: (() -> Boolean)? = null
     @Volatile private var activeSharePayloadUris: List<Uri> = emptyList()
     val v2Bridge: DroidLinkV2Bridge by lazy {
         DroidLinkV2Bridge(
@@ -130,7 +136,17 @@ class MacConnectRepository(context: Context) {
             onProximityWifiHandoff = { peerDeviceId, payloadKind ->
                 executeProximityWifiHandoff(peerDeviceId, payloadKind)
             }
-        )
+        ).apply {
+            onTransportDropped = { type, reason ->
+                if (type !in BACKGROUND_TELEMETRY_V2_TYPES) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastTransportDropNoticeMs >= 2_500L) {
+                        lastTransportDropNoticeMs = now
+                        flashNotice(reason)
+                    }
+                }
+            }
+        }
     }
 
     val webcamState: StateFlow<WebcamStreamUiState> get() = v2Bridge.virtualAvBridge.uiState
@@ -300,9 +316,8 @@ class MacConnectRepository(context: Context) {
      * on Android 12–15, obeying Privacy Shield & `EXTRA_IS_SENSITIVE` filtering.
      */
     fun pushCurrentClipboardFromForeground(): Boolean {
-        val v2Sent = v2Bridge.clipboardHistory.pushCurrentClipboardToMac(force = true)
-        val v1Sent = if (!v2Sent) clipboardBridge.readAndSendCurrentClipboard(force = true) else false
-        return v2Sent || v1Sent
+        if (v2Bridge.privacyShield.shouldBlockClipboardSync()) return false
+        return v2Bridge.clipboardHistory.pushCurrentClipboardToMac(force = true)
     }
 
     /**
@@ -385,10 +400,22 @@ class MacConnectRepository(context: Context) {
     fun cancelPendingDial() = v2Bridge.smsAndCall.cancelPendingDial()
 
     fun flushOfflineQueueNow() {
+        if (!sessionManager.isConnected && v2Bridge.reconnectEngine.state.value !is AndroidConnectionState.Connected) {
+            flashNotice("Connect to your Mac first")
+            return
+        }
         val peerId = _connectionState.value.activeMac?.deviceId
         scope.launch {
-            runCatching { v2Bridge.offlineQueue.flushDueItems(peerDeviceId = peerId) }
+            val summary = runCatching { v2Bridge.offlineQueue.flushDueItems(peerDeviceId = peerId) }.getOrNull()
             refreshGlanceWidgetSnapshot()
+            val notice = when {
+                summary == null -> "Offline queue flush failed"
+                summary.delivered > 0 -> "Flushed ${summary.delivered} queued item(s) to Mac"
+                summary.rescheduled > 0 || summary.deadLettered > 0 ->
+                    "${summary.rescheduled} item(s) rescheduled (${summary.deadLettered} failed)"
+                else -> "Offline queue is up to date"
+            }
+            flashNotice(notice)
         }
     }
 
@@ -511,6 +538,7 @@ class MacConnectRepository(context: Context) {
     @Volatile private var monitoringStarted = false
     @Volatile private var socketsBound = false
     @Volatile private var reconnectBackoffIdx = 0
+    @Volatile private var lastTransportDropNoticeMs = 0L
 
     init {
         clipboardBridge.syncEnabled = _settings.value.clipboardSyncEnabled
@@ -591,6 +619,10 @@ class MacConnectRepository(context: Context) {
                 }
                 refreshGlanceWidgetSnapshot()
                 scope.launch {
+                    v2Bridge.multiNetwork.refreshLocalInterfaces(publishToPeer = true)
+                    v2Bridge.notificationSync.pushAllActiveNotifications(includeIcons = true)
+                    v2Bridge.systemSync.pushCurrentBatteryAndDnd(targetDeviceId = mac.deviceId)
+                    v2Bridge.macroDeck.requestRemoteDeckState()
                     v2Bridge.quickNotes.requestFullSync(mac.deviceId)
                     v2Bridge.clipboardHistory.syncAllPinnedSnippets(mac.deviceId)
                     v2Bridge.systemSync.refreshAndPushStorageStatus(includeMediaEstimate = true, targetDeviceId = mac.deviceId)
@@ -654,7 +686,15 @@ class MacConnectRepository(context: Context) {
             override fun onClipboardReceived(payload: ClipboardUpdatePayload) {
                 if (_settings.value.clipboardSyncEnabled) {
                     scope.launch(Dispatchers.Main) {
-                        clipboardBridge.applyRemoteClipboard(payload)
+                        val applied = clipboardBridge.applyRemoteClipboard(payload)
+                        if (applied) {
+                            v2Bridge.clipboardHistory.recordExternalRemoteClip(
+                                text = payload.textContent,
+                                mimeType = payload.mimeType,
+                                sourceApp = "Mac",
+                                imageBase64 = payload.imageBase64
+                            )
+                        }
                     }
                 }
             }
@@ -716,7 +756,7 @@ class MacConnectRepository(context: Context) {
             override fun onTextShared(payload: TextSharePayload) {
                 scope.launch(Dispatchers.Main) {
                     val hash = WireProtocol.sha256Hex(payload.text.toByteArray())
-                    clipboardBridge.applyRemoteClipboard(
+                    val applied = clipboardBridge.applyRemoteClipboard(
                         ClipboardUpdatePayload(
                             clipId = "share",
                             mimeType = "text/plain",
@@ -725,6 +765,13 @@ class MacConnectRepository(context: Context) {
                             imageBase64 = null
                         )
                     )
+                    if (applied) {
+                        v2Bridge.clipboardHistory.recordExternalRemoteClip(
+                            text = payload.text,
+                            mimeType = "text/plain",
+                            sourceApp = "Mac"
+                        )
+                    }
                     flashNotice("Text received from Mac")
                 }
             }
@@ -962,11 +1009,21 @@ class MacConnectRepository(context: Context) {
     }
 
     fun sendClipboardNow() {
-        val sent = clipboardBridge.readAndSendCurrentClipboard(force = true)
+        val connected = isConnectedOverrideForTest?.invoke() ?: (
+            sessionManager.isConnected ||
+                v2Bridge.reconnectEngine.state.value is AndroidConnectionState.Connected
+            )
+        if (!connected) {
+            flashNotice("Connect to your Mac first")
+            return
+        }
+        if (v2Bridge.privacyShield.shouldBlockClipboardSync() || v2Bridge.clipboardHistory.isCurrentClipboardSensitive()) {
+            flashNotice("Blocked by Privacy Shield")
+            return
+        }
+        val sent = pushCurrentClipboardFromForeground()
         if (sent) {
             flashNotice("Clipboard synced to Mac")
-        } else if (!sessionManager.isConnected) {
-            flashNotice("Connect to your Mac first")
         } else {
             flashNotice("Clipboard is empty")
         }
@@ -1049,8 +1106,14 @@ class MacConnectRepository(context: Context) {
     }
 
     fun revokeTrustedMac(deviceId: String) {
-        v2Bridge.privacyShield.revokeRemoteSession(deviceId, reason = "Revoked from Android")
-        sessionManager.revokeAndDisconnect(deviceId)
+        // Send pair_revoke exactly once synchronously before tearing down the socket,
+        // then run Privacy Shield audit/biometric/trust cleanup with notifyPeer = false.
+        sessionManager.revokeAndDisconnect(deviceId, notifyPeer = true)
+        v2Bridge.privacyShield.revokeRemoteSession(
+            deviceId = deviceId,
+            reason = "Revoked from Android",
+            notifyPeer = false
+        )
         v2Bridge.revokeDeviceFromBothTrustStores(deviceId)
         _trustedMacs.value = identityStore.loadTrustedDevices()
     }
@@ -1418,5 +1481,16 @@ class MacConnectRepository(context: Context) {
         private const val KEY_LAST_SEEN_VERSION = WhatsNewVersionStore.KEY_LAST_SEEN_VERSION
         private const val CURRENT_RELEASE_VERSION = WhatsNewVersionStore.CURRENT_VERSION
         val RECONNECT_BACKOFF_MS: LongArray = longArrayOf(2_000L, 4_000L, 8_000L, 20_000L, 60_000L)
+        private val BACKGROUND_TELEMETRY_V2_TYPES: Set<String> = setOf(
+            MessageTypes.BATTERY_STATUS,
+            MessageTypes.DND_STATE,
+            MessageTypes.STORAGE_STATUS_RESPONSE,
+            MessageTypes.NETWORK_ENDPOINTS,
+            MessageTypes.NOTIFICATION_POST,
+            MessageTypes.NOTIFICATION_DISMISS,
+            MessageTypes.MEDIA_STATE,
+            MessageTypes.MIRROR_STATUS,
+            MessageTypes.PROXIMITY_LOCK_STATUS
+        )
     }
 }

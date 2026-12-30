@@ -150,28 +150,29 @@ class ClipboardBridge(
         }
     }
 
-    fun applyRemoteClipboard(update: ClipboardUpdatePayload) {
-        if (!syncEnabled) return
-        if (shouldBlockForPrivacy?.invoke() == true) return
-        val cm = clipboard ?: return
+    fun applyRemoteClipboard(update: ClipboardUpdatePayload): Boolean {
+        if (!syncEnabled) return false
+        if (shouldBlockForPrivacy?.invoke() == true) return false
+        val cm = clipboard ?: return false
 
-        when (update.mimeType) {
+        return when (update.mimeType) {
             "text/plain" -> {
-                val text = update.textContent ?: return
+                val text = update.textContent ?: return false
                 val bytes = text.toByteArray(StandardCharsets.UTF_8)
-                if (bytes.isEmpty() || bytes.size > 512 * 1024) return
+                if (bytes.isEmpty() || bytes.size > 512 * 1024) return false
                 val computed = WireProtocol.sha256Hex(bytes)
-                if (!computed.equals(update.contentHash, ignoreCase = true)) return
+                if (!computed.equals(update.contentHash, ignoreCase = true)) return false
                 rememberHash(computed)
                 cm.setPrimaryClip(ClipData.newPlainText("Mac-connect Clipboard", text))
+                true
             }
             "image/png" -> {
-                if (!imageSyncEnabled) return
-                val b64 = update.imageBase64 ?: return
-                val pngBytes = try { Base64.decode(b64, Base64.DEFAULT) } catch (_: Exception) { return }
-                if (pngBytes.isEmpty() || pngBytes.size > WireProtocol.MAX_CLIPBOARD_IMAGE_BYTES) return
+                if (!imageSyncEnabled) return false
+                val b64 = update.imageBase64 ?: return false
+                val pngBytes = try { Base64.decode(b64, Base64.DEFAULT) } catch (_: Exception) { return false }
+                if (pngBytes.isEmpty() || pngBytes.size > WireProtocol.MAX_CLIPBOARD_IMAGE_BYTES) return false
                 val computed = WireProtocol.sha256Hex(pngBytes)
-                if (!computed.equals(update.contentHash, ignoreCase = true)) return
+                if (!computed.equals(update.contentHash, ignoreCase = true)) return false
                 rememberHash(computed)
 
                 try {
@@ -180,9 +181,12 @@ class ClipboardBridge(
                     FileOutputStream(imgFile).use { it.write(pngBytes) }
                     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", imgFile)
                     cm.setPrimaryClip(ClipData.newUri(context.contentResolver, "Mac-connect Image", uri))
+                    true
                 } catch (_: Exception) {
+                    false
                 }
             }
+            else -> false
         }
     }
 

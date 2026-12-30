@@ -405,6 +405,41 @@ class ClipboardHistoryModule(
         return true
     }
 
+    /**
+     * Returns true when the current Android primary clip is flagged sensitive (`EXTRA_IS_SENSITIVE`).
+     */
+    fun isCurrentClipboardSensitive(): Boolean {
+        val clip = runCatching { clipboardManager.primaryClip }.getOrNull() ?: return false
+        val desc = clip.description ?: return false
+        return ClipboardSensitiveFilter.isSensitiveClip(desc)
+    }
+
+    /**
+     * Records a clipboard item received over the legacy V1 path into unified V2 Clipboard History
+     * while updating loop-echo state so it is never re-echoed back to Mac.
+     */
+    fun recordExternalRemoteClip(
+        text: String?,
+        mimeType: String = "text/plain",
+        sourceApp: String = "Mac",
+        imageBase64: String? = null
+    ) {
+        if (text.isNullOrEmpty() && imageBase64.isNullOrEmpty()) return
+        val now = System.currentTimeMillis()
+        val hashSource = text ?: imageBase64 ?: return
+        lastAppliedHash = sha256Hex(hashSource)
+        lastAppliedAtMs = now
+        val payload = ClipboardPushPayload(
+            entryId = UUID.randomUUID().toString(),
+            mimeType = mimeType,
+            text = text,
+            imageBase64 = imageBase64,
+            timestamp = now,
+            sourceApp = sourceApp
+        )
+        recordEntry(payload)
+    }
+
     fun copyFromHistory(entry: ClipboardPushPayload, alsoPushToMac: Boolean = false) {
         applyToAndroidClipboard(entry)
         if (alsoPushToMac) {

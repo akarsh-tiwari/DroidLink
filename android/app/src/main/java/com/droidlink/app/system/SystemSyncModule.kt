@@ -243,6 +243,42 @@ class SystemSyncModule(
         }
     }
 
+    /**
+     * Immediately pushes current battery telemetry (bypassing transition debouncer) and DND state
+     * so a newly connected Mac dashboard populates live system status without waiting for a delta.
+     */
+    fun pushCurrentBatteryAndDnd(targetDeviceId: String? = null) {
+        val intent = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+        if (level >= 0 && scale > 0) {
+            val percent = ((level * 100f) / scale).toInt().coerceIn(0, 100)
+            val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL
+            val tempTenths = intent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) ?: Int.MIN_VALUE
+            val tempC = if (tempTenths != Int.MIN_VALUE) tempTenths / 10.0 else null
+            val isPowerSave = powerManager.isPowerSaveMode
+            val payload = BatteryStatusPayload(
+                levelPercent = percent,
+                isCharging = isCharging,
+                isPowerSave = isPowerSave,
+                temperatureC = tempC,
+                estimatedMinutesRemaining = null
+            )
+            scope.launch {
+                router.send(
+                    type = MessageTypes.BATTERY_STATUS,
+                    payload = payload,
+                    serializer = BatteryStatusPayload.serializer(),
+                    targetDeviceId = targetDeviceId
+                )
+            }
+        }
+        if (canPushPhoneDndToMac()) {
+            pushDndState(targetDeviceId = targetDeviceId)
+        }
+    }
+
     override suspend fun handle(envelope: RawWireEnvelope) {
         when (envelope.type) {
             MessageTypes.BATTERY_STATUS -> {

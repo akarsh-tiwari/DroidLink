@@ -53,7 +53,9 @@ import com.droidlink.app.protocol.ScreenshotConfigPayload
 import com.droidlink.app.protocol.StorageStatusPayload
 import com.droidlink.app.proximity.ProximityOverlayState
 import com.droidlink.app.security.PrivacyShieldState
+import com.droidlink.app.input.DictationSenderStatus
 import com.droidlink.app.input.VoiceDictationSenderState
+import com.droidlink.app.network.MultiNetworkUiState
 import com.droidlink.app.system.DndSyncDirection
 import com.droidlink.app.system.WebcamStreamUiState
 import com.droidlink.app.transfer.QosThrottleStatus
@@ -382,7 +384,9 @@ fun AndroidRttSparklineAndTransportCard(
     bleActive: Boolean,
     onRefreshNetwork: () -> Unit,
     onProbeVpnP2p: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    multiNetworkState: MultiNetworkUiState? = null,
+    onTransportFeedback: ((String) -> Unit)? = null
 ) {
     var selectedTransport by remember(connection.transportLabel, connection.isUsbTransport) {
         mutableStateOf(
@@ -456,8 +460,50 @@ fun AndroidRttSparklineAndTransportCard(
                     FilterChip(
                         selected = active,
                         onClick = {
-                            selectedTransport = mode
-                            if (mode == "VPN P2P") onProbeVpnP2p() else onRefreshNetwork()
+                            val usbAvailable = connection.isUsbTransport || !multiNetworkState?.usbTetheringIp.isNullOrBlank()
+                            val wifiAvailable = !multiNetworkState?.wifiLanIp.isNullOrBlank() ||
+                                multiNetworkState?.localHotspot?.active == true ||
+                                (connection.isConnected && !connection.isUsbTransport)
+                            val vpnAvailable = !multiNetworkState?.meshVpnIp.isNullOrBlank() ||
+                                multiNetworkState?.p2pHolePunchReady == true
+                            when (mode) {
+                                "USB Direct" -> {
+                                    onRefreshNetwork()
+                                    if (usbAvailable) {
+                                        selectedTransport = mode
+                                        onTransportFeedback?.invoke("USB Direct transport active")
+                                    } else {
+                                        onTransportFeedback?.invoke("USB Direct unavailable — connect a USB cable and enable USB Tethering")
+                                    }
+                                }
+                                "5 GHz Wi-Fi" -> {
+                                    onRefreshNetwork()
+                                    if (wifiAvailable) {
+                                        selectedTransport = mode
+                                        onTransportFeedback?.invoke("Direct Wi-Fi LAN transport selected")
+                                    } else {
+                                        onTransportFeedback?.invoke("5 GHz Wi-Fi unavailable — connect to your local Wi-Fi network")
+                                    }
+                                }
+                                "VPN P2P" -> {
+                                    onProbeVpnP2p()
+                                    if (vpnAvailable) {
+                                        selectedTransport = mode
+                                        onTransportFeedback?.invoke("VPN P2P transport ready (${multiNetworkState?.meshVpnType ?: "STUN/ICE"})")
+                                    } else {
+                                        onTransportFeedback?.invoke("VPN P2P unavailable — no Tailscale/WireGuard interface detected; probing STUN…")
+                                    }
+                                }
+                                "BLE" -> {
+                                    onRefreshNetwork()
+                                    if (bleActive) {
+                                        selectedTransport = mode
+                                        onTransportFeedback?.invoke("BLE Proximity beacon active")
+                                    } else {
+                                        onTransportFeedback?.invoke("BLE Proximity inactive — grant Bluetooth permissions to enable")
+                                    }
+                                }
+                            }
                         },
                         label = { Text(mode, style = MaterialTheme.typography.labelSmall) },
                         leadingIcon = if (active) {
@@ -854,10 +900,18 @@ fun InputControlExtensionsCard(
     onLaunchDocScanner: (() -> Unit)? = null,
     hasActiveMarkupDoc: Boolean = false,
     onLaunchPdfMarkup: (() -> Unit)? = null,
+    arrangedEdge: String? = null,
     onSelectUniversalControlEdge: ((String) -> Unit)? = null,
     onOpenMacroDeck: (() -> Unit)? = null
 ) {
-    var selectedEdge by remember { mutableStateOf("Right") }
+    val normalizedInitialEdge = remember(arrangedEdge) {
+        when (arrangedEdge?.lowercase()) {
+            "left" -> "Left"
+            "bottom" -> "Bottom"
+            else -> "Right"
+        }
+    }
+    var selectedEdge by remember(normalizedInitialEdge) { mutableStateOf(normalizedInitialEdge) }
     var localDictationActive by remember { mutableStateOf(false) }
     val liveDictationActive = dictationState?.isListening ?: localDictationActive
     var lastActionNote by remember { mutableStateOf<String?>(null) }
@@ -933,11 +987,23 @@ fun InputControlExtensionsCard(
 
             // Universal Control Edge Configurator
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    "Universal Control Edge (Phone Relative to Mac)",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Universal Control Edge (Phone Relative to Mac)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = stringResource(R.string.batch10_uc_edge_active, selectedEdge),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf("Left", "Right", "Bottom").forEach { edge ->
                         FilterChip(
@@ -945,7 +1011,11 @@ fun InputControlExtensionsCard(
                             onClick = {
                                 selectedEdge = edge
                                 onSelectUniversalControlEdge?.invoke(edge)
-                                lastActionNote = "Universal Control edge set to $edge"
+                                lastActionNote = if (isMacConnected) {
+                                    "Synced Universal Control edge: $edge"
+                                } else {
+                                    "Connect to Mac first"
+                                }
                             },
                             label = { Text(edge) },
                             modifier = Modifier
@@ -1014,12 +1084,51 @@ fun InputControlExtensionsCard(
                 }
             }
 
-            val dictationCaption = dictationState?.let { ds ->
-                ds.interimTranscript.takeIf { it.isNotBlank() }?.let { "Live: $it" }
-                    ?: ds.statusMessage
-            } ?: lastActionNote
-            dictationCaption?.let {
-                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+            val isDictationErrorState = dictationState?.status in setOf(
+                DictationSenderStatus.UNAVAILABLE_OFFLINE,
+                DictationSenderStatus.PERMISSION_REQUIRED,
+                DictationSenderStatus.ERROR
+            )
+            if (isDictationErrorState && !dictationState?.statusMessage.isNullOrBlank()) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("voice_dictation_error_banner"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.55f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = "Voice Dictation Status",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.batch10_dictation_error_prefix,
+                                dictationState?.statusMessage.orEmpty()
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer
+                        )
+                    }
+                }
+            } else {
+                val dictationCaption = dictationState?.let { ds ->
+                    ds.interimTranscript.takeIf { it.isNotBlank() }?.let { "Live: $it" }
+                        ?: ds.statusMessage
+                } ?: lastActionNote
+                dictationCaption?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                }
             }
         }
     }

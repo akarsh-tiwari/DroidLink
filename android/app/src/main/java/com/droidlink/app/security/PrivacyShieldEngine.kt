@@ -413,16 +413,22 @@ class PrivacyShieldEngine(
      * `[FEAT-18]` Remote Session Revocation: notifies peer via `PAIR_REVOKE`, wipes trust stores,
      * terminates active transport session, and records an immutable audit log entry.
      */
-    fun revokeRemoteSession(deviceId: String, reason: String = "Revoked by user") {
+    fun revokeRemoteSession(
+        deviceId: String,
+        reason: String = "Revoked by user",
+        notifyPeer: Boolean = true
+    ) {
         remoteFileBiometricGate.revokeApproval(deviceId)
         scope.launch {
-            runCatching {
-                router.send(
-                    type = MessageTypes.PAIR_REVOKE,
-                    payload = PairRevokePayload(reason = reason),
-                    serializer = PairRevokePayload.serializer(),
-                    targetDeviceId = deviceId
-                )
+            if (notifyPeer) {
+                runCatching {
+                    router.send(
+                        type = MessageTypes.PAIR_REVOKE,
+                        payload = PairRevokePayload(reason = reason),
+                        serializer = PairRevokePayload.serializer(),
+                        targetDeviceId = deviceId
+                    )
+                }
             }
             onRevokeTrustStores(deviceId)
             onTerminateActiveSession(deviceId, reason)

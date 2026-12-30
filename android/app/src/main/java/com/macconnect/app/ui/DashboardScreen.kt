@@ -22,6 +22,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -158,6 +160,8 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     }.collectAsState(initial = emptyList())
     val qosStatus by repository.v2Bridge.bandwidthQos.status.collectAsState()
     val dictationState by repository.v2Bridge.voiceDictation.state.collectAsState()
+    val universalControlState by repository.v2Bridge.universalControlReceiver.state.collectAsState()
+    val mirrorAccessibilityWarning by repository.v2Bridge.zeroAdbMirror.accessibilityWarning.collectAsState()
     val macRemoteDesktopState by repository.v2Bridge.macRemoteDesktop.state.collectAsState()
     val sidecarDisplayState by repository.v2Bridge.sidecarDisplay.state.collectAsState()
     val activeMarkupSession by repository.v2Bridge.documentScanner.activeMarkupSession.collectAsState()
@@ -708,7 +712,9 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                             connection = connectionState,
                             bleActive = isBleProximityActive,
                             onRefreshNetwork = { repository.refreshMultiNetwork() },
-                            onProbeVpnP2p = { repository.probeStunP2p() }
+                            onProbeVpnP2p = { repository.probeStunP2p() },
+                            multiNetworkState = multiNetworkState,
+                            onTransportFeedback = { repository.flashNotice(it) }
                         )
                         ContinuityFloatingPillStrip(
                             proximityOverlayState = proximityOverlayState,
@@ -886,6 +892,60 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                             onToggleInternalAudio = { enabled -> repository.updateZeroAdbMirrorConfig(includeAudio = enabled) }
                         )
                     }
+                    if (mirrorAccessibilityWarning && !mirrorAccessibilityReady) {
+                        item {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("mirror_accessibility_warning_card"),
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f))
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AccessibilityNew,
+                                        contentDescription = stringResource(R.string.batch10_mirror_accessibility_warning_title),
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = stringResource(R.string.batch10_mirror_accessibility_warning_title),
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.batch10_mirror_accessibility_warning_body),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onErrorContainer
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            runCatching {
+                                                context.startActivity(
+                                                    Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                )
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("mirror_open_accessibility_settings_button")
+                                    ) {
+                                        Text(stringResource(R.string.batch10_open_accessibility_cta))
+                                    }
+                                }
+                            }
+                        }
+                    }
                     item {
                         MacRemoteDesktopLaunchCard(
                             state = macRemoteDesktopState,
@@ -899,6 +959,18 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                                 )
                             }
                         )
+                    }
+                    val mirrorRemoteDesktopAlert = listOfNotNull(
+                        macRemoteDesktopState.errorMessage?.takeIf { it.isNotBlank() },
+                        macRemoteDesktopState.fallbackGuidance?.takeIf { it.isNotBlank() }
+                    ).distinct().joinToString("\n")
+                    if (mirrorRemoteDesktopAlert.isNotBlank()) {
+                        item {
+                            MacRemoteDesktopWarningCard(
+                                message = mirrorRemoteDesktopAlert,
+                                modifier = Modifier.testTag("mirror_remote_desktop_warning_card")
+                            )
+                        }
                     }
                     item {
                         MirrorAvExtensionsBentoCard(
@@ -986,6 +1058,18 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                             }
                         )
                     }
+                    val controlRemoteDesktopAlert = listOfNotNull(
+                        macRemoteDesktopState.errorMessage?.takeIf { it.isNotBlank() },
+                        macRemoteDesktopState.fallbackGuidance?.takeIf { it.isNotBlank() }
+                    ).distinct().joinToString("\n")
+                    if (controlRemoteDesktopAlert.isNotBlank()) {
+                        item {
+                            MacRemoteDesktopWarningCard(
+                                message = controlRemoteDesktopAlert,
+                                modifier = Modifier.testTag("control_remote_desktop_warning_card")
+                            )
+                        }
+                    }
                     item {
                         InputControlExtensionsCard(
                             isMacConnected = connectionState.isConnected,
@@ -1023,7 +1107,12 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                             onLaunchPdfMarkup = {
                                 repository.v2Bridge.documentScanner.launchMarkupActivity()
                             },
+                            arrangedEdge = universalControlState.arrangedEdge,
                             onSelectUniversalControlEdge = { edge ->
+                                if (!connectionState.isConnected) {
+                                    repository.flashNotice("Connect to Mac first")
+                                    return@InputControlExtensionsCard
+                                }
                                 uiScope.launch {
                                     runCatching {
                                         val ucSessionId = repository.v2Bridge.universalControlReceiver.state.value.sessionId
@@ -1039,6 +1128,7 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                                             serializer = UcStatePayload.serializer(),
                                             targetDeviceId = connectionState.activeMac?.deviceId
                                         )
+                                        repository.flashNotice("Synced Universal Control edge: $edge")
                                     }
                                 }
                             },
@@ -1094,6 +1184,7 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     context = context,
                     refreshKey = permissionRefreshTick,
                     settings = settings,
+                    accessibilityReady = mirrorAccessibilityReady,
                     onUpdateSettings = { repository.updateSettings(it) },
                     onRequestRuntimePermissions = { perms -> multiPermLauncher.launch(perms) },
                     onRequestResetTrust = { showResetConfirmDialog = true },
@@ -1110,9 +1201,15 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                                     }
                                 },
                                 onExportDiagnosticBundle = {
-                                    runCatching {
+                                    val exportedName = runCatching {
                                         repository.v2Bridge.diagnostics.exportSanitizedBundleToFile().name
                                     }.getOrNull()
+                                    if (exportedName != null) {
+                                        repository.flashNotice("Exported $exportedName")
+                                    } else {
+                                        repository.flashNotice("Failed to export diagnostic bundle")
+                                    }
+                                    exportedName
                                 }
                             )
                             PrivacyShieldAndAuditLogCard(
@@ -1131,7 +1228,7 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                                     }
                                 },
                                 onRevokeActiveSession = { deviceId ->
-                                    repository.v2Bridge.privacyShield.revokeRemoteSession(deviceId, "Revoked from Security & Health")
+                                    repository.revokeTrustedMac(deviceId)
                                 }
                             )
                             GitHubUpdaterSettingsCard(
@@ -1231,6 +1328,40 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                         }
                     }
                 )
+            }
+
+            AnimatedVisibility(
+                visible = currentTab != NavSection.OVERVIEW && !connectionState.handoffNotice.isNullOrBlank(),
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Surface(
+                    modifier = Modifier.testTag("global_handoff_notice_banner"),
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.inverseSurface,
+                    shadowElevation = 4.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Info,
+                            contentDescription = "Status notice",
+                            tint = MaterialTheme.colorScheme.inverseOnSurface,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = connectionState.handoffNotice.orEmpty(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.inverseOnSurface
+                        )
+                    }
+                }
             }
 
             ChipkaoProximityOverlay(
@@ -2403,6 +2534,44 @@ private fun AirDropTabContent(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        if (!connection.isConnected) {
+            item {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("files_disconnected_offline_banner"),
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, ContinuityTokens.AmberWarn.copy(alpha = 0.65f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudOff,
+                            contentDescription = stringResource(R.string.batch10_files_offline_banner_title),
+                            tint = ContinuityTokens.AmberWarn
+                        )
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = stringResource(R.string.batch10_files_offline_banner_title),
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = stringResource(R.string.batch10_files_offline_banner_body),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
         item {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 filesSyncExtras()
@@ -2786,6 +2955,7 @@ private fun SettingsAndPermissionsTab(
     context: Context,
     refreshKey: Int,
     settings: AppSettings,
+    accessibilityReady: Boolean,
     onUpdateSettings: ((AppSettings) -> AppSettings) -> Unit,
     onRequestRuntimePermissions: (Array<String>) -> Unit,
     onRequestResetTrust: () -> Unit,
@@ -2952,6 +3122,26 @@ private fun SettingsAndPermissionsTab(
             )
         }
 
+        item {
+            PermissionRowCard(
+                title = stringResource(R.string.batch10_accessibility_perm_title),
+                subtitle = if (accessibilityReady) {
+                    stringResource(R.string.batch10_accessibility_perm_enabled)
+                } else {
+                    stringResource(R.string.batch10_accessibility_perm_disabled)
+                },
+                granted = accessibilityReady,
+                onGrant = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                },
+                modifier = Modifier.testTag("settings_accessibility_permission_row")
+            )
+        }
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             item {
                 PermissionRowCard(
@@ -3047,9 +3237,15 @@ private fun SettingsAndPermissionsTab(
 }
 
 @Composable
-private fun PermissionRowCard(title: String, subtitle: String, granted: Boolean, onGrant: () -> Unit) {
+private fun PermissionRowCard(
+    title: String,
+    subtitle: String,
+    granted: Boolean,
+    onGrant: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outline)
@@ -3069,7 +3265,51 @@ private fun PermissionRowCard(title: String, subtitle: String, granted: Boolean,
                 Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (!granted) {
-                FilledTonalButton(onClick = onGrant) { Text("Enable") }
+                FilledTonalButton(
+                    onClick = onGrant,
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) { Text("Enable") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MacRemoteDesktopWarningCard(
+    message: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+        border = BorderStroke(1.dp, ContinuityTokens.AmberWarn.copy(alpha = 0.7f))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.Warning,
+                contentDescription = stringResource(R.string.batch10_remote_desktop_warning_title),
+                tint = ContinuityTokens.AmberWarn,
+                modifier = Modifier.padding(top = 2.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = stringResource(R.string.batch10_remote_desktop_warning_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
             }
         }
     }

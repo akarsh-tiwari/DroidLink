@@ -32,6 +32,7 @@ data class TrackpadUiState(
     val isDragLocked: Boolean = false,
     val accessibilityGranted: Boolean = true,
     val accessibilityGuidance: String? = null,
+    val errorMessage: String? = null,
     val sensitivity: Float = 1.35f,
     val naturalScroll: Boolean = true,
     val transportMode: String = "UDP",
@@ -71,28 +72,55 @@ class WirelessTrackpadClient(
 
     fun startSession() {
         val host = macHostProvider()?.trim()
-        if (host.isNullOrEmpty()) return
-        val st = _uiState.value
-
-        scope.launch {
-            runCatching {
-                targetAddress = InetAddress.getByName(host)
-                val sock = DatagramSocket().apply {
-                    soTimeout = 1_500
-                    trafficClass = 0x10 // IPTOS_LOWDELAY
-                }
-                udpSocket?.close()
-                udpSocket = sock
-                useWebsocketFallback = false
-            }.onFailure {
-                useWebsocketFallback = true
+        if (host.isNullOrEmpty()) {
+            _uiState.update {
+                it.copy(
+                    isActive = false,
+                    errorMessage = "Connect to a paired Mac first"
+                )
             }
+            return
+        }
+        val st = _uiState.value
+        val isUsbLoopback = host == "127.0.0.1" || host == "::1"
 
+        if (isUsbLoopback) {
+            // USB TCP-only port forwarding cannot carry raw UDP datagrams — route via WebSocket fallback.
+            runCatching { udpSocket?.close() }
+            udpSocket = null
+            targetAddress = null
+            useWebsocketFallback = true
             _uiState.update {
                 it.copy(
                     isActive = true,
-                    transportMode = if (useWebsocketFallback) "WebSocket" else "UDP"
+                    transportMode = "USB/WS",
+                    errorMessage = null
                 )
+            }
+        }
+
+        scope.launch {
+            if (!isUsbLoopback) {
+                runCatching {
+                    targetAddress = InetAddress.getByName(host)
+                    val sock = DatagramSocket().apply {
+                        soTimeout = 1_500
+                        trafficClass = 0x10 // IPTOS_LOWDELAY
+                    }
+                    udpSocket?.close()
+                    udpSocket = sock
+                    useWebsocketFallback = false
+                }.onFailure {
+                    useWebsocketFallback = true
+                }
+
+                _uiState.update {
+                    it.copy(
+                        isActive = true,
+                        transportMode = if (useWebsocketFallback) "WebSocket" else "UDP",
+                        errorMessage = null
+                    )
+                }
             }
 
             runCatching {
