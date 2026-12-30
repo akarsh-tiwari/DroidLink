@@ -52,8 +52,8 @@ if [[ "$ACTIVE_DEV_DIR" == "/Library/Developer/CommandLineTools"* ]]; then
 fi
 
 echo "==> 1/6 Compiling DroidLink v3.1.0 host application (swift build -c release)…"
-swift build -c release "${EXTRA_SWIFT_FLAGS[@]}"
-BIN_PATH="$(swift build -c release "${EXTRA_SWIFT_FLAGS[@]}" --show-bin-path)/$EXECUTABLE"
+swift build -c release ${EXTRA_SWIFT_FLAGS[@]+"${EXTRA_SWIFT_FLAGS[@]}"}
+BIN_PATH="$(swift build -c release ${EXTRA_SWIFT_FLAGS[@]+"${EXTRA_SWIFT_FLAGS[@]}"} --show-bin-path)/$EXECUTABLE"
 
 echo "==> 2/6 Assembling $APP_NAME.app bundle, Share Extension, Finder FileProvider, Camera System Extension & Virtual Mic HAL Driver…"
 rm -rf "$APP"
