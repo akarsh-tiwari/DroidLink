@@ -134,7 +134,7 @@ private final class ExtensionBridgeStore: @unchecked Sendable {
 final class DroidLinkFileProviderItem: NSObject, NSFileProviderItem {
     private let cached: BridgeCachedItem
 
-    init(cached: BridgeCachedItem) {
+    fileprivate init(cached: BridgeCachedItem) {
         self.cached = cached
         super.init()
     }
@@ -185,7 +185,7 @@ final class DroidLinkFileProviderEnumerator: NSObject, NSFileProviderEnumerator 
     private let enumeratedIdentifier: NSFileProviderItemIdentifier
     private let store: ExtensionBridgeStore
 
-    init(enumeratedItemIdentifier: NSFileProviderItemIdentifier, store: ExtensionBridgeStore) {
+    fileprivate init(enumeratedItemIdentifier: NSFileProviderItemIdentifier, store: ExtensionBridgeStore) {
         self.enumeratedIdentifier = enumeratedItemIdentifier
         self.store = store
         super.init()
