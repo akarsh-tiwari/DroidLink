@@ -211,12 +211,6 @@ public final class DroidLinkAppState: ObservableObject {
         self.multiNetwork.lanOnlyStrictModeProvider = { [weak shield] in
             shield?.isLanOnlyStrictModeActive ?? false
         }
-        self.privacyShield.$lanOnlyStrictMode
-            .removeDuplicates()
-            .sink { [weak self] enabled in
-                self?.githubUpdater.onStrictModeChanged(enabled)
-            }
-            .store(in: &self.updaterCancellables)
 
         self.webCompanion = LocalWebCompanionServer(
             clipboardModule: clipboard,
@@ -227,6 +221,13 @@ public final class DroidLinkAppState: ObservableObject {
                 trustStore.pairedDevices.map(\.deviceId)
             }
         )
+
+        self.privacyShield.$lanOnlyStrictMode
+            .removeDuplicates()
+            .sink { [weak self] enabled in
+                self?.githubUpdater.onStrictModeChanged(enabled)
+            }
+            .store(in: &self.updaterCancellables)
 
         self.continuityV3.offlineQueue = offlineQueue
         self.continuityV3.isConnectedProvider = { [weak self] in
