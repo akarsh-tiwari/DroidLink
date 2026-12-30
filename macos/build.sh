@@ -61,6 +61,10 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources" "$APPEX/Contents/MacOS"
 cp "$BIN_PATH" "$APP/Contents/MacOS/$EXECUTABLE"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/"
+if [[ -f "../web-companion/index.html" ]]; then
+    mkdir -p "$APP/Contents/Resources/web-companion"
+    cp "../web-companion/index.html" "$APP/Contents/Resources/web-companion/index.html"
+fi
 
 echo "    Compiling native Finder Share Extension ($EXT_NAME.appex)…"
 SDK_PATH="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"

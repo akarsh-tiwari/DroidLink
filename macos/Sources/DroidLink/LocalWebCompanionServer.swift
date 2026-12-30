@@ -36,6 +36,7 @@ public final class LocalWebCompanionServer: ObservableObject {
         maxUploadBytes: GuestDropSessionManager.defaultMaxUploadBytes,
         uploadedFileCount: 0
     )
+    @Published public private(set) var activeGuestDropPin: String?
 
     nonisolated public static let webPort: UInt16 = 47980
     nonisolated private static let maxHeaderBytes = 64 * 1024
@@ -96,11 +97,26 @@ public final class LocalWebCompanionServer: ObservableObject {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 self.guestDropStatus = status
+                self.activeGuestDropPin = status.active ? self.guestDrop.currentHostSession()?.pin : nil
                 self.broadcastLiveStatus(event: "guest_drop_updated")
             }
         }
         rotateSessionCredentials(refreshQr: false)
         refreshSharedFilesList()
+    }
+
+    @discardableResult
+    public func startGuestDropSession() -> GuestDropHostSession {
+        let session = guestDrop.startSession()
+        guestDropStatus = guestDrop.publicStatus()
+        activeGuestDropPin = session.pin
+        return session
+    }
+
+    public func revokeGuestDropSession() {
+        guestDrop.revokeSession()
+        guestDropStatus = guestDrop.publicStatus()
+        activeGuestDropPin = nil
     }
 
     public func attachQuickNotes(_ module: QuickNotesModule) {
@@ -593,8 +609,8 @@ public final class LocalWebCompanionServer: ObservableObject {
         bodyData: Data,
         connection: NWConnection
     ) async {
-        // Static Web Companion HTML
-        if method == "GET" && (rawPath == "/" || rawPath == "/index.html") {
+        // Static Web Companion HTML (Host + 10-Min Guest Drop routes)
+        if method == "GET" && (rawPath == "/" || rawPath == "/index.html" || rawPath == "/guest" || rawPath == "/guest/") {
             sendHttp(connection: connection, status: "200 OK", contentType: "text/html; charset=utf-8", body: cachedHtml)
             return
         }
@@ -1381,7 +1397,7 @@ public final class LocalWebCompanionServer: ObservableObject {
         }
         let fallback = """
         <!doctype html><html><body style="font-family:-apple-system;padding:24px">
-        <h2>DroidLink v3.0.0 Web Companion</h2>
+        <h2>DroidLink v3.1.0 Web Companion</h2>
         <p>Place <code>web-companion/index.html</code> in your app bundle or working directory.</p>
         </body></html>
         """
@@ -1485,6 +1501,75 @@ public struct WebCompanionShareView: View {
                     Spacer()
                 }
                 .padding(20)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
+
+                // [FEAT-21] 10-Minute Ephemeral Guest Drop Control Card
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(server.guestDropStatus.active ? ContinuityTheme.emerald : Color.secondary)
+                                .frame(width: 8, height: 8)
+                            Text("10-Minute Temporary Guest Drop")
+                                .font(.headline)
+                        }
+                        Spacer()
+                        if server.guestDropStatus.active {
+                            Button("Revoke Guest Session", role: .destructive) {
+                                server.revokeGuestDropSession()
+                            }
+                            .buttonStyle(.bordered)
+                        } else {
+                            Button("Start 10-Min Guest Drop") {
+                                _ = server.startGuestDropSession()
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(ContinuityTheme.emerald)
+                        }
+                    }
+
+                    if server.guestDropStatus.active {
+                        let guestURL = server.companionURLString.isEmpty ? "http://localhost:47980/guest" : "\(server.companionURLString)/guest"
+                        HStack(spacing: 12) {
+                            Text(guestURL)
+                                .font(.system(.callout, design: .monospaced))
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.12)))
+                                .textSelection(.enabled)
+
+                            if let pin = server.activeGuestDropPin ?? server.guestDrop.currentHostSession()?.pin {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "key.fill")
+                                        .foregroundStyle(ContinuityTheme.emerald)
+                                    Text("Guest PIN: \(pin)")
+                                        .font(.system(.callout, design: .monospaced).bold())
+                                        .textSelection(.enabled)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(RoundedRectangle(cornerRadius: 8).fill(ContinuityTheme.emerald.opacity(0.14)))
+                            }
+
+                            Spacer()
+                            if let expiresMs = server.guestDropStatus.expiresAtEpochMs {
+                                let expiryDate = Date(timeIntervalSince1970: Double(expiresMs) / 1000.0)
+                                Text(expiryDate, style: .timer)
+                                    .font(.system(.caption, design: .monospaced).weight(.semibold))
+                                    .foregroundStyle(ContinuityTheme.skyBlue)
+                            }
+                        }
+                        Text("Guests can upload or download files strictly inside ~/Downloads/DroidLink/GuestDrop with a 4-digit PIN and zero clipboard/notes access.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Generate an ephemeral 4-digit PIN valid for 10 minutes so nearby guests can drop files from any browser without seeing your clipboard or Quick Notes.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(16)
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
 

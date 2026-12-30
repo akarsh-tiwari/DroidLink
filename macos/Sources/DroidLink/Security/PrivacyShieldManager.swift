@@ -230,10 +230,12 @@ public final class PrivacyShieldManager: ObservableObject, DroidLinkFeatureModul
     @Published public private(set) var auditChainValid: Bool = true
     @Published public private(set) var lastPrivacyNotice: String?
 
-    public let handledTypes: Set<MessageType> = [.privacyBlackoutSet, .privacyBlackoutStatus]
+    public let handledTypes: Set<MessageType> = [.privacyBlackoutSet, .privacyBlackoutStatus, .pairRevoke]
 
     /// Invoked whenever Mirroring Privacy Blackout or Blur state changes locally or remotely.
     public var onMirrorBlackoutChanged: ((Bool, Bool) -> Void)?
+    /// Invoked when a paired peer transmits a signed `pair_revoke` envelope (`(deviceId, reason)`).
+    public var onRemoteSessionRevoked: ((String, String) -> Void)?
 
     public let auditLog: SecurityAuditLog
     private weak var router: DroidLinkTransportRouter?
@@ -377,6 +379,12 @@ public final class PrivacyShieldManager: ObservableObject, DroidLinkFeatureModul
             mirrorPrivacyBlurActive = st.active
             onMirrorBlackoutChanged?(mirrorPrivacyBlackoutActive, mirrorPrivacyBlurActive)
             lastPrivacyNotice = st.message ?? (st.active ? "Phone screen blacked out for privacy" : "Phone screen restored")
+
+        case .pairRevoke:
+            let payload = try? envelope.decodePayload(PairRevokePayload.self)
+            let reason = payload?.reason ?? "Revoked by peer"
+            recordSessionRevocation(deviceId: envelope.deviceId, reason: reason)
+            onRemoteSessionRevoked?(envelope.deviceId, reason)
 
         default:
             break

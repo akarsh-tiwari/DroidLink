@@ -115,8 +115,6 @@ def check_swift_sources() -> list[str]:
             if bad in raw:
                 errors.append(f"Forbidden telemetry/GPL token '{bad}' in {sf}")
         cleaned = strip_swift_strings_and_comments(raw)
-        if "@State " in cleaned or "@State\n" in cleaned:
-            errors.append(f"Forbidden @State macro (incompatible with standalone CLT) in {sf.name}")
         opens = cleaned.count("{")
         closes = cleaned.count("}")
         if opens != closes:

@@ -98,6 +98,12 @@
         "certFingerprint": "string"
       }
     },
+    "pair_revoke": {
+      "direction": "bidirectional",
+      "payload": {
+        "reason": "string | null"
+      }
+    },
     "auth_hello": {
       "direction": "bidirectional",
       "payload": {
@@ -626,7 +632,7 @@
       "payload": {
         "handoffId": "string",
         "accepted": "boolean",
-        "transferId": "string | null",
+        "transferSessionId": "string | null (alias transferId)",
         "reason": "string | null"
       }
     },
@@ -706,7 +712,16 @@
         "deviceId": "string",
         "friendlyLabel": "string",
         "mdnsHostname": "string | null",
-        "connectionPriority": "integer"
+        "priority": "integer (alias connectionPriority)"
+      }
+    },
+    "host_profile_update": {
+      "direction": "bidirectional",
+      "payload": {
+        "deviceId": "string",
+        "friendlyLabel": "string",
+        "mdnsHostname": "string | null",
+        "priority": "integer (alias connectionPriority)"
       }
     },
     "installed_apps_request": {

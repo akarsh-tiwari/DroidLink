@@ -434,6 +434,7 @@ public enum MessageType: String, Codable, CaseIterable, Sendable {
     case pairRequest = "pair_request"
     case pairResponse = "pair_response"
     case pairConfirm = "pair_confirm"
+    case pairRevoke = "pair_revoke"
     case authHello = "auth_hello"
     case authAck = "auth_ack"
     case ping = "ping"
@@ -520,6 +521,7 @@ public enum MessageType: String, Codable, CaseIterable, Sendable {
     case proximityHandoffIntent = "proximity_handoff_intent"
     case proximityHandoffConfirm = "proximity_handoff_confirm"
     case proximityHandoffReject = "proximity_handoff_reject"
+    case proximityHandoffCancel = "proximity_handoff_cancel"
 
     // Parallel Multi-Stream Chunked Transfer
     case chunkedTransferOffer = "chunked_transfer_offer"
@@ -528,10 +530,12 @@ public enum MessageType: String, Codable, CaseIterable, Sendable {
     case chunkedTransferResumeBitmap = "chunked_transfer_resume_bitmap"
     case chunkedTransferChunkAck = "chunked_transfer_chunk_ack"
     case chunkedTransferPause = "chunked_transfer_pause"
+    case chunkedTransferResume = "chunked_transfer_resume"
     case chunkedTransferComplete = "chunked_transfer_complete"
 
     // Multi-Host Pairing
     case hostProfileSync = "host_profile_sync"
+    case hostProfileUpdate = "host_profile_update"
 
     // Phase 2 (#6): Wireless Trackpad & Keyboard
     case trackpadStart = "trackpad_start"
@@ -2227,15 +2231,65 @@ public struct ProximityHandoffIntentPayload: Codable, Sendable {
     }
 }
 
-public struct ProximityHandoffConfirmPayload: Codable, Sendable {
+public struct PairRevokePayload: Codable, Equatable, Sendable {
+    public let reason: String
+
+    public init(reason: String = "Revoked by peer") {
+        self.reason = reason
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case reason
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.reason = try container.decodeIfPresent(String.self, forKey: .reason) ?? "Revoked by peer"
+    }
+}
+
+public struct ProximityHandoffConfirmPayload: Codable, Equatable, Sendable {
     public let handoffId: String
     public let accepted: Bool
     public let transferSessionId: String?
+    public let reason: String?
 
-    public init(handoffId: String, accepted: Bool, transferSessionId: String? = nil) {
+    public init(
+        handoffId: String,
+        accepted: Bool = true,
+        transferSessionId: String? = nil,
+        reason: String? = nil
+    ) {
         self.handoffId = handoffId
         self.accepted = accepted
         self.transferSessionId = transferSessionId
+        self.reason = reason
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case handoffId
+        case accepted
+        case transferSessionId
+        case transferId
+        case reason
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.handoffId = try container.decode(String.self, forKey: .handoffId)
+        self.accepted = try container.decodeIfPresent(Bool.self, forKey: .accepted) ?? true
+        self.transferSessionId =
+            try container.decodeIfPresent(String.self, forKey: .transferSessionId)
+            ?? container.decodeIfPresent(String.self, forKey: .transferId)
+        self.reason = try container.decodeIfPresent(String.self, forKey: .reason)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(handoffId, forKey: .handoffId)
+        try container.encode(accepted, forKey: .accepted)
+        try container.encodeIfPresent(transferSessionId, forKey: .transferSessionId)
+        try container.encodeIfPresent(reason, forKey: .reason)
     }
 }
 
@@ -2246,6 +2300,27 @@ public struct ProximityHandoffRejectPayload: Codable, Sendable {
     public init(handoffId: String, reason: String) {
         self.handoffId = handoffId
         self.reason = reason
+    }
+}
+
+public struct ProximityHandoffCancelPayload: Codable, Equatable, Sendable {
+    public let handoffId: String
+    public let reason: String?
+
+    public init(handoffId: String, reason: String? = nil) {
+        self.handoffId = handoffId
+        self.reason = reason
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case handoffId
+        case reason
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.handoffId = try container.decode(String.self, forKey: .handoffId)
+        self.reason = try container.decodeIfPresent(String.self, forKey: .reason)
     }
 }
 
@@ -2406,7 +2481,7 @@ public struct ChunkedTransferCompletePayload: Codable, Sendable {
 
 // MARK: - Multi-Host Profile Sync
 
-public struct HostProfileSyncPayload: Codable, Sendable {
+public struct HostProfileSyncPayload: Codable, Equatable, Sendable {
     public let deviceId: String
     public let friendlyLabel: String
     public let mdnsHostname: String?
@@ -2417,6 +2492,33 @@ public struct HostProfileSyncPayload: Codable, Sendable {
         self.friendlyLabel = friendlyLabel
         self.mdnsHostname = mdnsHostname
         self.priority = priority
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case deviceId
+        case friendlyLabel
+        case mdnsHostname
+        case priority
+        case connectionPriority
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.deviceId = try container.decode(String.self, forKey: .deviceId)
+        self.friendlyLabel = try container.decode(String.self, forKey: .friendlyLabel)
+        self.mdnsHostname = try container.decodeIfPresent(String.self, forKey: .mdnsHostname)
+        self.priority =
+            try container.decodeIfPresent(Int.self, forKey: .priority)
+            ?? container.decodeIfPresent(Int.self, forKey: .connectionPriority)
+            ?? 100
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(deviceId, forKey: .deviceId)
+        try container.encode(friendlyLabel, forKey: .friendlyLabel)
+        try container.encodeIfPresent(mdnsHostname, forKey: .mdnsHostname)
+        try container.encode(priority, forKey: .priority)
     }
 }
 

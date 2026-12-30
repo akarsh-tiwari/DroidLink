@@ -1,4 +1,5 @@
 import AppKit
+import DroidLinkCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -36,6 +37,30 @@ final class DashboardWindowController: NSObject, ObservableObject, NSWindowDeleg
     @Published var smsReplyDrafts: [String: String] = [:]
     @Published var confirmResetAlert = false
     @Published var showWhatsNewSheet = false
+    @Published var showSmsSheet = false
+    @Published var showDialerSheet = false
+    @Published var showQuickNotesSheet = false
+    @Published var showWebCompanionSheet = false
+
+    func openSmsSheet() {
+        show(selecting: .overview)
+        showSmsSheet = true
+    }
+
+    func openDialerSheet() {
+        show(selecting: .overview)
+        showDialerSheet = true
+    }
+
+    func openQuickNotesSheet() {
+        show(selecting: .overview)
+        showQuickNotesSheet = true
+    }
+
+    func openWebCompanionSheet() {
+        show(selecting: .overview)
+        showWebCompanionSheet = true
+    }
 
     func show(selecting section: LegacyDashboardSection? = nil) {
         if let section { selectedSection = section }
@@ -128,6 +153,35 @@ struct DashboardView: View {
             WhatsNewModalView {
                 WhatsNewVersionStore.markSeen()
                 controller.showWhatsNewSheet = false
+            }
+        }
+        .sheet(isPresented: $controller.showSmsSheet) {
+            dashboardModalContainer(title: "SMS Inbox & Messages") {
+                SmsAndCallView(
+                    module: state.smsAndCallV2,
+                    deviceId: state.activeContinuityDevice?.deviceId ?? state.trustedDevices.first?.deviceId ?? ""
+                )
+            }
+        }
+        .sheet(isPresented: $controller.showDialerSheet) {
+            dashboardModalContainer(title: "Mac Dialer & Call History") {
+                MacDialerAndCallHistoryView(
+                    module: state.smsAndCallV2,
+                    deviceId: state.activeContinuityDevice?.deviceId ?? state.trustedDevices.first?.deviceId ?? ""
+                )
+            }
+        }
+        .sheet(isPresented: $controller.showQuickNotesSheet) {
+            dashboardModalContainer(title: "Shared Quick Notes") {
+                SharedQuickNotesView(
+                    module: state.quickNotes,
+                    deviceId: state.activeContinuityDevice?.deviceId ?? state.trustedDevices.first?.deviceId ?? ""
+                )
+            }
+        }
+        .sheet(isPresented: $controller.showWebCompanionSheet) {
+            dashboardModalContainer(title: "Web Companion & 10-Min Guest Drop") {
+                WebCompanionShareView(server: state.webCompanion)
             }
         }
         .onAppear {
@@ -255,6 +309,69 @@ struct DashboardView: View {
                         state.sendLatestScreenshotOneTap()
                     }
                 }
+
+                // Continuity Productivity, Communication & Web Companion Strip
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Continuity Tools & Web Companion")
+                        .font(.system(size: 14, weight: .semibold))
+                    LazyVGrid(
+                        columns: [GridItem(.adaptive(minimum: 155), spacing: 10)],
+                        spacing: 10
+                    ) {
+                        Button {
+                            controller.showSmsSheet = true
+                        } label: {
+                            Label("SMS Inbox", systemImage: "message.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Open SMS Inbox")
+
+                        Button {
+                            controller.showDialerSheet = true
+                        } label: {
+                            Label("Mac Dialer", systemImage: "phone.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Open Mac Dialer and Call History")
+
+                        Button {
+                            controller.showQuickNotesSheet = true
+                        } label: {
+                            Label("Quick Notes", systemImage: "note.text")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Open Shared Quick Notes")
+
+                        Button {
+                            controller.showWebCompanionSheet = true
+                        } label: {
+                            Label("Web & Guest Drop", systemImage: "globe")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Open Web Companion and 10-Minute Guest Drop")
+
+                        Button {
+                            _ = state.continuityScanner.triggerDocumentScan(deviceId: state.activeContinuityDevice?.deviceId)
+                            state.flashHandoffFeedback("Requested document scan on paired phone")
+                        } label: {
+                            Label("Scan Document", systemImage: "doc.viewfinder.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(cobaltAccent)
+                        .accessibilityLabel("Scan Document on Phone")
+                    }
+                }
+                .padding(14)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                )
 
                 if !state.transferJobs.isEmpty {
                     VStack(alignment: .leading, spacing: 10) {
@@ -656,6 +773,13 @@ struct DashboardView: View {
                     bridge: state.virtualAvBridge,
                     deviceId: state.activeContinuityDevice?.deviceId ?? ""
                 )
+
+                SidecarDisplayControlCard(
+                    manager: state.sidecarDisplay,
+                    deviceId: state.activeContinuityDevice?.deviceId
+                )
+
+                UniversalControlCard(manager: state.universalControl)
 
                 ProximityAutoLockSettingsView(manager: state.proximityAutoLockManager)
 
@@ -1234,6 +1358,21 @@ struct DashboardView: View {
                 )
             }
 
+            Section("Privacy Shield & Security") {
+                PrivacyShieldSettingsSection(
+                    shield: state.privacyShield,
+                    sudoUnlockEnabled: $state.sudoUnlockEnabled,
+                    activeDeviceId: state.activeContinuityDevice?.deviceId
+                )
+            }
+
+            Section("Smart Eco Power") {
+                EcoPowerSettingsSection(
+                    ecoPower: state.ecoPower,
+                    activeDeviceId: state.activeContinuityDevice?.deviceId
+                )
+            }
+
             Section("Pairing & Trust Reset") {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -1366,6 +1505,199 @@ struct DashboardView: View {
         }
         .padding(28)
         .frame(width: 420)
+    }
+
+    private func dashboardModalContainer<Content: View>(
+        title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                Spacer()
+                Button("Done") {
+                    controller.showSmsSheet = false
+                    controller.showDialerSheet = false
+                    controller.showQuickNotesSheet = false
+                    controller.showWebCompanionSheet = false
+                }
+                .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            Divider()
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(minWidth: 760, minHeight: 540)
+    }
+}
+
+private struct SidecarDisplayControlCard: View {
+    @ObservedObject var manager: SidecarVirtualDisplayManager
+    let deviceId: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: "ipad.landscape")
+                    .font(.title2)
+                    .foregroundStyle(manager.isActive ? ContinuityTheme.emerald : ContinuityTheme.skyBlue)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Sidecar Extended Second Display")
+                        .font(.headline)
+                    Text(manager.statusText)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button(manager.isActive ? "Stop Display" : "Start Sidecar") {
+                    if manager.isActive {
+                        manager.stopSession(notifyPeer: true)
+                    } else {
+                        Task { _ = await manager.startSession(deviceId: deviceId) }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(manager.isActive ? .red : ContinuityTheme.skyBlue)
+            }
+            HStack(spacing: 14) {
+                Picker("Edge", selection: $manager.arrangementEdge) {
+                    ForEach(DisplayArrangementEdge.allCases, id: \.self) { edge in
+                        Text(edge.rawValue.capitalized).tag(edge)
+                    }
+                }
+                .pickerStyle(.menu)
+                .frame(width: 150)
+
+                Picker("Refresh", selection: $manager.selectedFps) {
+                    Text("60 Hz").tag(60)
+                    Text("120 Hz").tag(120)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 140)
+
+                Spacer()
+                Text(manager.screenRecordingGranted ? "Screen Recording Ready" : "Screen Recording Needed")
+                    .font(.caption2)
+                    .foregroundStyle(manager.screenRecordingGranted ? ContinuityTheme.emerald : ContinuityTheme.amber)
+            }
+            if let err = manager.statusError {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(14)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+        )
+    }
+}
+
+private struct UniversalControlCard: View {
+    @ObservedObject var manager: UniversalControlManager
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Image(systemName: "cursorarrow.motionlines")
+                    .font(.title2)
+                    .foregroundStyle(manager.isEventTapActive ? ContinuityTheme.emerald : ContinuityTheme.skyBlue)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Universal Control Edge Flow")
+                        .font(.headline)
+                    Text(manager.lastEventSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Toggle("Enable", isOn: Binding(
+                    get: { manager.isEnabled },
+                    set: { manager.setEnabled($0, promptForPermission: $0) }
+                ))
+                .toggleStyle(.switch)
+            }
+            HStack(spacing: 14) {
+                Picker("Screen Edge", selection: $manager.arrangedEdge) {
+                    ForEach(DisplayArrangementEdge.allCases, id: \.self) { edge in
+                        Text(edge.rawValue.capitalized).tag(edge)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 260)
+
+                Spacer()
+                Text(manager.accessibilityGranted ? "Accessibility Ready" : "Grant Accessibility")
+                    .font(.caption2)
+                    .foregroundStyle(manager.accessibilityGranted ? ContinuityTheme.emerald : ContinuityTheme.amber)
+            }
+            if let err = manager.statusError {
+                Text(err)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .padding(14)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+        )
+    }
+}
+
+private struct PrivacyShieldSettingsSection: View {
+    @ObservedObject var shield: PrivacyShieldManager
+    @Binding var sudoUnlockEnabled: Bool
+    let activeDeviceId: String?
+
+    var body: some View {
+        Toggle("LAN-Only Strict Mode (block VPN, STUN/P2P & GitHub updater)", isOn: $shield.lanOnlyStrictMode)
+        Toggle("Mirror Privacy Blackout (dim phone & blur Mac mirror)", isOn: Binding(
+            get: { shield.mirrorPrivacyBlackoutActive },
+            set: { shield.setMirrorPrivacyBlackout(enabled: $0, deviceId: activeDeviceId) }
+        ))
+        Toggle("Biometric sudo / SSH Phone Unlock (local Unix socket)", isOn: $sudoUnlockEnabled)
+        HStack {
+            Label(
+                shield.auditChainValid ? "Audit Log Hash Chain Verified" : "Audit Log Chain Tamper Detected",
+                systemImage: shield.auditChainValid ? "checkmark.shield.fill" : "exclamationmark.shield.fill"
+            )
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(shield.auditChainValid ? ContinuityTheme.emerald : .red)
+            Spacer()
+            Text("\(shield.auditEntries.count) events")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct EcoPowerSettingsSection: View {
+    @ObservedObject var ecoPower: EcoPowerCoordinator
+    let activeDeviceId: String?
+
+    var body: some View {
+        Picker("Power Profile", selection: Binding(
+            get: { ecoPower.selectedProfile },
+            set: { ecoPower.selectProfile($0, syncToDeviceId: activeDeviceId) }
+        )) {
+            ForEach(EcoPowerProfile.allCases, id: \.self) { profile in
+                Text(profile.rawValue).tag(profile)
+            }
+        }
+        HStack {
+            Text("State: \(ecoPower.currentState.rawValue)")
+                .font(.caption.weight(.medium))
+            Spacer()
+            Text("Heartbeat \(ecoPower.currentPolicy.heartbeatIntervalMs) ms")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+        }
     }
 }
 

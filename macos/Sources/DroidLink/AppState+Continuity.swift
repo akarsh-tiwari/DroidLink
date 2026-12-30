@@ -31,12 +31,24 @@ extension AppState {
         sessionManager.lanOnlyStrictModeProvider = lanOnlyProvider
         transferEngine.lanOnlyStrictModeProvider = lanOnlyProvider
         parallelChunkedTransfer.lanOnlyStrictModeProvider = lanOnlyProvider
+        multiNetwork.lanOnlyStrictModeProvider = lanOnlyProvider
         privacyShield.$lanOnlyStrictMode
             .removeDuplicates()
             .sink { [weak self] enabled in
                 self?.githubUpdater.onStrictModeChanged(enabled)
+                self?.multiNetwork.refreshLocalInterfaces(publishToPeer: false)
             }
             .store(in: &updaterCancellables)
+        privacyShield.onRemoteSessionRevoked = { [weak self] revokedDeviceId, reason in
+            guard let self else { return }
+            self.trustStore.unpair(deviceId: revokedDeviceId)
+            self.keychain.revokeTrustedDevice(deviceId: revokedDeviceId)
+            self.trustedDevices = self.keychain.loadTrustedDevices()
+            if self.activeContinuityDevice?.deviceId == revokedDeviceId {
+                self.sessionManager.disconnectActive()
+            }
+            self.flashHandoffFeedback("Session revoked by peer (\(reason))")
+        }
         privacyShield.onMirrorBlackoutChanged = { [weak self] blackout, blur in
             self?.zeroAdbMirror.applyPrivacyShield(blackout: blackout, blur: blur)
         }
@@ -97,6 +109,36 @@ extension AppState {
         sessionManager.startServer()
         discovery.start()
         clipboardManager.startMonitoring()
+        systemSyncV2.startMonitoring()
+        webCompanion.start()
+        if sudoUnlockEnabled {
+            biometricAuthServer.start()
+        }
+        macroDeck.onToggleVirtualCam = { [weak self] in
+            guard let self else { return false }
+            if self.virtualAvBridge.isStreaming {
+                self.virtualAvBridge.stopStream(deviceId: self.activeContinuityDevice?.deviceId)
+                return false
+            } else if let devId = self.activeContinuityDevice?.deviceId {
+                self.virtualAvBridge.startStream(deviceId: devId)
+                return true
+            }
+            return false
+        }
+        macroDeck.onMediaCommand = { [weak self] command in
+            guard let self else { return false }
+            let targetId = self.activeContinuityDevice?.deviceId
+            switch command {
+            case "play_pause":
+                self.mediaAndRemote.togglePlayPause(deviceId: targetId)
+            default:
+                self.mediaAndRemote.sendMediaCommand(deviceId: targetId, command: command)
+            }
+            return true
+        }
+        macroDeck.onScreenshotCaptured = { [weak self] url, _ in
+            self?.sendFilesViaContinuity([url])
+        }
         virtualMicDriverManager.attach(router: v2TransportRouter)
         trackpadReceiver.start()
         universalControl.targetDeviceIdProvider = { [weak self] in
@@ -890,6 +932,15 @@ extension AppState {
                 }
                 if s.localIpcBridge.handledTypes.contains(envelope.type) {
                     await s.localIpcBridge.handle(envelope: envelope)
+                }
+                if s.mediaAndRemote.handledTypes.contains(envelope.type) {
+                    await s.mediaAndRemote.handle(envelope: envelope)
+                }
+                if s.findMyPhone.handledTypes.contains(envelope.type) {
+                    await s.findMyPhone.handle(envelope: envelope)
+                }
+                if s.macroDeck.handledTypes.contains(envelope.type) {
+                    await s.macroDeck.handle(envelope: envelope)
                 }
                 if envelope.type == .fsListResponse,
                    let vfsResp = try? envelope.decodePayload(FsListResponsePayload.self),

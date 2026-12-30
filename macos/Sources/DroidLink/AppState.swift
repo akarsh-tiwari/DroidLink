@@ -130,6 +130,16 @@ final class AppState: ObservableObject {
     @Published var autoOpenReceivedLinks: Bool {
         didSet { defaults.set(autoOpenReceivedLinks, forKey: "autoOpenReceivedLinks") }
     }
+    @Published var sudoUnlockEnabled: Bool {
+        didSet {
+            defaults.set(sudoUnlockEnabled, forKey: "droidlink.security.sudo_unlock_enabled.v31")
+            if sudoUnlockEnabled {
+                biometricAuthServer.start()
+            } else {
+                biometricAuthServer.stop()
+            }
+        }
+    }
 
     var savedIP: String? {
         get {
@@ -235,6 +245,19 @@ final class AppState: ObservableObject {
     let liveDictation = LiveDictationReceiver()
     lazy var biometricAuthServer = BiometricAuthSocketServer(router: v2TransportRouter)
     lazy var localIpcBridge = LocalIpcBridgeServer(router: v2TransportRouter)
+    lazy var mediaAndRemote = MediaAndRemoteModule(router: v2TransportRouter)
+    lazy var findMyPhone = FindMyPhoneModule(router: v2TransportRouter)
+    lazy var macroDeck = MacroDeckActionExecutor(router: v2TransportRouter)
+    lazy var webCompanion: LocalWebCompanionServer = LocalWebCompanionServer(
+        macName: QuickShareReceiver.macName(),
+        clipboardModule: clipboardV2,
+        fileSyncModule: fileSyncV2,
+        quickNotesModule: quickNotes,
+        mediaModule: mediaAndRemote,
+        androidDevicesProvider: { [weak self] in
+            self?.trustedDevices.map(\.deviceId) ?? []
+        }
+    )
     lazy var discovery = DroidLinkDiscovery(localDeviceId: keychain.localDeviceId)
     lazy var githubUpdater: GitHubAppUpdater = {
         let shield = privacyShield
@@ -298,6 +321,7 @@ final class AppState: ObservableObject {
         lowBatteryAlertsEnabled = defaults.object(forKey: "lowBatteryAlertsEnabled") as? Bool ?? true
         autoAcceptTrustedTransfers = defaults.object(forKey: "autoAcceptTrustedTransfers") as? Bool ?? true
         autoOpenReceivedLinks = defaults.object(forKey: "autoOpenReceivedLinks") as? Bool ?? true
+        sudoUnlockEnabled = defaults.bool(forKey: "droidlink.security.sudo_unlock_enabled.v31")
 
         clipboardManager.isEnabled = clipboardSyncEnabled
         clipboardManager.syncImages = clipboardImageSyncEnabled
@@ -839,6 +863,9 @@ final class AppState: ObservableObject {
         contextAutomation.stopObservingConferenceApps()
         biometricAuthServer.stop()
         localIpcBridge.stop()
+        webCompanion.stop()
+        systemSyncV2.stopMonitoring()
+        reverseAudioStreamer.stopStreaming(notifyPeer: false)
         githubUpdater.cancelDownload()
         ActiveCallHudPanelController.shared.dismiss()
         discovery.stop()

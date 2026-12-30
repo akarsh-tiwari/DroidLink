@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-  <title>DroidLink v3.0.0 • Local Web Companion</title>
+  <title>DroidLink v3.1.0 • Local Web Companion</title>
   <style>
     :root {
       --bg: #f8fafc;
@@ -135,7 +135,7 @@
     <div class="header">
       <div class="brand">
         <h1 id="macName">DroidLink Mac</h1>
-        <span id="subInfo">DroidLink v3.0.0 • Local Wi-Fi Companion</span>
+        <span id="subInfo">DroidLink v3.1.0 • Local Wi-Fi Companion</span>
       </div>
       <div class="pill offline" id="connPill"><span class="dot"></span><span id="connLabel">Locked</span></div>
     </div>
@@ -151,6 +151,63 @@
         <button class="btn-primary" id="btnUnlock" style="flex:0 0 auto">Unlock</button>
       </div>
       <div id="authError" style="font-size:12px;color:var(--danger)" class="hidden"></div>
+      <div class="row space" style="padding-top:4px;border-top:0.5px solid var(--border)">
+        <span style="font-size:12px;color:var(--muted)">Sharing temporarily with a guest?</span>
+        <button class="btn-secondary" id="btnSwitchToGuest" style="padding:6px 12px;font-size:12px;min-height:36px">Guest Drop (4-Digit PIN)</button>
+      </div>
+    </div>
+
+    <!-- 10-Minute Guest Drop Authentication Gate -->
+    <div class="card hidden" id="guestAuthCard">
+      <div class="card-title">
+        <span>Guest Drop (4-Digit PIN)</span>
+        <span style="font-size:12px;color:var(--muted)" id="guestStatusBadge">Checking…</span>
+      </div>
+      <div id="guestStatusHint" style="font-size:13px;color:var(--muted)">
+        Enter the temporary 4-digit Guest Drop PIN shown on the Mac to send or receive files securely.
+      </div>
+      <div class="row">
+        <input id="guestPinInput" type="text" inputmode="numeric" maxlength="4" placeholder="4-digit PIN" autocomplete="one-time-code" />
+        <button class="btn-emerald" id="btnGuestUnlock" style="flex:0 0 auto">Join Guest Drop</button>
+      </div>
+      <div id="guestAuthError" style="font-size:12px;color:var(--danger)" class="hidden"></div>
+      <div class="row space" style="padding-top:4px;border-top:0.5px solid var(--border)">
+        <button class="btn-secondary" id="btnGuestCheckStatus" style="padding:6px 12px;font-size:12px;min-height:36px">Check Status</button>
+        <button class="btn-secondary" id="btnSwitchToHost" style="padding:6px 12px;font-size:12px;min-height:36px">Back to Host PIN</button>
+      </div>
+    </div>
+
+    <!-- Ephemeral Guest Drop Workspace (Sandboxed Files Only) -->
+    <div id="guestWorkspace" class="hidden" style="display:flex;flex-direction:column;gap:16px">
+      <div class="card">
+        <div class="card-title">
+          <span>Guest Drop File Upload</span>
+          <span style="font-size:12px;color:var(--emerald)" id="guestTimerBadge">Active</span>
+        </div>
+        <label class="drop-zone" id="guestDropZone" for="guestFileInput">
+          <strong>Tap or Drop Files for Mac</strong>
+          <span id="guestLimitHint">Streams directly to Mac GuestDrop sandbox · Expires automatically</span>
+          <input id="guestFileInput" type="file" multiple style="display:none" />
+        </label>
+        <div class="progress-wrap" id="guestProgressWrap">
+          <div class="row space" style="font-size:12px;color:var(--muted)">
+            <span id="guestProgressFile">Uploading…</span>
+            <span id="guestProgressPct">0%</span>
+          </div>
+          <div class="progress-bar"><div class="progress-fill" id="guestProgressFill"></div></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>Guest Drop Files</span>
+          <div class="row" style="gap:6px">
+            <button class="btn-secondary" id="btnGuestRefresh" style="padding:6px 12px;font-size:12px;min-height:36px">Refresh</button>
+            <button class="btn-danger" id="btnGuestLeave" style="padding:6px 12px;font-size:12px;min-height:36px">Leave</button>
+          </div>
+        </div>
+        <div class="list" id="guestFilesList"></div>
+      </div>
     </div>
 
     <!-- Main Authenticated Workspace -->
@@ -246,8 +303,27 @@
     const notesList = document.getElementById('notesList');
     const notesCountBadge = document.getElementById('notesCountBadge');
     const toastEl = document.getElementById('toast');
+    const guestAuthCard = document.getElementById('guestAuthCard');
+    const guestWorkspace = document.getElementById('guestWorkspace');
+    const guestStatusBadge = document.getElementById('guestStatusBadge');
+    const guestStatusHint = document.getElementById('guestStatusHint');
+    const guestPinInput = document.getElementById('guestPinInput');
+    const guestAuthError = document.getElementById('guestAuthError');
+    const guestTimerBadge = document.getElementById('guestTimerBadge');
+    const guestLimitHint = document.getElementById('guestLimitHint');
+    const guestDropZone = document.getElementById('guestDropZone');
+    const guestFileInput = document.getElementById('guestFileInput');
+    const guestProgressWrap = document.getElementById('guestProgressWrap');
+    const guestProgressFile = document.getElementById('guestProgressFile');
+    const guestProgressPct = document.getElementById('guestProgressPct');
+    const guestProgressFill = document.getElementById('guestProgressFill');
+    const guestFilesList = document.getElementById('guestFilesList');
 
     let sessionToken = '';
+    let guestToken = ''; // Ephemeral in-memory only (never persisted to localStorage/sessionStorage)
+    let guestModeActive = false;
+    let guestExpiresAtMs = null;
+    let guestCountdownTimer = null;
     let liveSocket = null;
     let wsReconnectTimer = null;
     let toastTimer = null;
@@ -273,8 +349,14 @@
       sessionToken = '';
       sessionStorage.removeItem(STORAGE_KEY);
       if (liveSocket) { try { liveSocket.close(); } catch {} liveSocket = null; }
+      if (guestModeActive) {
+        enterGuestMode();
+        return;
+      }
       authCard.classList.remove('hidden');
       workspace.classList.add('hidden');
+      guestAuthCard.classList.add('hidden');
+      guestWorkspace.classList.add('hidden');
       setConnectionBadge(false, 'Locked');
       if (errorMessage) {
         authError.textContent = errorMessage;
@@ -285,7 +367,12 @@
     }
 
     function showUnlockedState() {
+      guestModeActive = false;
+      guestToken = '';
+      stopGuestCountdown();
       authCard.classList.add('hidden');
+      guestAuthCard.classList.add('hidden');
+      guestWorkspace.classList.add('hidden');
       workspace.classList.remove('hidden');
       authError.classList.add('hidden');
     }
@@ -359,7 +446,7 @@
         macNameEl.textContent = data.macName || 'DroidLink Mac';
         const androidCount = (data.androidDevices || []).length;
         androidBadgeEl.textContent = androidCount > 0 ? `${androidCount} Android linked` : 'Mac Only';
-        subInfoEl.textContent = `DroidLink v${data.version || '3.0.0'} • Port ${location.port || 47980}`;
+        subInfoEl.textContent = `DroidLink v${data.version || '3.1.0'} • Port ${location.port || 47980}`;
         if (!liveSocket || liveSocket.readyState !== WebSocket.OPEN) {
           setConnectionBadge(true, 'Connected');
           connectWebSocket();
@@ -631,8 +718,270 @@
 
     document.getElementById('btnRefresh').onclick = refreshState;
 
-    initTokenFromUrlOrSession();
-    refreshState();
+    // --- 10-Minute Guest Drop Mode (In-Memory Token Only) ---
+
+    function formatCountdown(seconds) {
+      const s = Math.max(0, Math.floor(seconds));
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return `${m}:${String(r).padStart(2, '0')}`;
+    }
+
+    function stopGuestCountdown() {
+      if (guestCountdownTimer) {
+        clearInterval(guestCountdownTimer);
+        guestCountdownTimer = null;
+      }
+    }
+
+    function startGuestCountdown(expiresAtEpochMs) {
+      guestExpiresAtMs = expiresAtEpochMs || null;
+      stopGuestCountdown();
+      if (!guestExpiresAtMs) return;
+      const tick = () => {
+        const remSec = Math.ceil((guestExpiresAtMs - Date.now()) / 1000);
+        if (remSec <= 0) {
+          stopGuestCountdown();
+          guestToken = '';
+          enterGuestMode('Guest Drop session expired on Mac.');
+          return;
+        }
+        guestTimerBadge.textContent = `Expires in ${formatCountdown(remSec)}`;
+      };
+      tick();
+      guestCountdownTimer = setInterval(tick, 1000);
+    }
+
+    async function fetchGuestStatus() {
+      try {
+        const res = await fetch('/api/guest/status');
+        if (!res.ok) return null;
+        const st = await res.json();
+        if (st.active) {
+          guestStatusBadge.textContent = `Active • ${formatCountdown(st.remainingSeconds || 0)}`;
+          guestStatusHint.textContent = `Guest Drop is active (max ${formatBytes(st.maxUploadBytes || 0)} per file). Enter the 4-digit PIN shown on the Mac.`;
+          guestLimitHint.textContent = `Max ${formatBytes(st.maxUploadBytes || 0)} per file • Sandboxed to Mac GuestDrop folder`;
+        } else {
+          guestStatusBadge.textContent = 'Inactive';
+          guestStatusHint.textContent = 'Guest Drop is not currently active on this Mac. Ask the host to click "Start 10-Min Guest Drop" in DroidLink.';
+        }
+        return st;
+      } catch {
+        guestStatusBadge.textContent = 'Offline';
+        return null;
+      }
+    }
+
+    function enterGuestMode(errorMessage) {
+      guestModeActive = true;
+      guestToken = '';
+      stopGuestCountdown();
+      authCard.classList.add('hidden');
+      workspace.classList.add('hidden');
+      guestWorkspace.classList.add('hidden');
+      guestAuthCard.classList.remove('hidden');
+      setConnectionBadge(false, 'Guest Drop');
+      subInfoEl.textContent = `DroidLink v3.1.0 • 10-Min Guest Drop`;
+      if (errorMessage) {
+        guestAuthError.textContent = errorMessage;
+        guestAuthError.classList.remove('hidden');
+      } else {
+        guestAuthError.classList.add('hidden');
+      }
+      fetchGuestStatus();
+    }
+
+    function exitGuestModeToHost() {
+      guestModeActive = false;
+      guestToken = '';
+      stopGuestCountdown();
+      guestAuthCard.classList.add('hidden');
+      guestWorkspace.classList.add('hidden');
+      subInfoEl.textContent = `DroidLink v3.1.0 • Local Wi-Fi Companion`;
+      if (sessionToken) {
+        refreshState();
+      } else {
+        showLockedState('');
+      }
+    }
+
+    async function refreshGuestFiles() {
+      if (!guestToken) {
+        enterGuestMode('');
+        return;
+      }
+      try {
+        const res = await fetch('/api/guest/files', {
+          headers: { 'Authorization': 'Bearer ' + guestToken }
+        });
+        if (res.status === 401 || res.status === 403) {
+          enterGuestMode('Guest session expired or revoked on Mac.');
+          return;
+        }
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.status && !data.status.active) {
+          enterGuestMode('Guest Drop session ended on Mac.');
+          return;
+        }
+        if (data.status && data.status.expiresAtEpochMs) {
+          startGuestCountdown(data.status.expiresAtEpochMs);
+        }
+        guestFilesList.replaceChildren();
+        const files = data.files || [];
+        if (files.length === 0) {
+          const empty = document.createElement('div');
+          empty.style.fontSize = '13px';
+          empty.style.color = 'var(--muted)';
+          empty.textContent = 'No Guest Drop files yet. Upload a file above to share with this Mac.';
+          guestFilesList.appendChild(empty);
+        } else {
+          files.forEach(f => {
+            const div = document.createElement('div');
+            div.className = 'list-item';
+            const meta = document.createElement('div');
+            meta.className = 'meta';
+            const t = document.createElement('div');
+            t.className = 'title';
+            t.textContent = f.name;
+            const s = document.createElement('div');
+            s.className = 'sub';
+            s.textContent = `${formatBytes(f.sizeBytes)} • ${f.source === 'shared' ? 'Shared by Mac' : 'Guest Drop'}`;
+            meta.appendChild(t);
+            meta.appendChild(s);
+
+            const a = document.createElement('a');
+            a.href = '/api/guest/download/' + encodeURIComponent(f.name) + '?token=' + encodeURIComponent(guestToken);
+            a.download = f.name;
+            a.style.textDecoration = 'none';
+            const btn = document.createElement('button');
+            btn.className = 'btn-emerald';
+            btn.style.padding = '6px 12px';
+            btn.style.fontSize = '12px';
+            btn.style.minHeight = '36px';
+            btn.textContent = 'Save';
+            a.appendChild(btn);
+
+            div.appendChild(meta);
+            div.appendChild(a);
+            guestFilesList.appendChild(div);
+          });
+        }
+      } catch (err) {
+        console.error(err);
+      }
+    }
+
+    function uploadGuestSingleFile(file) {
+      return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        const start = performance.now();
+        xhr.open('POST', '/api/guest/upload');
+        xhr.setRequestHeader('Authorization', 'Bearer ' + guestToken);
+        xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));
+        xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
+
+        xhr.upload.onprogress = (e) => {
+          if (!e.lengthComputable) return;
+          const pct = Math.round((e.loaded / e.total) * 100);
+          const elapsed = Math.max(0.05, (performance.now() - start) / 1000);
+          const mbps = ((e.loaded / (1024 * 1024)) / elapsed).toFixed(1);
+          guestProgressWrap.style.display = 'flex';
+          guestProgressFile.textContent = `${file.name} (${mbps} MB/s)`;
+          guestProgressPct.textContent = pct + '%';
+          guestProgressFill.style.width = pct + '%';
+        };
+
+        xhr.onload = () => {
+          if (xhr.status === 401 || xhr.status === 403) {
+            enterGuestMode('Guest session expired or revoked on Mac.');
+            reject(new Error('Unauthorized'));
+            return;
+          }
+          if (xhr.status >= 200 && xhr.status < 300) {
+            resolve();
+          } else {
+            let msg = `HTTP ${xhr.status}`;
+            try { msg = JSON.parse(xhr.responseText).error || msg; } catch {}
+            reject(new Error(msg));
+          }
+        };
+        xhr.onerror = () => reject(new Error('Network error'));
+        xhr.send(file);
+      });
+    }
+
+    async function handleGuestFileList(files) {
+      if (!files || files.length === 0) return;
+      try {
+        for (const f of files) {
+          await uploadGuestSingleFile(f);
+        }
+        showToast(`Dropped ${files.length} file${files.length > 1 ? 's' : ''} to Mac!`);
+        setTimeout(() => { guestProgressWrap.style.display = 'none'; guestProgressFill.style.width = '0%'; }, 1200);
+        refreshGuestFiles();
+      } catch (e) {
+        showToast('Guest upload failed: ' + e.message);
+      }
+    }
+
+    document.getElementById('btnSwitchToGuest').onclick = () => enterGuestMode('');
+    document.getElementById('btnSwitchToHost').onclick = () => exitGuestModeToHost();
+    document.getElementById('btnGuestCheckStatus').onclick = () => fetchGuestStatus();
+    document.getElementById('btnGuestRefresh').onclick = () => refreshGuestFiles();
+    document.getElementById('btnGuestLeave').onclick = () => enterGuestMode('');
+
+    document.getElementById('btnGuestUnlock').onclick = async () => {
+      const pin = guestPinInput.value.trim();
+      if (!pin) return;
+      try {
+        const res = await fetch('/api/guest/auth', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ pin })
+        });
+        const data = await res.json();
+        if (res.ok && data.ok && data.token) {
+          guestToken = data.token;
+          guestPinInput.value = '';
+          guestAuthCard.classList.add('hidden');
+          guestWorkspace.classList.remove('hidden');
+          guestAuthError.classList.add('hidden');
+          setConnectionBadge(true, 'Guest Active');
+          startGuestCountdown(data.expiresAtEpochMs);
+          refreshGuestFiles();
+        } else {
+          guestAuthError.textContent = data.error || 'Incorrect 4-digit Guest PIN';
+          guestAuthError.classList.remove('hidden');
+          fetchGuestStatus();
+        }
+      } catch {
+        guestAuthError.textContent = 'Could not reach DroidLink Mac server';
+        guestAuthError.classList.remove('hidden');
+      }
+    };
+
+    guestFileInput.addEventListener('change', (e) => {
+      handleGuestFileList(Array.from(e.target.files || []));
+      guestFileInput.value = '';
+    });
+
+    ['dragenter', 'dragover'].forEach(ev => guestDropZone.addEventListener(ev, (e) => {
+      e.preventDefault();
+      guestDropZone.classList.add('active');
+    }));
+    ['dragleave', 'drop'].forEach(ev => guestDropZone.addEventListener(ev, (e) => {
+      e.preventDefault();
+      guestDropZone.classList.remove('active');
+    }));
+    guestDropZone.addEventListener('drop', (e) => handleGuestFileList(Array.from(e.dataTransfer.files || [])));
+
+    if (window.location.pathname.startsWith('/guest')) {
+      enterGuestMode('');
+    } else {
+      initTokenFromUrlOrSession();
+      refreshState();
+    }
   </script>
 </body>
 </html>

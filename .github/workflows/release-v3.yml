@@ -32,6 +32,24 @@ jobs:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-${{ runner.os }}-sdk35-4.14.1-v1
 
+      - name: Verify Android Release Signing Secrets on Tag Builds
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          DROIDLINK_KEYSTORE_BASE64: ${{ secrets.DROIDLINK_KEYSTORE_BASE64 }}
+          DROIDLINK_KEYSTORE_PASSWORD: ${{ secrets.DROIDLINK_KEYSTORE_PASSWORD }}
+          DROIDLINK_KEY_ALIAS: ${{ secrets.DROIDLINK_KEY_ALIAS }}
+          DROIDLINK_KEY_PASSWORD: ${{ secrets.DROIDLINK_KEY_PASSWORD }}
+        run: |
+          missing=()
+          [ -z "$DROIDLINK_KEYSTORE_BASE64" ] && missing+=(DROIDLINK_KEYSTORE_BASE64)
+          [ -z "$DROIDLINK_KEYSTORE_PASSWORD" ] && missing+=(DROIDLINK_KEYSTORE_PASSWORD)
+          [ -z "$DROIDLINK_KEY_ALIAS" ] && missing+=(DROIDLINK_KEY_ALIAS)
+          [ -z "$DROIDLINK_KEY_PASSWORD" ] && missing+=(DROIDLINK_KEY_PASSWORD)
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::Refusing to publish unsigned tagged Android release. Missing GitHub Actions Secrets: ${missing[*]}"
+            exit 1
+          fi
+
       - name: Decode Release Keystore from Secrets (if configured)
         id: keystore
         env:
@@ -133,12 +151,20 @@ jobs:
           fi
           cat release-assets/SHA256SUMS.txt
 
+      - name: Stage Public Release Assets (Excluding R8 Mapping & Intermediate Checksums)
+        run: |
+          mkdir -p release-assets/public
+          shopt -s nullglob
+          for f in release-assets/release-android/*.apk release-assets/release-macos/*.zip release-assets/release-macos/*.dmg; do
+            cp "$f" release-assets/public/
+          done
+          cp release-assets/SHA256SUMS.txt release-assets/public/SHA256SUMS.txt
+          ls -la release-assets/public
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           draft: true
           generate_release_notes: true
           files: |
-            release-assets/release-android/*
-            release-assets/release-macos/*
-            release-assets/SHA256SUMS.txt
+            release-assets/public/*

@@ -190,7 +190,6 @@ final class AppCommandPaletteController: ObservableObject {
     static let shared = AppCommandPaletteController()
 
     private var panel: NSPanel?
-    private let bridgeState = DroidLinkAppState()
 
     private init() {}
 
@@ -218,17 +217,8 @@ final class AppCommandPaletteController: ObservableObject {
             newPanel.isOpaque = false
             newPanel.center()
             newPanel.contentViewController = NSHostingController(
-                rootView: CommandPaletteView(
-                    appState: bridgeState,
-                    onNavigate: { view in
-                        switch view {
-                        case .overview: DashboardWindowController.shared.show(selecting: .overview)
-                        case .filesAndSync: DashboardWindowController.shared.show(selecting: .transfers)
-                        case .mirrorAndAv: DashboardWindowController.shared.show(selecting: .webcam)
-                        case .inputAndControl: DashboardWindowController.shared.show(selecting: .overview)
-                        case .securityAndHealth: DashboardWindowController.shared.show(selecting: .settings)
-                        }
-                    },
+                rootView: AppStateCommandPaletteView(
+                    state: AppState.shared,
                     onDismiss: { [weak self] in
                         self?.panel?.orderOut(nil)
                     }
@@ -239,6 +229,305 @@ final class AppCommandPaletteController: ObservableObject {
         panel?.center()
         NSApp.activate(ignoringOtherApps: true)
         panel?.makeKeyAndOrderFront(nil)
+    }
+}
+
+private struct AppStateCommandPaletteAction: Identifiable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let symbol: String
+    let category: String
+    let run: @MainActor () -> Void
+}
+
+private struct AppStateCommandPaletteView: View {
+    @ObservedObject var state: AppState
+    let onDismiss: () -> Void
+
+    @State private var query: String = ""
+    @State private var selectedIndex: Int = 0
+    @FocusState private var searchFocused: Bool
+
+    private var allActions: [AppStateCommandPaletteAction] {
+        let isMirrorActive = state.isMirroring || state.zeroAdbMirror.isStreaming
+        let isHotspotActive: Bool = {
+            switch state.instantHotspot.connectionState {
+            case .requestingPhone, .joiningWifi, .connected: return true
+            case .idle, .failed: return false
+            }
+        }()
+
+        return [
+            AppStateCommandPaletteAction(
+                id: "send_clipboard",
+                title: "Send Clipboard to Android",
+                subtitle: "Push current Mac clipboard over encrypted mTLS",
+                symbol: "doc.on.clipboard",
+                category: "Continuity"
+            ) {
+                state.sendClipboardOneTap()
+            },
+            AppStateCommandPaletteAction(
+                id: "mirror_screen",
+                title: isMirrorActive ? "Stop Screen Mirroring" : "Mirror Android Screen",
+                subtitle: isMirrorActive ? "Stop active Android screen mirror session" : "Launch low-latency screen mirroring",
+                symbol: isMirrorActive ? "stop.circle.fill" : "rectangle.on.rectangle",
+                category: "Continuity"
+            ) {
+                if state.zeroAdbMirror.isStreaming {
+                    state.zeroAdbMirror.stopMirrorSession()
+                } else if state.isMirroring {
+                    state.stopMirroring()
+                } else {
+                    state.mirror()
+                }
+            },
+            AppStateCommandPaletteAction(
+                id: "send_files",
+                title: "Send Files or Folder…",
+                subtitle: "Pick files or folders to stream via AirDrop / Parallel mTLS",
+                symbol: "arrow.up.doc.fill",
+                category: "AirDrop"
+            ) {
+                state.chooseAndSendFilesOrFolders()
+            },
+            AppStateCommandPaletteAction(
+                id: "scan_document",
+                title: "Scan Document on Phone",
+                subtitle: "Trigger Android camera scanner and deliver PDF to Mac",
+                symbol: "doc.viewfinder.fill",
+                category: "Productivity"
+            ) {
+                _ = state.continuityScanner.triggerDocumentScan(deviceId: state.activeContinuityDevice?.deviceId)
+                state.flashHandoffFeedback("Requested document scan on paired phone")
+            },
+            AppStateCommandPaletteAction(
+                id: "instant_hotspot",
+                title: isHotspotActive ? "Disconnect Instant Hotspot" : "Connect Instant Hotspot",
+                subtitle: isHotspotActive ? "Disable phone hotspot bridge" : "Request 5GHz encrypted hotspot from paired Android",
+                symbol: "personalhotspot",
+                category: "Connectivity"
+            ) {
+                if isHotspotActive {
+                    state.instantHotspot.disconnectHotspot(deviceId: state.activeContinuityDevice?.deviceId)
+                } else {
+                    state.instantHotspot.requestConnectToHotspot(
+                        deviceId: state.activeContinuityDevice?.deviceId,
+                        peerName: state.activeContinuityPeerName,
+                        prefer5Ghz: true
+                    )
+                }
+            },
+            AppStateCommandPaletteAction(
+                id: "mac_remote_desktop",
+                title: "Mac Remote Desktop & Headless Settings",
+                subtitle: "Configure virtual display, curtain mode, and remote desktop access",
+                symbol: "desktopcomputer",
+                category: "Remote"
+            ) {
+                DashboardWindowController.shared.show(selecting: .settings)
+            },
+            AppStateCommandPaletteAction(
+                id: "sms_inbox",
+                title: "Open SMS Inbox",
+                subtitle: "Read threads, view MMS attachments, and reply via Android",
+                symbol: "message.fill",
+                category: "Communication"
+            ) {
+                DashboardWindowController.shared.openSmsSheet()
+            },
+            AppStateCommandPaletteAction(
+                id: "mac_dialer",
+                title: "Open Mac Dialer & Call History",
+                subtitle: "Dial phone numbers and inspect synced call history",
+                symbol: "phone.fill",
+                category: "Communication"
+            ) {
+                DashboardWindowController.shared.openDialerSheet()
+            },
+            AppStateCommandPaletteAction(
+                id: "quick_notes",
+                title: "Open Shared Quick Notes",
+                subtitle: "Instant Markdown notes synced locally over mTLS",
+                symbol: "note.text",
+                category: "Productivity"
+            ) {
+                DashboardWindowController.shared.openQuickNotesSheet()
+            },
+            AppStateCommandPaletteAction(
+                id: "web_companion",
+                title: "Open Web Companion & Guest Drop",
+                subtitle: "Share QR, 6-digit Host PIN, or 10-minute 4-digit Guest Drop PIN",
+                symbol: "globe",
+                category: "Web"
+            ) {
+                DashboardWindowController.shared.openWebCompanionSheet()
+            },
+            AppStateCommandPaletteAction(
+                id: "nav_overview",
+                title: "Go to Continuity Overview",
+                subtitle: "Dashboard overview, nearby radar, and quick actions",
+                symbol: LegacyDashboardSection.overview.symbol,
+                category: "Navigation"
+            ) {
+                DashboardWindowController.shared.show(selecting: .overview)
+            },
+            AppStateCommandPaletteAction(
+                id: "nav_transfers",
+                title: "Go to AirDrop & Transfers",
+                subtitle: "File queue, drag-and-drop radar, and parallel chunked transfers",
+                symbol: LegacyDashboardSection.transfers.symbol,
+                category: "Navigation"
+            ) {
+                DashboardWindowController.shared.show(selecting: .transfers)
+            },
+            AppStateCommandPaletteAction(
+                id: "nav_webcam",
+                title: "Go to Virtual Webcam, Sidecar & Universal Control",
+                subtitle: "CoreMediaIO camera, Reverse Audio, Sidecar display, edge cursor",
+                symbol: LegacyDashboardSection.webcam.symbol,
+                category: "Navigation"
+            ) {
+                DashboardWindowController.shared.show(selecting: .webcam)
+            },
+            AppStateCommandPaletteAction(
+                id: "nav_notifications",
+                title: "Go to Notifications & Calls",
+                subtitle: "Mirrored notifications, calls, and inline replies",
+                symbol: LegacyDashboardSection.notifications.symbol,
+                category: "Navigation"
+            ) {
+                DashboardWindowController.shared.show(selecting: .notifications)
+            },
+            AppStateCommandPaletteAction(
+                id: "nav_devices",
+                title: "Go to Devices & QR Pairing",
+                subtitle: "Instant QR code, 6-digit code, and trusted device pins",
+                symbol: LegacyDashboardSection.devices.symbol,
+                category: "Navigation"
+            ) {
+                DashboardWindowController.shared.show(selecting: .devices)
+            },
+            AppStateCommandPaletteAction(
+                id: "nav_settings",
+                title: "Go to Settings, Privacy Shield & Eco Power",
+                subtitle: "LAN-Only Strict Mode, biometric sudo, Eco Power, GitHub Updates",
+                symbol: LegacyDashboardSection.settings.symbol,
+                category: "Navigation"
+            ) {
+                DashboardWindowController.shared.show(selecting: .settings)
+            }
+        ]
+    }
+
+    private var filteredActions: [AppStateCommandPaletteAction] {
+        let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !trimmed.isEmpty else { return allActions }
+        return allActions.filter { action in
+            action.title.lowercased().contains(trimmed)
+                || action.subtitle.lowercased().contains(trimmed)
+                || action.category.lowercased().contains(trimmed)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(ContinuityTheme.skyBlue)
+                TextField("Search DroidLink actions & views…", text: $query)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 14))
+                    .focused($searchFocused)
+                    .onSubmit { executeSelected() }
+                Text("ESC")
+                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(ContinuityTheme.elevatedSurface, in: RoundedRectangle(cornerRadius: 5))
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 13)
+
+            Divider().overlay(ContinuityTheme.hairlineBorder)
+
+            ScrollView {
+                LazyVStack(spacing: 4) {
+                    if filteredActions.isEmpty {
+                        Text("No matching DroidLink commands")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 28)
+                    } else {
+                        ForEach(Array(filteredActions.enumerated()), id: \.element.id) { index, action in
+                            let isSelected = index == min(selectedIndex, max(0, filteredActions.count - 1))
+                            Button {
+                                action.run()
+                                onDismiss()
+                            } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: action.symbol)
+                                        .font(.system(size: 14, weight: .medium))
+                                        .foregroundStyle(isSelected ? ContinuityTheme.emerald : ContinuityTheme.skyBlue)
+                                        .frame(width: 24)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(action.title)
+                                            .font(.system(size: 13, weight: .semibold))
+                                            .foregroundStyle(.primary)
+                                        Text(action.subtitle)
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.secondary)
+                                            .lineLimit(1)
+                                    }
+                                    Spacer()
+                                    Text(action.category)
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(.secondary)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(ContinuityTheme.elevatedSurface, in: Capsule())
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .fill(isSelected ? ContinuityTheme.skyBlue.opacity(0.14) : Color.clear)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(action.title), \(action.subtitle)")
+                        }
+                    }
+                }
+                .padding(8)
+            }
+        }
+        .frame(width: 580, height: 420)
+        .background(ContinuityTheme.cardSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(ContinuityTheme.hairlineBorder, lineWidth: 1)
+        )
+        .onAppear {
+            selectedIndex = 0
+            searchFocused = true
+        }
+        .onChange(of: query) { _, _ in
+            selectedIndex = 0
+        }
+        .onExitCommand {
+            onDismiss()
+        }
+    }
+
+    private func executeSelected() {
+        let items = filteredActions
+        guard !items.isEmpty else { return }
+        let idx = min(max(0, selectedIndex), items.count - 1)
+        items[idx].run()
+        onDismiss()
     }
 }
 
@@ -322,14 +611,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct MenuPopoverView: View {
     @ObservedObject var popover: MenuPopoverController
     @ObservedObject private var themeSettings = ContinuityThemeSettings.shared
+    @ObservedObject private var instantHotspot = AppState.shared.instantHotspot
     @EnvironmentObject private var state: AppState
     @State private var showWhatsNewSheet = false
     @State private var showCreditsSheet = false
-    @State private var instantHotspotRequested = false
+
+    private var isInstantHotspotActive: Bool {
+        switch instantHotspot.connectionState {
+        case .requestingPhone, .joiningWifi, .connected:
+            return true
+        case .idle, .failed:
+            return false
+        }
+    }
+
+    private var instantHotspotLabel: String {
+        switch instantHotspot.connectionState {
+        case .idle:
+            return "Instant Hotspot"
+        case .requestingPhone:
+            return "Requesting…"
+        case .joiningWifi:
+            return "Joining Wi-Fi…"
+        case .connected:
+            return "Hotspot Active"
+        case .failed:
+            return "Retry Hotspot"
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             deviceStatusPill
+
+            MacUpdateAvailableBanner(updater: state.githubUpdater, compact: true)
 
             if let call = state.activeCall, call.state == .ringing {
                 incomingCallCompactBanner(call)
@@ -399,30 +714,36 @@ struct MenuPopoverView: View {
             // Instant Hotspot + Command Palette + Eco Power Strip
             HStack(spacing: 8) {
                 Button {
-                    instantHotspotRequested.toggle()
-                    state.multiNetwork.refreshLocalInterfaces(publishToPeer: true)
-                    state.handoffFeedbackMessage = instantHotspotRequested
-                        ? "Instant Hotspot bridge requested on paired phone"
-                        : "Instant Hotspot standby"
+                    if isInstantHotspotActive {
+                        state.instantHotspot.disconnectHotspot(deviceId: state.activeContinuityDevice?.deviceId)
+                    } else {
+                        state.instantHotspot.requestConnectToHotspot(
+                            deviceId: state.activeContinuityDevice?.deviceId,
+                            peerName: state.activeContinuityPeerName,
+                            prefer5Ghz: true
+                        )
+                    }
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "personalhotspot")
-                            .foregroundStyle(instantHotspotRequested ? ContinuityTheme.emerald : ContinuityTheme.skyBlue)
-                        Text(instantHotspotRequested ? "Hotspot Active" : "Instant Hotspot")
+                            .foregroundStyle(isInstantHotspotActive ? ContinuityTheme.emerald : ContinuityTheme.skyBlue)
+                        Text(instantHotspotLabel)
                             .font(.system(size: 11.5, weight: .semibold))
+                            .lineLimit(1)
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 7)
                     .background(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(instantHotspotRequested ? ContinuityTheme.emerald.opacity(0.14) : ContinuityTheme.elevatedSurface)
+                            .fill(isInstantHotspotActive ? ContinuityTheme.emerald.opacity(0.14) : ContinuityTheme.elevatedSurface)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(instantHotspotRequested ? ContinuityTheme.emerald.opacity(0.5) : ContinuityTheme.hairlineBorder, lineWidth: 1)
+                            .strokeBorder(isInstantHotspotActive ? ContinuityTheme.emerald.opacity(0.5) : ContinuityTheme.hairlineBorder, lineWidth: 1)
                     )
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(instantHotspotLabel)
 
                 Button {
                     AppCommandPaletteController.shared.toggle()

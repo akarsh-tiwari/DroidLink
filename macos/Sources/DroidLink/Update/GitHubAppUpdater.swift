@@ -1258,9 +1258,7 @@ public final class GitHubAppUpdater: ObservableObject {
             installFeedbackMessage = "Updated \(appURL.lastPathComponent). Relaunching…"
             onAuditEvent?("update_installed", "Replaced \(appURL.path) from \(fileURL.lastPathComponent)")
             if Bundle.main.bundleIdentifier != nil {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-                    NSApp.terminate(nil)
-                }
+                NSApp.terminate(nil)
             }
         case .fallbackRequired(let reason, _):
             installFeedbackMessage = reason
@@ -1370,7 +1368,12 @@ public final class GitHubAppUpdater: ObservableObject {
                     downloadedFileURL: fallbackSourceURL
                 )
             }
-            _ = runSystemTool("/usr/bin/open", arguments: ["-n", targetAppURL.path])
+            if Bundle.main.bundleIdentifier != nil {
+                launchDeferredRelaunch(
+                    waitingForPid: ProcessInfo.processInfo.processIdentifier,
+                    appURL: targetAppURL
+                )
+            }
             return .replacedAndRelaunching(appURL: targetAppURL)
         } catch {
             return .fallbackRequired(
@@ -1378,6 +1381,26 @@ public final class GitHubAppUpdater: ObservableObject {
                 downloadedFileURL: fallbackSourceURL
             )
         }
+    }
+
+    internal nonisolated static func makeDeferredRelaunchArguments(pid: Int32, appPath: String) -> [String] {
+        [
+            "-c",
+            "while kill -0 \"$1\" 2>/dev/null; do sleep 0.2; done; /usr/bin/open \"$2\"",
+            "--",
+            String(pid),
+            appPath
+        ]
+    }
+
+    private nonisolated static func launchDeferredRelaunch(waitingForPid pid: Int32, appURL: URL) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        proc.arguments = makeDeferredRelaunchArguments(pid: pid, appPath: appURL.path)
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        try? proc.run()
     }
 
     private nonisolated static func locateDroidLinkApp(in directory: URL) -> URL? {
