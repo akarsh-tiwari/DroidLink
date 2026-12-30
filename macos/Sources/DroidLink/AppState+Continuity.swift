@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import DroidLinkCore
 import Foundation
 import SwiftUI
@@ -30,6 +31,12 @@ extension AppState {
         sessionManager.lanOnlyStrictModeProvider = lanOnlyProvider
         transferEngine.lanOnlyStrictModeProvider = lanOnlyProvider
         parallelChunkedTransfer.lanOnlyStrictModeProvider = lanOnlyProvider
+        privacyShield.$lanOnlyStrictMode
+            .removeDuplicates()
+            .sink { [weak self] enabled in
+                self?.githubUpdater.onStrictModeChanged(enabled)
+            }
+            .store(in: &updaterCancellables)
         privacyShield.onMirrorBlackoutChanged = { [weak self] blackout, blur in
             self?.zeroAdbMirror.applyPrivacyShield(blackout: blackout, blur: blur)
         }
@@ -272,6 +279,7 @@ extension AppState {
         if !trustedDevices.isEmpty {
             scheduleEventDrivenReconnectProbeIfNeeded(immediate: true)
         }
+        githubUpdater.onAppForegrounded()
     }
 
     private func wireOfflineQueueHandlers() {

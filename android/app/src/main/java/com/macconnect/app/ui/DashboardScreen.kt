@@ -65,6 +65,11 @@ import com.droidlink.app.system.WebcamResolutionPreset
 import com.droidlink.app.system.WebcamStreamUiState
 import com.droidlink.app.transfer.TransferTelemetry
 import com.droidlink.app.transfer.db.TransferRecordEntity
+import com.droidlink.app.update.GitHubUpdaterSettingsCard
+import com.droidlink.app.update.ReleaseNotesPreviewDialog
+import com.droidlink.app.update.ReleaseUpdateInfo
+import com.droidlink.app.update.UpdateAvailableOverviewBanner
+import com.droidlink.app.update.UpdateUiState
 import com.macconnect.app.BuildConfig
 import com.macconnect.app.network.ConnectionLifecycleState
 import com.macconnect.app.network.DiscoveredMacPeer
@@ -143,6 +148,10 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     val qosStatus by repository.v2Bridge.bandwidthQos.status.collectAsState()
     val dictationState by repository.v2Bridge.voiceDictation.state.collectAsState()
     val macRemoteDesktopState by repository.v2Bridge.macRemoteDesktop.state.collectAsState()
+    val updaterState by repository.v2Bridge.githubUpdater.uiState.collectAsState()
+    val updaterAutoCheck by repository.v2Bridge.githubUpdater.autoCheckEnabled.collectAsState()
+    val updaterLastCheckedMs by repository.v2Bridge.githubUpdater.lastCheckedEpochMs.collectAsState()
+    val updaterBannerDismissed by repository.v2Bridge.githubUpdater.bannerDismissedForSession.collectAsState()
 
     val uiScope = rememberCoroutineScope()
 
@@ -154,6 +163,9 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
     var showQuickShareSheet by remember { mutableStateOf(false) }
     var showResetConfirmDialog by remember { mutableStateOf(false) }
     var editingProfileMac by remember { mutableStateOf<TrustedMacDevice?>(null) }
+    var previewingUpdateRelease by remember { mutableStateOf<ReleaseUpdateInfo?>(null) }
+    var pendingUnverifiedOverviewInstall by remember { mutableStateOf<UpdateUiState.ReadyToInstall?>(null) }
+    var showOverviewUnknownSourcesDialog by remember { mutableStateOf(false) }
     var historySearchQuery by remember { mutableStateOf("") }
     var permissionRefreshTick by remember { mutableIntStateOf(0) }
 
@@ -170,6 +182,7 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                 repository.broadcastPresenceNow()
                 repository.refreshMultiNetwork()
                 repository.v2Bridge.diagnostics.refreshSnapshot()
+                repository.v2Bridge.githubUpdater.onAppForegrounded()
             }
         }
         lifecycleOwner.lifecycle.addObserver(obs)
@@ -480,6 +493,21 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                     onReverseAudioRoute = { repository.selectReverseAudioRoute(it) },
                     onUpdateProximityLockPolicy = { repository.updateProximityLockPolicy(it) },
                     bentoHeaderContent = {
+                        UpdateAvailableOverviewBanner(
+                            state = updaterState,
+                            dismissedForSession = updaterBannerDismissed,
+                            onOpenPreview = { previewingUpdateRelease = it },
+                            onDismissLater = { repository.v2Bridge.githubUpdater.dismissBannerForSession() },
+                            onInstallReady = { ready ->
+                                if (!repository.v2Bridge.githubUpdater.canRequestPackageInstalls()) {
+                                    showOverviewUnknownSourcesDialog = true
+                                } else if (!ready.verified) {
+                                    pendingUnverifiedOverviewInstall = ready
+                                } else {
+                                    repository.v2Bridge.githubUpdater.launchApkInstaller(ready.file)
+                                }
+                            }
+                        )
                         latestSmartOtp?.let { otp ->
                             Surface(
                                 modifier = Modifier
@@ -901,6 +929,33 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
                                     repository.v2Bridge.privacyShield.revokeRemoteSession(deviceId, "Revoked from Security & Health")
                                 }
                             )
+                            GitHubUpdaterSettingsCard(
+                                context = context,
+                                currentVersion = repository.v2Bridge.githubUpdater.currentVersion,
+                                state = updaterState,
+                                autoCheckEnabled = updaterAutoCheck,
+                                lastCheckedEpochMs = updaterLastCheckedMs,
+                                canInstallPackages = remember(permissionRefreshTick) {
+                                    repository.v2Bridge.githubUpdater.canRequestPackageInstalls()
+                                },
+                                onToggleAutoCheck = { repository.v2Bridge.githubUpdater.setAutoCheckEnabled(it) },
+                                onCheckNow = { repository.v2Bridge.githubUpdater.triggerCheck(manual = true) },
+                                onOpenReleaseNotes = { previewingUpdateRelease = it },
+                                onDownloadRelease = { repository.v2Bridge.githubUpdater.startDownload(it) },
+                                onCancelDownload = { repository.v2Bridge.githubUpdater.cancelDownload() },
+                                onSkipVersion = { repository.v2Bridge.githubUpdater.skipVersion(it) },
+                                onLater = { repository.v2Bridge.githubUpdater.dismissBannerForSession() },
+                                onRequestInstallPermission = {
+                                    runCatching {
+                                        context.startActivity(
+                                            repository.v2Bridge.githubUpdater.buildUnknownSourcesSettingsIntent()
+                                        )
+                                    }
+                                },
+                                onInstallApk = { ready ->
+                                    repository.v2Bridge.githubUpdater.launchApkInstaller(ready.file)
+                                }
+                            )
                             OfflineLicenseActivationBentoCard(context = context)
                             PerAppNotificationFilterAndDialerCard(
                                 context = context,
@@ -995,6 +1050,90 @@ fun MacConnectDashboardScreen(repository: MacConnectRepository) {
 
     if (showWhatsNew) {
         WhatsNewSheet(onDismiss = { repository.dismissWhatsNew() })
+    }
+
+    previewingUpdateRelease?.let { release ->
+        ReleaseNotesPreviewDialog(
+            release = release,
+            onDownloadAndUpdate = {
+                previewingUpdateRelease = null
+                repository.v2Bridge.githubUpdater.startDownload(release)
+            },
+            onLater = {
+                previewingUpdateRelease = null
+                repository.v2Bridge.githubUpdater.dismissBannerForSession()
+            },
+            onSkipVersion = {
+                previewingUpdateRelease = null
+                repository.v2Bridge.githubUpdater.skipVersion(release.tagName)
+            }
+        )
+    }
+
+    if (showOverviewUnknownSourcesDialog) {
+        AlertDialog(
+            onDismissRequest = { showOverviewUnknownSourcesDialog = false },
+            title = { Text(androidx.compose.ui.res.stringResource(com.macconnect.app.R.string.updater_unknown_sources_title)) },
+            text = { Text(androidx.compose.ui.res.stringResource(com.macconnect.app.R.string.updater_unknown_sources_body)) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showOverviewUnknownSourcesDialog = false
+                        runCatching {
+                            context.startActivity(
+                                repository.v2Bridge.githubUpdater.buildUnknownSourcesSettingsIntent()
+                            )
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(androidx.compose.ui.res.stringResource(com.macconnect.app.R.string.updater_open_settings_cta))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showOverviewUnknownSourcesDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(androidx.compose.ui.res.stringResource(com.macconnect.app.R.string.updater_cancel_cta))
+                }
+            }
+        )
+    }
+
+    pendingUnverifiedOverviewInstall?.let { ready ->
+        AlertDialog(
+            onDismissRequest = { pendingUnverifiedOverviewInstall = null },
+            title = { Text(androidx.compose.ui.res.stringResource(com.macconnect.app.R.string.updater_unverified_dialog_title)) },
+            text = {
+                Text(
+                    androidx.compose.ui.res.stringResource(
+                        com.macconnect.app.R.string.updater_unverified_dialog_body,
+                        ready.release.tagName,
+                        ready.sha256Hex
+                    )
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingUnverifiedOverviewInstall = null
+                        repository.v2Bridge.githubUpdater.launchApkInstaller(ready.file)
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(androidx.compose.ui.res.stringResource(com.macconnect.app.R.string.updater_install_anyway_cta))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingUnverifiedOverviewInstall = null },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
+                    Text(androidx.compose.ui.res.stringResource(com.macconnect.app.R.string.updater_cancel_cta))
+                }
+            }
+        )
     }
 
     if (showQrScanner) {

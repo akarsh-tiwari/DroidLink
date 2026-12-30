@@ -236,6 +236,17 @@ final class AppState: ObservableObject {
     lazy var biometricAuthServer = BiometricAuthSocketServer(router: v2TransportRouter)
     lazy var localIpcBridge = LocalIpcBridgeServer(router: v2TransportRouter)
     lazy var discovery = DroidLinkDiscovery(localDeviceId: keychain.localDeviceId)
+    lazy var githubUpdater: GitHubAppUpdater = {
+        let shield = privacyShield
+        return GitHubAppUpdater(
+            currentVersion: Self.appVersion,
+            lanOnlyStrictModeProvider: { shield.isLanOnlyStrictModeActive },
+            onAuditEvent: { [weak self] category, summary in
+                self?.privacyShield.recordAudit(category: category, summary: summary)
+            }
+        )
+    }()
+    var updaterCancellables: Set<AnyCancellable> = []
 
     var mirroredSerial: String?
     var forwardedUSBSerial: String?
@@ -383,6 +394,9 @@ final class AppState: ObservableObject {
         }
         center.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main) { _ in
             MainActor.assumeIsolated { AppState.shared.menuClosed() }
+        }
+        center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { AppState.shared.githubUpdater.onAppForegrounded() }
         }
 
         startContinuityEcosystem()
@@ -825,6 +839,7 @@ final class AppState: ObservableObject {
         contextAutomation.stopObservingConferenceApps()
         biometricAuthServer.stop()
         localIpcBridge.stop()
+        githubUpdater.cancelDownload()
         ActiveCallHudPanelController.shared.dismiss()
         discovery.stop()
         transferEngine.stop()

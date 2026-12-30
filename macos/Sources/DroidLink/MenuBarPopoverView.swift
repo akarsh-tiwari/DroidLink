@@ -1,6 +1,7 @@
 // Built with DroidLink by Vaibhav Tripathi.
 
 import AppKit
+import Combine
 import DroidLinkCore
 import Foundation
 import SwiftUI
@@ -121,6 +122,8 @@ public final class DroidLinkAppState: ObservableObject {
     public let localIpcBridge: LocalIpcBridgeServer
     public let quickTogglesStore: MenuBarQuickTogglesStore
     public let macroDeck: MacroDeckActionExecutor
+    public let githubUpdater: GitHubAppUpdater
+    private var updaterCancellables: Set<AnyCancellable> = []
 
     public init(
         localDeviceId: String = UserDefaults.standard.string(forKey: "droidlink.localDeviceId") ?? UUID().uuidString,
@@ -196,9 +199,24 @@ public final class DroidLinkAppState: ObservableObject {
         self.macroDeck = MacroDeckActionExecutor(router: engine)
 
         let shield = self.privacyShield
+        self.githubUpdater = GitHubAppUpdater(
+            currentVersion: AppState.appVersion,
+            lanOnlyStrictModeProvider: { [weak shield] in
+                shield?.isLanOnlyStrictModeActive ?? false
+            },
+            onAuditEvent: { [weak shield] category, summary in
+                shield?.recordAudit(category: category, summary: summary)
+            }
+        )
         self.multiNetwork.lanOnlyStrictModeProvider = { [weak shield] in
             shield?.isLanOnlyStrictModeActive ?? false
         }
+        self.privacyShield.$lanOnlyStrictMode
+            .removeDuplicates()
+            .sink { [weak self] enabled in
+                self?.githubUpdater.onStrictModeChanged(enabled)
+            }
+            .store(in: &self.updaterCancellables)
 
         self.webCompanion = LocalWebCompanionServer(
             clipboardModule: clipboard,
@@ -456,6 +474,7 @@ public final class DroidLinkAppState: ObservableObject {
         instantHotspot.refreshWifiReachability()
         multiNetwork.refreshLocalInterfaces(publishToPeer: true)
         _ = diagnosticsHealth.refreshPermissionHealth()
+        githubUpdater.onAppForegrounded()
     }
 
     public var effectiveDeviceId: String? {
@@ -745,6 +764,7 @@ public struct MenuBarPopoverView: View {
     @ObservedObject private var offlineQueue: OfflineQueueCoordinator
     @ObservedObject private var instantHotspot: InstantHotspotClient
     @ObservedObject private var quickTogglesStore: MenuBarQuickTogglesStore
+    @ObservedObject private var githubUpdater: GitHubAppUpdater
     @ObservedObject private var themeSettings = ContinuityThemeSettings.shared
 
     private let onOpenDashboard: (DashboardSection?) -> Void
@@ -768,6 +788,7 @@ public struct MenuBarPopoverView: View {
         self.offlineQueue = appState.offlineQueue
         self.instantHotspot = appState.instantHotspot
         self.quickTogglesStore = appState.quickTogglesStore
+        self.githubUpdater = appState.githubUpdater
         self.onOpenDashboard = onOpenDashboard
         self.onOpenCommandPalette = onOpenCommandPalette
     }
@@ -857,6 +878,8 @@ public struct MenuBarPopoverView: View {
                 .help("Open 5-View Dashboard")
                 .accessibilityLabel("Open DroidLink Dashboard")
             }
+
+            MacUpdateAvailableBanner(updater: githubUpdater, compact: true)
 
             // Drag-and-Drop AirDrop + .apk Dropzone
             VStack(spacing: 4) {

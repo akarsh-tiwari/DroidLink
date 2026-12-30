@@ -1,4 +1,4 @@
-name: Release v3.0.0 (Android + macOS)
+name: Release v3.1.0 (Android + macOS)
 
 on:
   push:
@@ -115,6 +115,24 @@ jobs:
         with:
           path: release-assets
 
+      - name: Generate unified SHA256SUMS.txt
+        run: |
+          : > release-assets/SHA256SUMS.txt
+          if [ -f release-assets/release-android/SHA256SUMS-android.txt ]; then
+            cat release-assets/release-android/SHA256SUMS-android.txt >> release-assets/SHA256SUMS.txt
+          fi
+          if [ -f release-assets/release-macos/SHA256SUMS-macos.txt ]; then
+            cat release-assets/release-macos/SHA256SUMS-macos.txt >> release-assets/SHA256SUMS.txt
+          fi
+          if [ ! -s release-assets/SHA256SUMS.txt ]; then
+            find release-assets -type f \( -name "*.apk" -o -name "*.dmg" -o -name "*.zip" \) -print0 \
+              | sort -z \
+              | while IFS= read -r -d '' f; do
+                  printf '%s  %s\n' "$(sha256sum "$f" | awk '{print $1}')" "$(basename "$f")" >> release-assets/SHA256SUMS.txt
+                done
+          fi
+          cat release-assets/SHA256SUMS.txt
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
@@ -123,3 +141,4 @@ jobs:
           files: |
             release-assets/release-android/*
             release-assets/release-macos/*
+            release-assets/SHA256SUMS.txt

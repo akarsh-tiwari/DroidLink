@@ -131,6 +131,7 @@ struct DashboardView: View {
             }
         }
         .onAppear {
+            state.githubUpdater.onAppForegrounded()
             if WhatsNewVersionStore.shouldShowOnLaunch() {
                 controller.showWhatsNewSheet = true
             }
@@ -199,6 +200,8 @@ struct DashboardView: View {
                     }
                     .controlSize(.small)
                 }
+
+                MacUpdateAvailableBanner(updater: state.githubUpdater)
 
                 heroDeviceCard
 
@@ -1245,6 +1248,10 @@ struct DashboardView: View {
                         controller.confirmResetAlert = true
                     }
                 }
+            }
+
+            Section("GitHub Updates") {
+                MacGitHubUpdaterCard(updater: state.githubUpdater)
             }
 
             Section("System · DroidLink v\(AppState.appVersion)") {

@@ -367,6 +367,7 @@ public struct DashboardWindowView: View {
     @ObservedObject private var onDeviceOcr: OnDeviceOcrEngine
     @ObservedObject private var bandwidthQos: BandwidthQosController
     @ObservedObject private var liveDictation: LiveDictationReceiver
+    @ObservedObject private var githubUpdater: GitHubAppUpdater
     @ObservedObject private var themeSettings = ContinuityThemeSettings.shared
 
     @State private var selectedView: FlagshipDashboardView = .overview
@@ -399,6 +400,7 @@ public struct DashboardWindowView: View {
         self.onDeviceOcr = appState.onDeviceOcr
         self.bandwidthQos = appState.bandwidthQos
         self.liveDictation = appState.liveDictation
+        self.githubUpdater = appState.githubUpdater
         self._selectedView = State(initialValue: initialSection.flagshipView)
     }
 
@@ -419,6 +421,7 @@ public struct DashboardWindowView: View {
         self.onDeviceOcr = appState.onDeviceOcr
         self.bandwidthQos = appState.bandwidthQos
         self.liveDictation = appState.liveDictation
+        self.githubUpdater = appState.githubUpdater
         self._selectedView = State(initialValue: initialView)
     }
 
@@ -545,6 +548,7 @@ public struct DashboardWindowView: View {
         }
         .onAppear {
             _ = diagnosticsHealth.refreshPermissionHealth()
+            githubUpdater.onAppForegrounded()
             if WhatsNewVersionStore.shouldShowOnLaunch() {
                 showWhatsNewSheet = true
             }
@@ -725,6 +729,8 @@ public struct DashboardWindowView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.small)
                 }
+
+                MacUpdateAvailableBanner(updater: githubUpdater)
 
                 ContinuityFloatingBannersBar(appState: appState, deviceId: deviceId)
 
@@ -2190,6 +2196,9 @@ public struct DashboardWindowView: View {
                         }
                     }
                 }
+
+                // In-App GitHub Release Notifier & Verified Updater ([FEAT-24])
+                MacGitHubUpdaterCard(updater: githubUpdater)
 
                 // Offline Ed25519 License Activation Card ([FEAT-22])
                 OfflineLicenseActivationCard()

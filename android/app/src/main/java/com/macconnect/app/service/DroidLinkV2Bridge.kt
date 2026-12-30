@@ -58,6 +58,7 @@ import com.droidlink.app.transfer.ScreenshotAutoPushModule
 import com.droidlink.app.transfer.db.TransferDatabase
 import com.droidlink.app.transfer.db.TransferHistoryRepository
 import com.droidlink.app.ui.MacroDeckViewModel
+import com.droidlink.app.update.GitHubAppUpdater
 import com.droidlink.app.vfs.AndroidVfsModule
 import com.droidlink.app.webcam.CameraXWebcamHardwareAdapter
 import com.droidlink.app.webcam.WebcamLiveControlHandler
@@ -496,6 +497,18 @@ class DroidLinkV2Bridge(
         }
     )
 
+    val githubUpdater = GitHubAppUpdater(
+        context = appContext,
+        lanOnlyStrictModeProvider = { privacyShield.state.value.lanOnlyStrictMode },
+        onAuditEvent = { eventType, actor, details ->
+            privacyShield.recordAuditEvent(
+                eventType = eventType,
+                actor = actor,
+                details = details
+            )
+        }
+    )
+
     private val modules: List<DroidLinkFeatureModule> = listOf(
         notificationSync,
         smsAndCall,
@@ -618,6 +631,11 @@ class DroidLinkV2Bridge(
                 cachedPendingOfflineCount = count
             }
         }
+        scope.launch {
+            privacyShield.state.collect { shieldState ->
+                githubUpdater.onStrictModeChanged(shieldState.lanOnlyStrictMode)
+            }
+        }
         syncTrustedFromIdentityStore()
     }
 
@@ -665,6 +683,7 @@ class DroidLinkV2Bridge(
         instantHotspot.stopAll()
         bleProximity.stop()
         parallelChunkedTransfer.stopServer()
+        githubUpdater.cancelDownload()
         reconnectEngine.stop()
     }
 
