@@ -184,6 +184,21 @@ public struct ZeroAdbMirrorWindowView: View {
 
             Divider()
 
+            if let warning = receiver.accessibilityWarning {
+                HStack(spacing: 8) {
+                    Image(systemName: "hand.tap.fill")
+                        .foregroundStyle(.orange)
+                    Text(warning)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.primary)
+                        .lineLimit(2)
+                    Spacer()
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Color.orange.opacity(0.14))
+            }
+
             // Live Metal-Backed Zero-Copy VSync Surface + Interactive Pointer/Scroll/Drop Overlay
             ZStack {
                 Color.black
@@ -201,13 +216,26 @@ public struct ZeroAdbMirrorWindowView: View {
                     )
 
                     ZStack {
-                        // Zero-copy Metal-backed AVSampleBufferDisplayLayer
-                        MetalMirrorDisplayView(
-                            receiver: receiver,
-                            videoGravity: scaleMode.videoGravity
-                        )
-                        .frame(width: displayRect.width, height: displayRect.height)
-                        .blur(radius: receiver.privacyBlurActive && !receiver.privacyBlackoutActive ? 24 : 0)
+                        Group {
+                            // Zero-copy Metal-backed AVSampleBufferDisplayLayer
+                            MetalMirrorDisplayView(
+                                receiver: receiver,
+                                videoGravity: scaleMode.videoGravity
+                            )
+                            .frame(width: displayRect.width, height: displayRect.height)
+                            .blur(radius: receiver.privacyBlurActive && !receiver.privacyBlackoutActive ? 24 : 0)
+
+                            if !receiver.hasRenderedZeroCopyFrame, let fallbackFrame = receiver.latestFrame {
+                                Image(nsImage: NSImage(
+                                    cgImage: fallbackFrame,
+                                    size: NSSize(width: fallbackFrame.width, height: fallbackFrame.height)
+                                ))
+                                .resizable()
+                                .aspectRatio(contentMode: scaleMode == .fill ? .fill : .fit)
+                                .frame(width: displayRect.width, height: displayRect.height)
+                                .blur(radius: receiver.privacyBlurActive && !receiver.privacyBlackoutActive ? 24 : 0)
+                            }
+                        }
                         .opacity(receiver.privacyBlackoutActive ? 0.0 : 1.0)
                         .rotationEffect(.degrees(Double(manualRotationSteps * 90)))
                         .position(x: displayRect.midX, y: displayRect.midY)

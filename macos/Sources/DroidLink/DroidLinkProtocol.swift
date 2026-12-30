@@ -269,6 +269,7 @@ struct ClipboardUpdatePayload: Codable, Equatable {
     var contentHash: String     // 64-char SHA-256 hex for loop prevention
     var textContent: String?
     var imageBase64: String?
+    var cipherBox: String? = nil
 }
 
 struct V1NotificationPostPayload: Codable, Equatable, Identifiable {

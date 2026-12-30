@@ -107,6 +107,7 @@ final class AppState: ObservableObject {
         didSet {
             defaults.set(clipboardSyncEnabled, forKey: "clipboardSyncEnabled")
             clipboardManager.isEnabled = clipboardSyncEnabled
+            clipboardV2.autoSyncEnabled = clipboardSyncEnabled
         }
     }
     @Published var clipboardImageSyncEnabled: Bool {

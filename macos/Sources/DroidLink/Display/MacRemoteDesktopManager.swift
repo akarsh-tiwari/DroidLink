@@ -27,6 +27,9 @@ import ScreenCaptureKit
 #if canImport(ServiceManagement)
 import ServiceManagement
 #endif
+#if canImport(UserNotifications)
+import UserNotifications
+#endif
 
 // MARK: - Display Mode & Resolution Presets
 
@@ -772,6 +775,58 @@ public final class MacRemoteDesktopManager: ObservableObject, DroidLinkFeatureMo
     @Published public private(set) var statusMessage: String = "Standby · Ready on mTLS :47930"
     @Published public private(set) var statusError: String?
     @Published public private(set) var fallbackGuidance: String?
+    @Published public private(set) var pendingRemoteDesktopRequest: PendingRemoteDesktopRequest?
+
+    public struct PendingRemoteDesktopRequest: Equatable, Identifiable, Sendable {
+        public let id: String
+        public let sessionId: String
+        public let peerDeviceId: String
+        public let peerName: String
+        public let displayMode: MacRemoteDesktopDisplayMode
+        public let width: Int
+        public let height: Int
+        public let hiDpi: Bool
+        public let fps: Int
+        public let bitrateBps: Int
+        public let codec: SidecarVideoCodec
+        public let streamPort: UInt16
+        public let privacyCurtainEnabled: Bool
+        public let reverseAudioRequested: Bool
+        public let requestedAt: Date
+
+        public init(
+            sessionId: String,
+            peerDeviceId: String,
+            peerName: String,
+            displayMode: MacRemoteDesktopDisplayMode,
+            width: Int,
+            height: Int,
+            hiDpi: Bool,
+            fps: Int,
+            bitrateBps: Int,
+            codec: SidecarVideoCodec,
+            streamPort: UInt16,
+            privacyCurtainEnabled: Bool,
+            reverseAudioRequested: Bool,
+            requestedAt: Date = Date()
+        ) {
+            self.id = sessionId.isEmpty ? UUID().uuidString : sessionId
+            self.sessionId = sessionId
+            self.peerDeviceId = peerDeviceId
+            self.peerName = peerName
+            self.displayMode = displayMode
+            self.width = width
+            self.height = height
+            self.hiDpi = hiDpi
+            self.fps = fps
+            self.bitrateBps = bitrateBps
+            self.codec = codec
+            self.streamPort = streamPort
+            self.privacyCurtainEnabled = privacyCurtainEnabled
+            self.reverseAudioRequested = reverseAudioRequested
+            self.requestedAt = requestedAt
+        }
+    }
 
     public let handledTypes: Set<MessageType> = [
         .macRemoteDesktopConfig,
@@ -1270,11 +1325,61 @@ public final class MacRemoteDesktopManager: ObservableObject, DroidLinkFeatureMo
     }
 
     public func handlePeerDisconnected() {
+        pendingRemoteDesktopRequest = nil
         stopSession(notifyPeer: false, reason: "Peer disconnected")
     }
 
     public func cleanupForQuit() {
+        pendingRemoteDesktopRequest = nil
         stopSession(notifyPeer: false, reason: "DroidLink quitting")
+    }
+
+    /// Approves a pending Remote Desktop connection request from a pinned peer with 1 click.
+    @discardableResult
+    public func approvePendingRemoteDesktopRequest(allowUnattendedFuture: Bool = false) async -> Bool {
+        guard let req = pendingRemoteDesktopRequest else { return false }
+        pendingRemoteDesktopRequest = nil
+        if allowUnattendedFuture && !allowUnattendedPinnedPeers {
+            allowUnattendedPinnedPeers = true
+        }
+        onAuditEvent?(
+            "remote_desktop_approved",
+            allowUnattendedFuture
+                ? "Approved Mac Remote Desktop request from \(req.peerName) and enabled Unattended mode"
+                : "Approved one-time Mac Remote Desktop request from \(req.peerName)",
+            req.peerDeviceId
+        )
+        return await startSession(
+            sessionId: req.sessionId.isEmpty ? UUID().uuidString : req.sessionId,
+            deviceId: req.peerDeviceId,
+            displayMode: req.displayMode,
+            width: req.width,
+            height: req.height,
+            hiDpi: req.hiDpi,
+            fps: req.fps,
+            bitrateBps: req.bitrateBps,
+            codec: req.codec,
+            streamPort: req.streamPort,
+            privacyCurtainEnabled: req.privacyCurtainEnabled,
+            reverseAudioRequested: req.reverseAudioRequested,
+            locallyInitiated: true
+        )
+    }
+
+    /// Declines a pending Remote Desktop connection request and informs the waiting peer.
+    public func declinePendingRemoteDesktopRequest() {
+        guard let req = pendingRemoteDesktopRequest else { return }
+        pendingRemoteDesktopRequest = nil
+        let msg = "Remote Desktop request declined on Mac."
+        statusError = nil
+        statusMessage = "Declined Remote Desktop request from \(req.peerName)"
+        onAuditEvent?("remote_desktop_declined", "Declined Mac Remote Desktop request from \(req.peerName)", req.peerDeviceId)
+        broadcastStatus(
+            sessionId: req.sessionId,
+            active: false,
+            toDeviceId: req.peerDeviceId,
+            message: msg
+        )
     }
 
     // MARK: - DroidLinkFeatureModule Dispatch
@@ -1319,12 +1424,36 @@ public final class MacRemoteDesktopManager: ObservableObject, DroidLinkFeatureMo
 
         // 2. Unattended security gate (default OFF unless explicitly enabled or locally armed/active).
         if !allowUnattendedPinnedPeers && !isActive && !locallyStartedOrArmed {
+            let mode = MacRemoteDesktopDisplayMode.from(wireName: cfg.displayMode)
+            let codec = SidecarVideoCodec.from(wireName: cfg.codec)
+            let port = UInt16(clamping: cfg.streamPort > 0 ? cfg.streamPort : Int(DroidLinkPorts.macRemoteDesktopStreamPort))
+            let peerName = trustStore?.device(for: peerDeviceId)?.deviceName
+                ?? keychain.trustedDevice(byId: peerDeviceId)?.name
+                ?? peerDeviceId
+            let pending = PendingRemoteDesktopRequest(
+                sessionId: cfg.sessionId.isEmpty ? UUID().uuidString : cfg.sessionId,
+                peerDeviceId: peerDeviceId,
+                peerName: peerName,
+                displayMode: mode,
+                width: cfg.width,
+                height: cfg.height,
+                hiDpi: cfg.hiDpi,
+                fps: cfg.fps,
+                bitrateBps: cfg.bitrateBps,
+                codec: codec,
+                streamPort: port,
+                privacyCurtainEnabled: cfg.privacyCurtainEnabled,
+                reverseAudioRequested: cfg.reverseAudioRequested
+            )
+            pendingRemoteDesktopRequest = pending
+            postPendingRequestLocalNotification(for: pending)
             onAuditEvent?(
                 "remote_desktop_blocked_unattended_off",
-                "Blocked unattended Mac Remote Desktop start from pinned peer \(peerDeviceId) while unattended mode is OFF",
+                "Blocked unattended Mac Remote Desktop start from pinned peer \(peerDeviceId) while unattended mode is OFF (awaiting 1-click Mac approval)",
                 peerDeviceId
             )
             statusError = Self.unattendedDisabledMessage
+            statusMessage = "Approval needed for Remote Desktop request from \(peerName)"
             broadcastStatus(
                 sessionId: cfg.sessionId,
                 active: false,
@@ -1502,6 +1631,24 @@ public final class MacRemoteDesktopManager: ObservableObject, DroidLinkFeatureMo
             )
         }
     }
+
+    private func postPendingRequestLocalNotification(for request: PendingRemoteDesktopRequest) {
+        #if canImport(UserNotifications)
+        guard Bundle.main.bundleURL.pathExtension == "app",
+              Bundle.main.bundleIdentifier != nil else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "Mac Remote Desktop Request"
+        content.subtitle = request.peerName
+        content.body = "\(request.peerName) requested Remote Desktop access (\(request.width)×\(request.height)). Open DroidLink to approve once or allow unattended access."
+        content.sound = .default
+        let notifReq = UNNotificationRequest(
+            identifier: "droidlink.remotedesktop.pending.\(request.id)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(notifReq)
+        #endif
+    }
 }
 
 // MARK: - SwiftUI Bento Control Card (Obsidian-Slate / Alabaster)
@@ -1542,6 +1689,46 @@ public struct MacRemoteDesktopControlCard: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .accessibilityLabel("Remote Desktop status: \(manager.statusMessage)")
+
+                if let pending = manager.pendingRemoteDesktopRequest {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image(systemName: "hand.raised.fill")
+                                .foregroundStyle(ContinuityTheme.amber)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Remote Desktop Request from \(pending.peerName)")
+                                    .font(.caption.weight(.semibold))
+                                Text("\(pending.displayMode.displayName) · \(pending.width)×\(pending.height) @ \(pending.fps)fps")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                        }
+                        HStack(spacing: 8) {
+                            Button("Allow Once") {
+                                Task { _ = await manager.approvePendingRemoteDesktopRequest(allowUnattendedFuture: false) }
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(ContinuityTheme.emerald)
+                            .controlSize(.small)
+
+                            Button("Allow Unattended") {
+                                Task { _ = await manager.approvePendingRemoteDesktopRequest(allowUnattendedFuture: true) }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button("Decline", role: .destructive) {
+                                manager.declinePendingRemoteDesktopRequest()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                        }
+                    }
+                    .padding(10)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ContinuityTheme.amber.opacity(0.12)))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ContinuityTheme.amber.opacity(0.35), lineWidth: 1))
+                }
 
                 // Primary Action + Live Metrics
                 HStack(spacing: 10) {

@@ -16,8 +16,20 @@ public final class ClipboardHistoryModule: ObservableObject, DroidLinkFeatureMod
     @Published public var searchQuery: String = ""
     @Published public var pinnedSearchQuery: String = ""
     @Published public var autoSyncEnabled: Bool = true
+    @Published public var isConnected: Bool = false {
+        didSet {
+            if !isConnected {
+                stopMonitoring()
+            }
+        }
+    }
 
+    public weak var privacyShield: PrivacyShieldManager?
     public var onServeLocalFileHandle: ((URL, String, String?) -> Void)?
+
+    public var isPollingActive: Bool {
+        pollTask != nil && isConnected
+    }
 
     public let handledTypes: Set<MessageType> = [
         .clipboardPush,
@@ -91,7 +103,7 @@ public final class ClipboardHistoryModule: ObservableObject, DroidLinkFeatureMod
     }
 
     public func startMonitoring() {
-        guard pollTask == nil else { return }
+        guard isConnected, pollTask == nil else { return }
         lastChangeCount = NSPasteboard.general.changeCount
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -104,6 +116,58 @@ public final class ClipboardHistoryModule: ObservableObject, DroidLinkFeatureMod
     public func stopMonitoring() {
         pollTask?.cancel()
         pollTask = nil
+    }
+
+    @discardableResult
+    public func pushCurrentClipboardNow(
+        includeImages: Bool = true,
+        toDeviceId deviceId: String? = nil
+    ) -> Bool {
+        let pb = NSPasteboard.general
+        if isSensitivePasteboard(pb) { return false }
+
+        let sourceApp = NSWorkspace.shared.frontmostApplication?.localizedName
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        var payload: ClipboardPushPayload?
+
+        if let str = pb.string(forType: .string), !str.isEmpty {
+            let hash = Self.sha256Hex(str)
+            lastAppliedContentHash = hash
+            lastAppliedAt = Date()
+            lastChangeCount = pb.changeCount
+            let mime = str.hasPrefix("http://") || str.hasPrefix("https://") ? "text/uri-list" : "text/plain"
+            payload = ClipboardPushPayload(
+                entryId: UUID().uuidString,
+                mimeType: mime,
+                text: str,
+                imageBase64: nil,
+                timestamp: nowMs,
+                sourceApp: sourceApp
+            )
+        } else if includeImages,
+                  let img = NSImage(pasteboard: pb),
+                  let pngData = compressedPngData(from: img, maxDimension: 1280) {
+            let b64 = pngData.base64EncodedString()
+            let hash = Self.sha256Hex(b64)
+            lastAppliedContentHash = hash
+            lastAppliedAt = Date()
+            lastChangeCount = pb.changeCount
+            payload = ClipboardPushPayload(
+                entryId: UUID().uuidString,
+                mimeType: "image/png",
+                text: nil,
+                imageBase64: b64,
+                timestamp: nowMs,
+                sourceApp: sourceApp
+            )
+        }
+
+        guard let item = payload else { return false }
+        recordEntry(item)
+        Task {
+            try? await router?.send(type: .clipboardPush, payload: item, toDeviceId: deviceId)
+        }
+        return true
     }
 
     public func copyItemToMacClipboard(_ entry: ClipboardPushPayload, alsoPushToPhone: Bool = false) {
@@ -297,6 +361,10 @@ public final class ClipboardHistoryModule: ObservableObject, DroidLinkFeatureMod
     // MARK: - Local Pasteboard Polling & Password Manager Filtering
 
     private func checkLocalPasteboard() {
+        guard isConnected else {
+            stopMonitoring()
+            return
+        }
         let pb = NSPasteboard.general
         guard pb.changeCount != lastChangeCount else { return }
         lastChangeCount = pb.changeCount
@@ -368,6 +436,7 @@ public final class ClipboardHistoryModule: ObservableObject, DroidLinkFeatureMod
             pb.clearContents()
             pb.setString(text, forType: .string)
             lastChangeCount = pb.changeCount
+            privacyShield?.scheduleClipboardAutoExpire(expectedChangeCount: lastChangeCount)
         } else if let b64 = entry.imageBase64,
                   let data = Data(base64Encoded: b64),
                   let img = NSImage(data: data) {
@@ -376,19 +445,35 @@ public final class ClipboardHistoryModule: ObservableObject, DroidLinkFeatureMod
             pb.clearContents()
             pb.writeObjects([img])
             lastChangeCount = pb.changeCount
+            privacyShield?.scheduleClipboardAutoExpire(expectedChangeCount: lastChangeCount)
         }
     }
 
-    private func isSensitivePasteboard(_ pb: NSPasteboard) -> Bool {
-        if let types = pb.types, !Self.concealedPasteboardTypes.isDisjoint(with: types) {
+    public func shouldSuppressPasteboard(typeNames: [String], frontmostBundleId: String? = nil) -> Bool {
+        if let privacyShield, privacyShield.shouldSuppressLocalPasteboard(typeNames: typeNames) {
             return true
         }
-        if let bundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier?.lowercased() {
+        let types = Set(typeNames.map { NSPasteboard.PasteboardType($0) })
+        if !Self.concealedPasteboardTypes.isDisjoint(with: types) {
+            return true
+        }
+        for name in typeNames {
+            if name.localizedCaseInsensitiveContains("password") || name.localizedCaseInsensitiveContains("concealed") {
+                return true
+            }
+        }
+        if let bundleId = frontmostBundleId?.lowercased() {
             if Self.excludedBundlePrefixes.contains(where: { bundleId.hasPrefix($0) }) {
                 return true
             }
         }
         return false
+    }
+
+    private func isSensitivePasteboard(_ pb: NSPasteboard) -> Bool {
+        let typeNames = pb.types?.map(\.rawValue) ?? []
+        let bundleId = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+        return shouldSuppressPasteboard(typeNames: typeNames, frontmostBundleId: bundleId)
     }
 
     private func isLoopEcho(hash: String) -> Bool {

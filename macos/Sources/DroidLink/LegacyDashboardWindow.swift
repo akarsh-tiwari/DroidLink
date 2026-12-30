@@ -41,6 +41,11 @@ final class DashboardWindowController: NSObject, ObservableObject, NSWindowDeleg
     @Published var showDialerSheet = false
     @Published var showQuickNotesSheet = false
     @Published var showWebCompanionSheet = false
+    @Published var showFindMyPhoneSheet = false
+    @Published var showMediaControlSheet = false
+    @Published var showClipboardHistorySheet = false
+    @Published var showMacroDeckSheet = false
+    @Published var showDiagnosticsSheet = false
 
     func openSmsSheet() {
         show(selecting: .overview)
@@ -60,6 +65,31 @@ final class DashboardWindowController: NSObject, ObservableObject, NSWindowDeleg
     func openWebCompanionSheet() {
         show(selecting: .overview)
         showWebCompanionSheet = true
+    }
+
+    func openFindMyPhoneSheet() {
+        show(selecting: .overview)
+        showFindMyPhoneSheet = true
+    }
+
+    func openMediaControlSheet() {
+        show(selecting: .overview)
+        showMediaControlSheet = true
+    }
+
+    func openClipboardHistorySheet() {
+        show(selecting: .overview)
+        showClipboardHistorySheet = true
+    }
+
+    func openMacroDeckSheet() {
+        show(selecting: .overview)
+        showMacroDeckSheet = true
+    }
+
+    func openDiagnosticsSheet() {
+        show(selecting: .overview)
+        showDiagnosticsSheet = true
     }
 
     func show(selecting section: LegacyDashboardSection? = nil) {
@@ -184,6 +214,50 @@ struct DashboardView: View {
                 WebCompanionShareView(server: state.webCompanion)
             }
         }
+        .sheet(isPresented: $controller.showFindMyPhoneSheet) {
+            dashboardModalContainer(title: "Find My Phone") {
+                ScrollView {
+                    FindMyPhoneControlView(
+                        module: state.findMyPhone,
+                        deviceId: state.activeContinuityDevice?.deviceId ?? state.trustedDevices.first?.deviceId ?? ""
+                    )
+                    .padding(20)
+                }
+            }
+        }
+        .sheet(isPresented: $controller.showMediaControlSheet) {
+            dashboardModalContainer(title: "Android Media Control & Remote") {
+                ScrollView {
+                    MediaControlCardView(
+                        module: state.mediaAndRemote,
+                        deviceId: state.activeContinuityDevice?.deviceId ?? state.trustedDevices.first?.deviceId ?? ""
+                    )
+                    .padding(20)
+                }
+            }
+        }
+        .sheet(isPresented: $controller.showClipboardHistorySheet) {
+            dashboardModalContainer(title: "Clipboard History & Pinned Snippets") {
+                ClipboardHistoryAndSnippetsSheetView(module: state.clipboardV2)
+            }
+        }
+        .sheet(isPresented: $controller.showMacroDeckSheet) {
+            dashboardModalContainer(title: "Touch Macro Deck & Shortcuts Allowlist") {
+                MacroDeckAllowlistSheetView(
+                    executor: state.macroDeck,
+                    deviceId: state.activeContinuityDevice?.deviceId ?? state.trustedDevices.first?.deviceId
+                )
+            }
+        }
+        .sheet(isPresented: $controller.showDiagnosticsSheet) {
+            dashboardModalContainer(title: "Diagnostics, Permission Health & Offline Queue") {
+                DiagnosticsAndOfflineQueueSheetView(
+                    diagnostics: state.diagnosticsHealth,
+                    offlineQueue: state.offlineQueue,
+                    deviceId: state.activeContinuityDevice?.deviceId
+                )
+            }
+        }
         .onAppear {
             state.githubUpdater.onAppForegrounded()
             if WhatsNewVersionStore.shouldShowOnLaunch() {
@@ -263,6 +337,10 @@ struct DashboardView: View {
                     activeCallBanner(call)
                 }
 
+                if state.findMyMac.isRinging {
+                    findMyMacRingingBanner
+                }
+
                 // Incoming AirDrop Banner if any transfer awaits approval
                 ForEach(state.transferJobs.filter(\.isAwaitingUserAcceptance)) { pendingJob in
                     incomingAirDropApprovalCard(pendingJob)
@@ -272,14 +350,23 @@ struct DashboardView: View {
                 airDropRadarSection
 
                 // 4 Classic Continuity Action Cards + Instant Handoff
+                let mirrorLive = state.isMirroring || state.zeroAdbMirror.isStreaming
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
                     continuityActionCard(
-                        title: state.isMirroring ? "Stop Screen Mirroring" : "Mirror Screen",
-                        subtitle: state.mirroringLine ?? "Low-latency H.264 Android display with keyboard & audio",
-                        symbol: "rectangle.on.rectangle",
-                        accent: cobaltAccent
+                        title: mirrorLive ? "Stop Screen Mirroring" : "Mirror Screen",
+                        subtitle: state.zeroAdbMirror.isStreaming
+                            ? "Zero-ADB mTLS live · \(Int(state.zeroAdbMirror.fps)) fps"
+                            : (state.mirroringLine ?? "Zero-ADB hardware H.264 Android display with touch & keyboard"),
+                        symbol: mirrorLive ? "stop.circle.fill" : "rectangle.on.rectangle",
+                        accent: mirrorLive ? ContinuityTheme.crimson : cobaltAccent
                     ) {
-                        state.isMirroring ? state.stopMirroring() : state.mirror()
+                        if state.zeroAdbMirror.isStreaming {
+                            state.zeroAdbMirror.stopMirrorSession()
+                        } else if state.isMirroring {
+                            state.stopMirroring()
+                        } else {
+                            state.mirror()
+                        }
                     }
 
                     continuityActionCard(
@@ -353,6 +440,66 @@ struct DashboardView: View {
                         }
                         .buttonStyle(.bordered)
                         .accessibilityLabel("Open Web Companion and 10-Minute Guest Drop")
+
+                        Button {
+                            state.showFiles()
+                        } label: {
+                            Label("Browse Phone Files (/sdcard)", systemImage: "folder.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(emeraldAccent)
+                        .accessibilityLabel("Browse Android Phone Files")
+
+                        Button {
+                            controller.showFindMyPhoneSheet = true
+                        } label: {
+                            Label("Find My Phone", systemImage: "bell.and.waves.left.and.right.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Open Find My Phone")
+
+                        Button {
+                            controller.showMediaControlSheet = true
+                        } label: {
+                            Label("Media Control", systemImage: "play.circle.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Open Android Media Control")
+
+                        Button {
+                            controller.showClipboardHistorySheet = true
+                        } label: {
+                            Label("Clipboard & Snippets", systemImage: "doc.on.clipboard")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Open Clipboard History and Pinned Snippets")
+
+                        Button {
+                            controller.showMacroDeckSheet = true
+                        } label: {
+                            Label("Macro Deck", systemImage: "square.grid.3x3.fill")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Open Touch Macro Deck Shortcuts Allowlist")
+
+                        Button {
+                            controller.showDiagnosticsSheet = true
+                        } label: {
+                            Label(
+                                state.offlineQueue.pendingCount > 0
+                                    ? "Diagnostics (\(state.offlineQueue.pendingCount) queued)"
+                                    : "Diagnostics & Queue",
+                                systemImage: "stethoscope"
+                            )
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityLabel("Open Diagnostics, Health, and Offline Queue")
 
                         Button {
                             _ = state.continuityScanner.triggerDocumentScan(deviceId: state.activeContinuityDevice?.deviceId)
@@ -1326,7 +1473,7 @@ struct DashboardView: View {
                 Toggle("Receive nearby Android Quick Share transfers", isOn: $state.quickShareOn)
             }
 
-            Section("Screen Mirroring (scrcpy)") {
+            Section("Screen Mirroring (Zero-ADB Default · scrcpy Power-User)") {
                 Picker("Quality Preset", selection: $state.preset) {
                     ForEach(QualityPreset.allCases) { p in
                         Text(p.title).tag(p)
@@ -1413,6 +1560,33 @@ struct DashboardView: View {
     }
 
     // MARK: Shared Components
+
+    private var findMyMacRingingBanner: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "bell.and.waves.left.and.right.fill")
+                .font(.title2)
+                .foregroundStyle(ContinuityTheme.crimson)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Find My Mac Alarm Active")
+                    .font(.system(size: 14, weight: .semibold))
+                Text(state.findMyMac.ringMessage)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Stop Alarm") {
+                state.findMyMac.stopRinging(reason: "found_on_mac")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(ContinuityTheme.crimson)
+        }
+        .padding(16)
+        .background(ContinuityTheme.crimson.opacity(0.10), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(ContinuityTheme.crimson.opacity(0.35), lineWidth: 0.75)
+        )
+    }
 
     private func activeCallBanner(_ call: CallEventPayload) -> some View {
         HStack(spacing: 14) {
@@ -1521,6 +1695,11 @@ struct DashboardView: View {
                     controller.showDialerSheet = false
                     controller.showQuickNotesSheet = false
                     controller.showWebCompanionSheet = false
+                    controller.showFindMyPhoneSheet = false
+                    controller.showMediaControlSheet = false
+                    controller.showClipboardHistorySheet = false
+                    controller.showMacroDeckSheet = false
+                    controller.showDiagnosticsSheet = false
                 }
                 .keyboardShortcut(.cancelAction)
             }
@@ -1531,6 +1710,303 @@ struct DashboardView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 760, minHeight: 540)
+    }
+}
+
+private struct ClipboardHistoryAndSnippetsSheetView: View {
+    @ObservedObject var module: ClipboardHistoryModule
+    @State private var newSnippetTitle: String = ""
+    @State private var newSnippetText: String = ""
+
+    var body: some View {
+        HSplitView {
+            ClipboardHistoryView(module: module)
+                .frame(minWidth: 360)
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Label("Pinned Snippets", systemImage: "pin.fill")
+                        .font(.headline)
+                    Spacer()
+                    Text("\(module.filteredPinnedSnippets.count)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+
+                HStack(spacing: 8) {
+                    TextField("Title (optional)", text: $newSnippetTitle)
+                        .textFieldStyle(.roundedBorder)
+                        .frame(maxWidth: 140)
+                    TextField("Snippet text to sync…", text: $newSnippetText)
+                        .textFieldStyle(.roundedBorder)
+                    Button("Pin") {
+                        let trimmed = newSnippetText.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !trimmed.isEmpty else { return }
+                        _ = module.pinSnippet(title: newSnippetTitle, text: trimmed)
+                        newSnippetTitle = ""
+                        newSnippetText = ""
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(ContinuityTheme.skyBlue)
+                    .controlSize(.small)
+                    .disabled(newSnippetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                if module.filteredPinnedSnippets.isEmpty {
+                    Text("Pin frequently used snippets (addresses, commands, responses) to sync them bidirectionally over mTLS.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 8)
+                    Spacer()
+                } else {
+                    List(module.filteredPinnedSnippets, id: \.snippetId) { snippet in
+                        HStack(spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(snippet.title)
+                                    .font(.subheadline.weight(.semibold))
+                                    .lineLimit(1)
+                                Text(snippet.text)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(2)
+                            }
+                            Spacer()
+                            Button("Copy") {
+                                module.copyPinnedSnippet(snippet, alsoPushToPhone: true)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+
+                            Button(role: .destructive) {
+                                module.unpinSnippet(snippetId: snippet.snippetId)
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .accessibilityLabel("Delete snippet \(snippet.title)")
+                        }
+                        .padding(.vertical, 2)
+                    }
+                }
+            }
+            .padding(14)
+            .frame(minWidth: 340)
+        }
+    }
+}
+
+private struct MacroDeckAllowlistSheetView: View {
+    @ObservedObject var executor: MacroDeckActionExecutor
+    let deviceId: String?
+    @State private var shortcutDraft: String = ""
+    @State private var validationMessage: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Allowlisted macOS Shortcuts")
+                        .font(.headline)
+                    Text("Only explicitly allowlisted Apple Shortcuts can be triggered remotely from Android Touch Macro Deck.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("Sync Deck to Phone") {
+                    Task { await executor.broadcastDeckState(toDeviceId: deviceId) }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+
+            HStack(spacing: 8) {
+                TextField("Exact Apple Shortcut name (letters, digits, spaces, _ - .)", text: $shortcutDraft)
+                    .textFieldStyle(.roundedBorder)
+                Button("Allow Shortcut") {
+                    let trimmed = shortcutDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if executor.allowShortcut(named: trimmed) {
+                        shortcutDraft = ""
+                        validationMessage = nil
+                        Task { await executor.broadcastDeckState(toDeviceId: deviceId) }
+                    } else {
+                        validationMessage = "Invalid Shortcut name. Use 1–64 safe characters (no leading '-' or '..')."
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .tint(ContinuityTheme.skyBlue)
+                .disabled(shortcutDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if let validationMessage {
+                Text(validationMessage)
+                    .font(.caption)
+                    .foregroundStyle(ContinuityTheme.amber)
+            }
+
+            if let feedback = executor.lastFeedbackMessage {
+                Text("Last Execution: \(feedback)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            List(executor.allowedShortcuts.sorted(), id: \.self) { name in
+                HStack {
+                    Label(name, systemImage: "command.square.fill")
+                        .font(.subheadline)
+                    Spacer()
+                    Button("Remove", role: .destructive) {
+                        executor.removeAllowedShortcut(named: name)
+                        Task { await executor.broadcastDeckState(toDeviceId: deviceId) }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(18)
+    }
+}
+
+private struct DiagnosticsAndOfflineQueueSheetView: View {
+    @ObservedObject var diagnostics: DiagnosticsAndHealthManager
+    @ObservedObject var offlineQueue: OfflineQueueCoordinator
+    let deviceId: String?
+    @State private var exportStatus: String?
+    @State private var flushStatus: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                // Live Telemetry Summary
+                HStack(spacing: 12) {
+                    ContinuityStatusPill(
+                        title: "Transport: \(diagnostics.liveTransportMode)",
+                        symbol: "network",
+                        tint: ContinuityTheme.skyBlue
+                    )
+                    if let rtt = diagnostics.liveRttMs {
+                        ContinuityStatusPill(
+                            title: String(format: "%.0f ms RTT", rtt),
+                            symbol: "gauge.with.dots.needle.33percent",
+                            tint: ContinuityTheme.emerald
+                        )
+                    }
+                    ContinuityStatusPill(
+                        title: diagnostics.mtlsStatusLabel,
+                        symbol: "lock.shield.fill",
+                        tint: ContinuityTheme.emerald
+                    )
+                    Spacer()
+                    Button("Refresh Health") {
+                        _ = diagnostics.refreshPermissionHealth()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                }
+
+                // Permission Health Matrix
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("macOS Permission & Extension Health")
+                        .font(.headline)
+                    ForEach(diagnostics.permissionItems) { item in
+                        HStack(spacing: 10) {
+                            Image(systemName: item.status == .granted ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                                .foregroundStyle(item.status == .granted ? ContinuityTheme.emerald : ContinuityTheme.amber)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title)
+                                    .font(.subheadline.weight(.semibold))
+                                Text(item.detail)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if item.settingsDeepLink != nil && item.status != .granted {
+                                Button("Open Settings") {
+                                    diagnostics.openSystemSettings(for: item)
+                                }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                            } else {
+                                Text(item.status.rawValue)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(item.status == .granted ? ContinuityTheme.emerald : ContinuityTheme.amber)
+                            }
+                        }
+                        .padding(10)
+                        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(ContinuityTheme.elevatedSurface))
+                    }
+                }
+
+                // Offline Queue & Manual Flush
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Offline Sync Queue")
+                                .font(.headline)
+                            Text("\(offlineQueue.pendingCount) pending item(s) awaiting delivery · \(offlineQueue.lastStatusMessage)")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button(offlineQueue.isFlushing ? "Flushing…" : "Flush Queue") {
+                            Task {
+                                let delivered = await offlineQueue.flushQueue(forPeer: deviceId)
+                                flushStatus = "Flushed \(delivered) queued item(s)."
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(ContinuityTheme.skyBlue)
+                        .controlSize(.small)
+                        .disabled(offlineQueue.isFlushing || offlineQueue.pendingCount == 0)
+                    }
+                    if let flushStatus {
+                        Text(flushStatus)
+                            .font(.caption)
+                            .foregroundStyle(ContinuityTheme.emerald)
+                    }
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(ContinuityTheme.elevatedSurface))
+
+                // Privacy-Safe Redacted Diagnostic Bundle Export
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("1-Click Redacted Diagnostic Bundle")
+                                .font(.headline)
+                            Text("Exports local JSON with all IPs, tokens, and clipboards stripped. Zero cloud upload.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Export Local Bundle") {
+                            do {
+                                let url = try diagnostics.exportLocalDiagnosticBundle()
+                                exportStatus = "Saved to \(url.path)"
+                                NSWorkspace.shared.activateFileViewerSelecting([url])
+                            } catch {
+                                exportStatus = "Export failed: \(error.localizedDescription)"
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(ContinuityTheme.emerald)
+                        .controlSize(.small)
+                    }
+                    if let exportStatus {
+                        Text(exportStatus)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(ContinuityTheme.elevatedSurface))
+            }
+            .padding(20)
+        }
+        .onAppear {
+            _ = diagnostics.refreshPermissionHealth()
+        }
     }
 }
 

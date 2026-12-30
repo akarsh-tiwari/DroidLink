@@ -104,10 +104,10 @@ public final class DeviceTrustStore: ObservableObject {
             mergedById[existing.deviceId] = existing
         }
         let kcIds = Set(kcRecords.map(\.deviceId))
-        // Preserve certPem from existing v2 records while honoring keychain as source of truth for active trust
+        // Prefer fresh certPem from keychain when available; preserve existing v2 certPem if keychain has none
         var next: [PairedDeviceRecord] = []
         for var rec in kcRecords {
-            if let existing = mergedById[rec.deviceId], !existing.certPem.isEmpty {
+            if rec.certPem.isEmpty, let existing = mergedById[rec.deviceId], !existing.certPem.isEmpty {
                 rec.certPem = existing.certPem
             }
             next.append(rec)

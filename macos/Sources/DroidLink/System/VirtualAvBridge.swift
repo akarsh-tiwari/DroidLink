@@ -37,6 +37,7 @@ public enum WebcamResolutionPreset: String, CaseIterable, Identifiable, Sendable
 /// - Routes 48kHz 16-bit PCM audio into `AVAudioEngine`.
 @MainActor
 public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
+    @Published public private(set) var isConnecting: Bool = false
     @Published public private(set) var isStreaming: Bool = false {
         didSet {
             if oldValue != isStreaming {
@@ -61,6 +62,7 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
     @Published public private(set) var isAudioStreaming: Bool = false
     @Published public private(set) var isEncryptedTls: Bool = true
     @Published public private(set) var lastError: String?
+    @Published public private(set) var lastOfferLocalHost: String?
 
     public let cameraExtensionManager: CameraExtensionManager
     public let virtualMicDriverManager: VirtualMicDriverManager
@@ -79,6 +81,8 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
     public nonisolated(unsafe) var onDecodedVideoFrame: ((CVPixelBuffer, CMTime) -> Void)?
     /// `[FEAT-20]` Notifies Smart Bandwidth QoS and live webcam controls when streaming starts or stops.
     public var onStreamingStateChanged: ((Bool) -> Void)?
+    /// Resolves the best local host IP to advertise in the SDP offer (e.g. USB loopback or active peer LAN subnet).
+    public var localHostForPeerProvider: (@MainActor () -> String?)?
     public weak var webcamLiveControl: WebcamLiveControlClient?
 
     nonisolated public static let mediaStreamPort: UInt16 = 47924
@@ -143,7 +147,9 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
 
         let sessionId = UUID().uuidString
         activeSessionId = sessionId
-        isStreaming = true
+        isConnecting = true
+        isStreaming = false
+        lastError = nil
 
         startMediaListener()
         if audio {
@@ -157,38 +163,49 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
             virtualMicDriverManager.broadcastStatus(isStreamingAudio: true, toDeviceId: deviceId)
         }
 
-        let localIp = QRPairingController.discoverLocalIPv4Addresses().first ?? "127.0.0.1"
+        let providedHost = localHostForPeerProvider?()?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let localIp = (providedHost?.isEmpty == false)
+            ? providedHost!
+            : (QRPairingController.discoverLocalIPv4Addresses().first ?? "127.0.0.1")
+        lastOfferLocalHost = localIp
         let sdpDescriptor = "v=0\no=droidlink-mac 0 0 IN IP4 \(localIp)\nc=IN IP4 \(localIp)\nm=video \(Self.mediaStreamPort) TCP H264\na=audio:pcm16-48000-1\n"
 
         Task {
-            try? await router?.send(
-                type: .avStreamStart,
-                payload: AvStreamStartPayload(
-                    sessionId: sessionId,
-                    video: video,
-                    audio: audio,
-                    cameraFacing: cameraFacing,
-                    width: effectivePreset.width,
-                    height: effectivePreset.height,
-                    fps: fps,
-                    bitrateKbps: effectivePreset.defaultBitrateKbps,
-                    pixelFormat: "h264",
-                    orientationDegrees: orientationDegrees,
-                    framingVersion: 2
-                ),
-                toDeviceId: deviceId
-            )
-            try? await router?.send(
-                type: .avStreamOffer,
-                payload: AvStreamSdpPayload(sessionId: sessionId, sdp: sdpDescriptor),
-                toDeviceId: deviceId
-            )
+            do {
+                try await router?.send(
+                    type: .avStreamStart,
+                    payload: AvStreamStartPayload(
+                        sessionId: sessionId,
+                        video: video,
+                        audio: audio,
+                        cameraFacing: cameraFacing,
+                        width: effectivePreset.width,
+                        height: effectivePreset.height,
+                        fps: fps,
+                        bitrateKbps: effectivePreset.defaultBitrateKbps,
+                        pixelFormat: "h264",
+                        orientationDegrees: orientationDegrees,
+                        framingVersion: 2
+                    ),
+                    toDeviceId: deviceId
+                )
+                try await router?.send(
+                    type: .avStreamOffer,
+                    payload: AvStreamSdpPayload(sessionId: sessionId, sdp: sdpDescriptor),
+                    toDeviceId: deviceId
+                )
+            } catch {
+                self.isConnecting = false
+                self.isStreaming = false
+                self.lastError = "Failed to signal webcam stream: \(error.localizedDescription)"
+            }
         }
     }
 
     public func stopStream(deviceId: String? = nil) {
         let sid = activeSessionId
         activeSessionId = nil
+        isConnecting = false
         isStreaming = false
         activeMediaConnection?.cancel()
         activeMediaConnection = nil
@@ -343,20 +360,42 @@ public final class VirtualAvBridge: ObservableObject, DroidLinkFeatureModule {
                     if !trustedPeer {
                         connection.cancel()
                         Task { @MainActor in
+                            self.isConnecting = false
+                            self.isStreaming = false
                             self.lastError = "Rejected untrusted peer on webcam port \(Self.mediaStreamPort)"
                         }
                         return
                     }
                 } else {
                     connection.cancel()
+                    Task { @MainActor in
+                        self.isConnecting = false
+                        self.isStreaming = false
+                    }
                     return
+                }
+                Task { @MainActor in
+                    self.isConnecting = false
+                    self.isStreaming = true
+                    self.lastError = nil
                 }
                 self.readPacketMagic(on: connection)
             case .failed(let err):
                 Task { @MainActor in
+                    self.isConnecting = false
+                    if self.activeMediaConnection === connection {
+                        self.isStreaming = false
+                    }
                     self.lastError = "Encrypted webcam stream closed: \(err.localizedDescription)"
                 }
                 connection.cancel()
+            case .cancelled:
+                Task { @MainActor in
+                    self.isConnecting = false
+                    if self.activeMediaConnection === connection {
+                        self.isStreaming = false
+                    }
+                }
             default:
                 break
             }

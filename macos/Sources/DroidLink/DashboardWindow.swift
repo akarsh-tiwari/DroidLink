@@ -1489,7 +1489,7 @@ public struct DashboardWindowView: View {
                                         Image(systemName: "rectangle.inset.filled.and.person.filled")
                                             .font(.title2)
                                             .foregroundStyle(ContinuityTheme.skyBlue)
-                                        Text(appState.zeroAdbMirror.isStreaming ? "Streaming Hardware H.264 over mTLS :47924" : "Ready for 60fps Zero-ADB Mirroring")
+                                        Text(appState.zeroAdbMirror.isStreaming ? "Streaming Hardware H.264 over mTLS :47925" : "Ready for 60fps Zero-ADB Mirroring")
                                             .font(.caption.weight(.semibold))
                                         Text("Developer Options & ADB remain OFF")
                                             .font(.caption2)
@@ -1762,7 +1762,7 @@ public struct DashboardWindowView: View {
                                     .foregroundStyle(ContinuityTheme.skyBlue)
                                 Spacer()
                                 ContinuityStatusPill(
-                                    title: appState.trackpadReceiver.isListening ? "UDP :47925 Listening" : "Standby",
+                                    title: appState.trackpadReceiver.isListening ? "UDP :47928 Listening" : "Standby",
                                     tint: appState.trackpadReceiver.isListening ? ContinuityTheme.emerald : .secondary
                                 )
                             }

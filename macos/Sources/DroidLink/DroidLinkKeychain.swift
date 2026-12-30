@@ -8,6 +8,7 @@ public struct TrustedAndroidDevice: Codable, Equatable, Identifiable, Sendable {
     public var name: String
     public var model: String
     public var certFingerprint: String // 64-char uppercase SHA-256 of DER X.509 certificate
+    public var certDERBase64: String?  // Base64-encoded peer X.509 DER certificate for biometric PEM verification
     public var lastKnownIP: String?
     public var controlPort: Int
     public var transferPort: Int
@@ -23,12 +24,14 @@ public struct TrustedAndroidDevice: Codable, Equatable, Identifiable, Sendable {
         controlPort: Int,
         transferPort: Int,
         pairedAt: Date,
-        lastSeenAt: Date
+        lastSeenAt: Date,
+        certDERBase64: String? = nil
     ) {
         self.deviceId = deviceId
         self.name = name
         self.model = model
         self.certFingerprint = certFingerprint
+        self.certDERBase64 = certDERBase64
         self.lastKnownIP = lastKnownIP
         self.controlPort = controlPort
         self.transferPort = transferPort
@@ -132,6 +135,10 @@ public final class DroidLinkKeychain: @unchecked Sendable {
     public func saveTrustedDevice(_ device: TrustedAndroidDevice) {
         lock.lock()
         var current = loadTrustedDevicesLocked()
+        let preservedCertDER = current.first(where: {
+            $0.certFingerprint.caseInsensitiveCompare(device.certFingerprint) == .orderedSame &&
+            !($0.certDERBase64?.isEmpty ?? true)
+        })?.certDERBase64
         current.removeAll { existing in
             existing.deviceId == device.deviceId ||
             existing.certFingerprint.caseInsensitiveCompare(device.certFingerprint) == .orderedSame ||
@@ -140,6 +147,9 @@ public final class DroidLinkKeychain: @unchecked Sendable {
         }
         var normalized = device
         normalized.certFingerprint = device.certFingerprint.uppercased()
+        if normalized.certDERBase64?.isEmpty ?? true {
+            normalized.certDERBase64 = preservedCertDER
+        }
         current.insert(normalized, at: 0)
         persistTrustedDevicesLocked(current)
         let callback = onTrustStoreMutated
@@ -186,16 +196,45 @@ public final class DroidLinkKeychain: @unchecked Sendable {
         callback?()
     }
 
+    /// Formats a base64-encoded X.509 DER certificate into standard 64-char-wrapped PEM text.
+    public static func pemString(fromDERBase64 derBase64: String) -> String {
+        let compact = derBase64
+            .components(separatedBy: .whitespacesAndNewlines)
+            .joined()
+        guard !compact.isEmpty, Data(base64Encoded: compact) != nil else { return "" }
+        var lines: [String] = ["-----BEGIN CERTIFICATE-----"]
+        var idx = compact.startIndex
+        while idx < compact.endIndex {
+            let next = compact.index(idx, offsetBy: 64, limitedBy: compact.endIndex) ?? compact.endIndex
+            lines.append(String(compact[idx..<next]))
+            idx = next
+        }
+        lines.append("-----END CERTIFICATE-----")
+        return lines.joined(separator: "\n")
+    }
+
+    /// Extracts canonical base64 DER payload from a PEM certificate string.
+    public static func derBase64(fromPEM pem: String) -> String? {
+        let body = pem
+            .replacingOccurrences(of: "-----BEGIN CERTIFICATE-----", with: "")
+            .replacingOccurrences(of: "-----END CERTIFICATE-----", with: "")
+            .components(separatedBy: .whitespacesAndNewlines)
+            .joined()
+        guard !body.isEmpty, Data(base64Encoded: body) != nil else { return nil }
+        return body
+    }
+
     /// `[FIX-2]` Projects current keychain trusted devices into `PairedDeviceRecord` snapshots for `DeviceTrustStore`.
     public func asPairedDeviceRecords() -> [PairedDeviceRecord] {
         loadTrustedDevices().map { dev in
-            PairedDeviceRecord(
+            let pem = dev.certDERBase64.map { Self.pemString(fromDERBase64: $0) } ?? ""
+            return PairedDeviceRecord(
                 deviceId: dev.deviceId,
                 deviceName: dev.name,
                 deviceModel: dev.model,
                 platform: "android",
                 certFingerprint: dev.certFingerprint.lowercased(),
-                certPem: "",
+                certPem: pem,
                 lastKnownIp: dev.lastKnownIP,
                 wsPort: UInt16(clamping: dev.controlPort),
                 filePort: UInt16(clamping: dev.transferPort),
@@ -208,9 +247,11 @@ public final class DroidLinkKeychain: @unchecked Sendable {
     /// `[FIX-2]` Replaces trusted devices from consolidated `DeviceTrustStore` records without triggering recursive mutation callbacks.
     public func syncTrustedDevices(from records: [PairedDeviceRecord]) {
         lock.lock()
+        let existingById = Dictionary(uniqueKeysWithValues: loadTrustedDevicesLocked().map { ($0.deviceId, $0) })
         let mapped: [TrustedAndroidDevice] = records.compactMap { rec in
             let fp = rec.certFingerprint.uppercased()
             guard Validation.isValidSHA256Hex(fp), Validation.isSafeIdentifier(rec.deviceId) else { return nil }
+            let derB64 = Self.derBase64(fromPEM: rec.certPem) ?? existingById[rec.deviceId]?.certDERBase64
             return TrustedAndroidDevice(
                 deviceId: rec.deviceId,
                 name: rec.deviceName,
@@ -220,7 +261,8 @@ public final class DroidLinkKeychain: @unchecked Sendable {
                 controlPort: Int(rec.wsPort),
                 transferPort: Int(rec.filePort),
                 pairedAt: rec.pairedAt,
-                lastSeenAt: rec.lastConnectedAt ?? rec.pairedAt
+                lastSeenAt: rec.lastConnectedAt ?? rec.pairedAt,
+                certDERBase64: derB64
             )
         }
         persistTrustedDevicesLocked(mapped)

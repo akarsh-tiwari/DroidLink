@@ -596,6 +596,10 @@ public final class UniversalControlManager: ObservableObject, DroidLinkFeatureMo
 
         case .ucState:
             guard let state = try? envelope.decodePayload(UcStatePayload.self) else { return }
+            if arrangedEdge != state.arrangedEdge {
+                arrangedEdge = state.arrangedEdge
+                lastEventSummary = "Edge synced to \(state.arrangedEdge.rawValue.capitalized)"
+            }
             if !state.active && isCapturingRemote {
                 _ = tapBridge.forceRelease(reason: "peer_inactive")
                 isCapturingRemote = false

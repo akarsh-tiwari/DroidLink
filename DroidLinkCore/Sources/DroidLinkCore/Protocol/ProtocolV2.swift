@@ -2050,6 +2050,7 @@ public struct AvStreamStartPayload: Codable, Sendable {
     public let pixelFormat: String
     public let orientationDegrees: Int
     public let framingVersion: Int
+    public let resolutionPreset: String?
 
     public init(
         sessionId: String,
@@ -2062,7 +2063,8 @@ public struct AvStreamStartPayload: Codable, Sendable {
         bitrateKbps: Int,
         pixelFormat: String = "h264",
         orientationDegrees: Int = 0,
-        framingVersion: Int = 2
+        framingVersion: Int = 2,
+        resolutionPreset: String? = nil
     ) {
         self.sessionId = sessionId
         self.video = video
@@ -2075,21 +2077,23 @@ public struct AvStreamStartPayload: Codable, Sendable {
         self.pixelFormat = pixelFormat
         self.orientationDegrees = orientationDegrees
         self.framingVersion = framingVersion
+        self.resolutionPreset = resolutionPreset
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.sessionId = try c.decode(String.self, forKey: .sessionId)
-        self.video = try c.decode(Bool.self, forKey: .video)
-        self.audio = try c.decode(Bool.self, forKey: .audio)
-        self.cameraFacing = try c.decode(String.self, forKey: .cameraFacing)
-        self.width = try c.decode(Int.self, forKey: .width)
-        self.height = try c.decode(Int.self, forKey: .height)
-        self.fps = try c.decode(Int.self, forKey: .fps)
-        self.bitrateKbps = try c.decode(Int.self, forKey: .bitrateKbps)
+        self.sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
+        self.video = try c.decodeIfPresent(Bool.self, forKey: .video) ?? true
+        self.audio = try c.decodeIfPresent(Bool.self, forKey: .audio) ?? false
+        self.cameraFacing = try c.decodeIfPresent(String.self, forKey: .cameraFacing) ?? "back"
+        self.width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 1280
+        self.height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 720
+        self.fps = try c.decodeIfPresent(Int.self, forKey: .fps) ?? 30
+        self.bitrateKbps = try c.decodeIfPresent(Int.self, forKey: .bitrateKbps) ?? 3000
         self.pixelFormat = try c.decodeIfPresent(String.self, forKey: .pixelFormat) ?? "h264"
         self.orientationDegrees = try c.decodeIfPresent(Int.self, forKey: .orientationDegrees) ?? 0
         self.framingVersion = try c.decodeIfPresent(Int.self, forKey: .framingVersion) ?? 1
+        self.resolutionPreset = try c.decodeIfPresent(String.self, forKey: .resolutionPreset)
     }
 }
 
@@ -2199,6 +2203,48 @@ public struct AvStreamTelemetryPayload: Codable, Sendable {
         self.cameraFacing = cameraFacing
         self.codecName = codecName
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case sessionId
+        case width
+        case height
+        case fps
+        case actualFps
+        case bitrateKbps
+        case orientationDegrees
+        case cameraFacing
+        case codecName
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId) ?? ""
+        self.width = try c.decodeIfPresent(Int.self, forKey: .width) ?? 0
+        self.height = try c.decodeIfPresent(Int.self, forKey: .height) ?? 0
+        if let v = try c.decodeIfPresent(Double.self, forKey: .fps) {
+            self.fps = v
+        } else if let v = try c.decodeIfPresent(Double.self, forKey: .actualFps) {
+            self.fps = v
+        } else {
+            self.fps = 0
+        }
+        self.bitrateKbps = try c.decodeIfPresent(Int.self, forKey: .bitrateKbps) ?? 0
+        self.orientationDegrees = try c.decodeIfPresent(Int.self, forKey: .orientationDegrees) ?? 0
+        self.cameraFacing = try c.decodeIfPresent(String.self, forKey: .cameraFacing) ?? "back"
+        self.codecName = try c.decodeIfPresent(String.self, forKey: .codecName) ?? "h264"
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(sessionId, forKey: .sessionId)
+        try c.encode(width, forKey: .width)
+        try c.encode(height, forKey: .height)
+        try c.encode(fps, forKey: .fps)
+        try c.encode(bitrateKbps, forKey: .bitrateKbps)
+        try c.encode(orientationDegrees, forKey: .orientationDegrees)
+        try c.encode(cameraFacing, forKey: .cameraFacing)
+        try c.encode(codecName, forKey: .codecName)
+    }
 }
 
 // MARK: - BLE Proximity Chipkao-Transfer Payloads
@@ -2228,6 +2274,42 @@ public struct ProximityHandoffIntentPayload: Codable, Sendable {
         self.summaryTitle = summaryTitle
         self.itemCount = itemCount
         self.totalBytes = totalBytes
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case handoffId
+        case ephemeralTokenHex
+        case rssiDbm
+        case payloadKind
+        case summaryTitle
+        case previewTitle
+        case itemCount
+        case totalBytes
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.handoffId = try c.decode(String.self, forKey: .handoffId)
+        self.ephemeralTokenHex = try c.decodeIfPresent(String.self, forKey: .ephemeralTokenHex) ?? ""
+        self.rssiDbm = try c.decodeIfPresent(Int.self, forKey: .rssiDbm) ?? -60
+        self.payloadKind = try c.decodeIfPresent(String.self, forKey: .payloadKind) ?? "file"
+        self.summaryTitle =
+            try c.decodeIfPresent(String.self, forKey: .summaryTitle)
+            ?? (try c.decodeIfPresent(String.self, forKey: .previewTitle))
+            ?? "Nearby Handoff"
+        self.itemCount = try c.decodeIfPresent(Int.self, forKey: .itemCount) ?? 1
+        self.totalBytes = try c.decodeIfPresent(Int64.self, forKey: .totalBytes) ?? 0
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(handoffId, forKey: .handoffId)
+        try c.encode(ephemeralTokenHex, forKey: .ephemeralTokenHex)
+        try c.encode(rssiDbm, forKey: .rssiDbm)
+        try c.encode(payloadKind, forKey: .payloadKind)
+        try c.encode(summaryTitle, forKey: .summaryTitle)
+        try c.encode(itemCount, forKey: .itemCount)
+        try c.encode(totalBytes, forKey: .totalBytes)
     }
 }
 
@@ -2338,6 +2420,7 @@ public struct ChunkedTransferOfferPayload: Codable, Sendable {
     public let dataPort: Int
     public let senderName: String
     public let relativePath: String?
+    public let sessionSecret: String?
 
     public init(
         transferId: String,
@@ -2350,7 +2433,8 @@ public struct ChunkedTransferOfferPayload: Codable, Sendable {
         fileSha256: String,
         dataPort: Int,
         senderName: String,
-        relativePath: String? = nil
+        relativePath: String? = nil,
+        sessionSecret: String? = nil
     ) {
         self.transferId = transferId
         self.fileName = fileName
@@ -2363,21 +2447,58 @@ public struct ChunkedTransferOfferPayload: Codable, Sendable {
         self.dataPort = dataPort
         self.senderName = senderName
         self.relativePath = relativePath
+        self.sessionSecret = sessionSecret
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case transferId
+        case fileName
+        case mimeType
+        case totalBytes
+        case chunkSizeBytes
+        case totalChunks
+        case parallelStreams
+        case fileSha256
+        case dataPort
+        case transferPort
+        case senderName
+        case relativePath
+        case sessionSecret
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.transferId = try c.decode(String.self, forKey: .transferId)
         self.fileName = try c.decode(String.self, forKey: .fileName)
-        self.mimeType = try c.decode(String.self, forKey: .mimeType)
-        self.totalBytes = try c.decode(Int64.self, forKey: .totalBytes)
-        self.chunkSizeBytes = try c.decode(Int.self, forKey: .chunkSizeBytes)
-        self.totalChunks = try c.decode(Int.self, forKey: .totalChunks)
-        self.parallelStreams = try c.decode(Int.self, forKey: .parallelStreams)
-        self.fileSha256 = try c.decode(String.self, forKey: .fileSha256)
-        self.dataPort = try c.decode(Int.self, forKey: .dataPort)
-        self.senderName = try c.decode(String.self, forKey: .senderName)
+        self.mimeType = try c.decodeIfPresent(String.self, forKey: .mimeType) ?? "application/octet-stream"
+        self.totalBytes = try c.decodeIfPresent(Int64.self, forKey: .totalBytes) ?? 0
+        self.chunkSizeBytes = try c.decodeIfPresent(Int.self, forKey: .chunkSizeBytes) ?? 1_048_576
+        self.totalChunks = try c.decodeIfPresent(Int.self, forKey: .totalChunks) ?? 1
+        self.parallelStreams = try c.decodeIfPresent(Int.self, forKey: .parallelStreams) ?? 4
+        self.fileSha256 = try c.decodeIfPresent(String.self, forKey: .fileSha256) ?? ""
+        self.dataPort =
+            try c.decodeIfPresent(Int.self, forKey: .dataPort)
+            ?? (try c.decodeIfPresent(Int.self, forKey: .transferPort))
+            ?? Int(DroidLinkPorts.filePort)
+        self.senderName = try c.decodeIfPresent(String.self, forKey: .senderName) ?? "Android Peer"
         self.relativePath = try c.decodeIfPresent(String.self, forKey: .relativePath)
+        self.sessionSecret = try c.decodeIfPresent(String.self, forKey: .sessionSecret)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(transferId, forKey: .transferId)
+        try c.encode(fileName, forKey: .fileName)
+        try c.encode(mimeType, forKey: .mimeType)
+        try c.encode(totalBytes, forKey: .totalBytes)
+        try c.encode(chunkSizeBytes, forKey: .chunkSizeBytes)
+        try c.encode(totalChunks, forKey: .totalChunks)
+        try c.encode(parallelStreams, forKey: .parallelStreams)
+        try c.encode(fileSha256, forKey: .fileSha256)
+        try c.encode(dataPort, forKey: .dataPort)
+        try c.encode(senderName, forKey: .senderName)
+        try c.encodeIfPresent(relativePath, forKey: .relativePath)
+        try c.encodeIfPresent(sessionSecret, forKey: .sessionSecret)
     }
 }
 

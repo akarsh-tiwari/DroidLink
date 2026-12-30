@@ -489,6 +489,9 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                 if conn.peerCertFingerprint == nil {
                     conn.peerCertFingerprint = Self.extractPeerFingerprintFromMetadata(conn.nwConnection) ?? conn.certBox.fingerprint
                 }
+                if conn.peerCertDER == nil {
+                    conn.peerCertDER = Self.extractPeerCertificateDERFromMetadata(conn.nwConnection) ?? conn.certBox.certDER
+                }
                 if conn.explicitHost == nil, let ep = conn.nwConnection.currentPath?.remoteEndpoint {
                     conn.explicitHost = Self.extractHostString(ep)
                 }
@@ -683,10 +686,14 @@ final class DroidLinkSessionManager: @unchecked Sendable {
 
         guard let actualPeerFp = (conn.peerCertFingerprint ?? Self.extractPeerFingerprintFromMetadata(conn.nwConnection) ?? conn.certBox.fingerprint)?.uppercased(),
               Validation.isValidSHA256Hex(actualPeerFp) else {
+            NSLog("[DroidLink][Session] Closing connection: missing or invalid peer TLS certificate fingerprint")
             conn.close()
             return
         }
         conn.peerCertFingerprint = actualPeerFp
+        if conn.peerCertDER == nil {
+            conn.peerCertDER = Self.extractPeerCertificateDERFromMetadata(conn.nwConnection) ?? conn.certBox.certDER
+        }
 
         // Consolidated Protocol V2/V3 control-plane handshake (`auth_hello` / `auth_ack`) alongside legacy v1 (`[FIX-2]`)
         if header.type == DroidLinkCore.MessageType.authHello.rawValue {
@@ -719,6 +726,9 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             updated.controlPort = env.payload.controlPort
             updated.transferPort = env.payload.transferPort
             updated.lastSeenAt = Date()
+            if let certDER = conn.peerCertDER {
+                updated.certDERBase64 = certDER.base64EncodedString()
+            }
             if conn.transport != .usb, let ip = conn.explicitHost, ip != "127.0.0.1",
                Validation.isDirectContinuityPeerIPv4(ip, lanOnlyStrict: lanOnlyStrictModeProvider?() ?? false) {
                 updated.lastKnownIP = ip
@@ -766,6 +776,9 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             updated.controlPort = env.payload.controlPort
             updated.transferPort = env.payload.transferPort
             updated.lastSeenAt = Date()
+            if let certDER = conn.peerCertDER {
+                updated.certDERBase64 = certDER.base64EncodedString()
+            }
             if conn.transport == .wifi, let ip = conn.explicitHost, ip != "127.0.0.1",
                Validation.isDirectContinuityPeerIPv4(ip, lanOnlyStrict: lanOnlyStrictModeProvider?() ?? false) {
                 updated.lastKnownIP = ip
@@ -808,7 +821,8 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                         controlPort: Int(DroidLinkProtocol.defaultControlPort),
                         transferPort: env.payload.transferPort,
                         pairedAt: Date(),
-                        lastSeenAt: Date()
+                        lastSeenAt: Date(),
+                        certDERBase64: conn.peerCertDER?.base64EncodedString()
                     )
                     keychain.saveTrustedDevice(trusted)
                     promoteToActive(conn, device: trusted)
@@ -830,7 +844,8 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                         controlPort: v2Resp.wsPort,
                         transferPort: v2Resp.filePort,
                         pairedAt: Date(),
-                        lastSeenAt: Date()
+                        lastSeenAt: Date(),
+                        certDERBase64: conn.peerCertDER?.base64EncodedString() ?? DroidLinkKeychain.derBase64(fromPEM: v2Resp.certPem)
                     )
                     keychain.saveTrustedDevice(trusted)
                     promoteToActive(conn, device: trusted)
@@ -888,6 +903,9 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         updated.name = QuickShareInbound.cleanLabel(hello.deviceName, fallback: trusted.name)
         updated.model = QuickShareInbound.cleanLabel(hello.deviceModel, fallback: trusted.model)
         updated.lastSeenAt = Date()
+        if let certDER = conn.peerCertDER {
+            updated.certDERBase64 = certDER.base64EncodedString()
+        }
         if conn.transport != .usb, let ip = conn.explicitHost, ip != "127.0.0.1",
            Validation.isDirectContinuityPeerIPv4(ip, lanOnlyStrict: lanOnlyStrictModeProvider?() ?? false) {
             updated.lastKnownIP = ip
@@ -941,6 +959,9 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         var updated = trusted
         updated.name = QuickShareInbound.cleanLabel(ack.deviceName, fallback: trusted.name)
         updated.lastSeenAt = Date()
+        if let certDER = conn.peerCertDER {
+            updated.certDERBase64 = certDER.base64EncodedString()
+        }
         if conn.transport != .usb, let ip = conn.explicitHost, ip != "127.0.0.1",
            Validation.isDirectContinuityPeerIPv4(ip, lanOnlyStrict: lanOnlyStrictModeProvider?() ?? false) {
             updated.lastKnownIP = ip
@@ -1004,7 +1025,8 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                     controlPort: payload.wsPort,
                     transferPort: payload.filePort,
                     pairedAt: Date(),
-                    lastSeenAt: Date()
+                    lastSeenAt: Date(),
+                    certDERBase64: conn.peerCertDER?.base64EncodedString() ?? DroidLinkKeychain.derBase64(fromPEM: payload.certPem)
                 )
                 self.keychain.saveTrustedDevice(trusted)
                 self.promoteToActive(conn, device: trusted)
@@ -1068,7 +1090,8 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                     controlPort: Int(DroidLinkProtocol.defaultControlPort),
                     transferPort: env.payload.transferPort,
                     pairedAt: Date(),
-                    lastSeenAt: Date()
+                    lastSeenAt: Date(),
+                    certDERBase64: conn.peerCertDER?.base64EncodedString()
                 )
                 self.keychain.saveTrustedDevice(trusted)
                 self.promoteToActive(conn, device: trusted)
@@ -1103,12 +1126,23 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         DispatchQueue.main.async { self.callbacks.onPairingPrompt(prompt) }
     }
 
+    /// Test-accessible entry point for routing an authenticated wire message through V1/V2 callbacks.
+    func dispatchAuthenticatedMessageForTesting(_ type: DroidLinkProtocol.MessageType, raw: Data) {
+        routeAuthenticatedMessage(type, raw: raw, on: nil)
+    }
+
     private func handleAuthenticatedMessage(_ type: DroidLinkProtocol.MessageType, raw: Data, on conn: PeerConnection) {
+        routeAuthenticatedMessage(type, raw: raw, on: conn)
+    }
+
+    private func routeAuthenticatedMessage(_ type: DroidLinkProtocol.MessageType, raw: Data, on conn: PeerConnection?) {
         let decoder = JSONDecoder()
         switch type {
         case .ping:
             if let env = try? decoder.decode(DroidLinkEnvelope<PingPongPayload>.self, from: raw) {
-                sendEnvelope(type: .pong, payload: env.payload, on: conn)
+                if let conn {
+                    sendEnvelope(type: .pong, payload: env.payload, on: conn)
+                }
             }
         case .pong:
             if let env = try? decoder.decode(DroidLinkEnvelope<PingPongPayload>.self, from: raw) {
@@ -1116,38 +1150,53 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                 DispatchQueue.main.async { self.callbacks.onLatencyMs(rtt) }
             }
         case .pairRevoke:
-            if let devId = conn.trustedDevice?.deviceId {
+            // Always forward raw pair_revoke to V2 PrivacyShield / trustStore / auditLog BEFORE revoking & closing.
+            DispatchQueue.main.async { self.callbacks.onV2Envelope(raw) }
+            if let devId = conn?.trustedDevice?.deviceId {
                 keychain.revokeTrustedDevice(deviceId: devId)
             }
-            conn.close()
+            conn?.close()
         case .batteryStatus:
             if let env = try? decoder.decode(DroidLinkEnvelope<V1BatteryStatusPayload>.self, from: raw) {
                 DispatchQueue.main.async { self.callbacks.onBattery(env.payload) }
             }
+            DispatchQueue.main.async { self.callbacks.onV2Envelope(raw) }
         case .clipboardUpdate:
-            if let env = try? decoder.decode(DroidLinkEnvelope<ClipboardUpdatePayload>.self, from: raw) {
+            do {
+                let env = try decoder.decode(DroidLinkEnvelope<ClipboardUpdatePayload>.self, from: raw)
                 DispatchQueue.main.async { self.callbacks.onClipboard(env.payload) }
+            } catch {
+                NSLog("[DroidLink][Session] Failed to decode clipboard_update frame: %@", "\(error)")
             }
+            DispatchQueue.main.async { self.callbacks.onV2Envelope(raw) }
         case .notificationPost:
             if let env = try? decoder.decode(DroidLinkEnvelope<V1NotificationPostPayload>.self, from: raw) {
                 DispatchQueue.main.async { self.callbacks.onNotificationPost(env.payload) }
             }
+            DispatchQueue.main.async { self.callbacks.onV2Envelope(raw) }
         case .notificationDismiss:
             if let env = try? decoder.decode(DroidLinkEnvelope<V1NotificationDismissPayload>.self, from: raw) {
                 DispatchQueue.main.async { self.callbacks.onNotificationDismiss(env.payload.notifKey) }
             }
+            DispatchQueue.main.async { self.callbacks.onV2Envelope(raw) }
         case .callEvent:
             if let env = try? decoder.decode(DroidLinkEnvelope<CallEventPayload>.self, from: raw) {
                 DispatchQueue.main.async { self.callbacks.onCallEvent(env.payload) }
+            } else {
+                NSLog("[DroidLink][Session] Failed to decode call_event frame")
             }
         case .smsEvent:
             if let env = try? decoder.decode(DroidLinkEnvelope<SmsEventPayload>.self, from: raw) {
                 DispatchQueue.main.async { self.callbacks.onSmsEvent(env.payload) }
+            } else {
+                NSLog("[DroidLink][Session] Failed to decode sms_event frame")
             }
         case .transferOffer:
             if let env = try? decoder.decode(DroidLinkEnvelope<TransferOfferPayload>.self, from: raw) {
-                let host = conn.transport == .usb ? "127.0.0.1" : (conn.explicitHost ?? "")
+                let host = conn?.transport == .usb ? "127.0.0.1" : (conn?.explicitHost ?? "")
                 DispatchQueue.main.async { self.callbacks.onTransferOffer(env.payload, host) }
+            } else {
+                NSLog("[DroidLink][Session] Failed to decode transfer_offer frame")
             }
         case .transferAccept, .transferReject:
             if let env = try? decoder.decode(DroidLinkEnvelope<TransferDecisionPayload>.self, from: raw) {
@@ -1223,11 +1272,47 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         }
     }
 
-    func sendRawData(_ jsonData: Data) {
-        queue.async { [self] in
-            guard let conn = activeConnection, conn.isOpen, conn.wsReady,
-                  jsonData.count <= DroidLinkProtocol.maxControlFrameBytes else { return }
+    @discardableResult
+    func sendRawData(_ jsonData: Data) -> Bool {
+        switch sendRawDataChecked(jsonData) {
+        case .success:
+            return true
+        case .failure:
+            return false
+        }
+    }
+
+    func sendRawDataChecked(_ jsonData: Data) -> Result<Void, Error> {
+        queue.sync {
+            guard jsonData.count <= DroidLinkProtocol.maxControlFrameBytes else {
+                let msg = "Control frame exceeds maxControlFrameBytes (\(jsonData.count) > \(DroidLinkProtocol.maxControlFrameBytes))"
+                NSLog("[DroidLink][Transport] Dropped frame: %@", msg)
+                return .failure(NSError(
+                    domain: "DroidLink.Transport",
+                    code: 413,
+                    userInfo: [NSLocalizedDescriptionKey: msg]
+                ))
+            }
+            guard let conn = activeConnection, conn.isOpen else {
+                let msg = "No active Android Continuity connection"
+                NSLog("[DroidLink][Transport] Dropped frame (%d bytes): %@", jsonData.count, msg)
+                return .failure(NSError(
+                    domain: "DroidLink.Transport",
+                    code: 503,
+                    userInfo: [NSLocalizedDescriptionKey: msg]
+                ))
+            }
+            guard conn.wsReady else {
+                let msg = "Control-plane WebSocket handshake is not ready"
+                NSLog("[DroidLink][Transport] Dropped frame (%d bytes): %@", jsonData.count, msg)
+                return .failure(NSError(
+                    domain: "DroidLink.Transport",
+                    code: 504,
+                    userInfo: [NSLocalizedDescriptionKey: msg]
+                ))
+            }
             sendWebSocketFrame(opcode: 0x01, payload: jsonData, on: conn)
+            return .success(())
         }
     }
 
@@ -1330,6 +1415,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                let rawPtr = CFArrayGetValueAtIndex(chain, 0) {
                 let leaf = Unmanaged<SecCertificate>.fromOpaque(rawPtr).takeUnretainedValue()
                 let der = SecCertificateCopyData(leaf) as Data
+                peerCertBox?.certDER = der
                 peerCertBox?.fingerprint = DroidLinkKeychain.sha256Fingerprint(ofDER: der)
                 complete(true)
             } else {
@@ -1351,17 +1437,21 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         return params
     }
 
-    static func extractPeerFingerprintFromMetadata(_ conn: NWConnection) -> String? {
+    static func extractPeerCertificateDERFromMetadata(_ conn: NWConnection) -> Data? {
         guard let meta = conn.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata else { return nil }
-        var fp: String?
+        var derData: Data?
         _ = sec_protocol_metadata_access_peer_certificate_chain(meta.securityProtocolMetadata) { secCert in
-            if fp == nil {
+            if derData == nil {
                 let cert = sec_certificate_copy_ref(secCert).takeRetainedValue()
-                let der = SecCertificateCopyData(cert) as Data
-                fp = DroidLinkKeychain.sha256Fingerprint(ofDER: der)
+                derData = SecCertificateCopyData(cert) as Data
             }
         }
-        return fp
+        return derData
+    }
+
+    static func extractPeerFingerprintFromMetadata(_ conn: NWConnection) -> String? {
+        guard let der = extractPeerCertificateDERFromMetadata(conn) else { return nil }
+        return DroidLinkKeychain.sha256Fingerprint(ofDER: der)
     }
 
     static func extractHostString(_ endpoint: NWEndpoint) -> String? {
@@ -1380,10 +1470,15 @@ final class DroidLinkSessionManager: @unchecked Sendable {
 
 final class PeerCertBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var value: String?
+    private var fingerprintValue: String?
+    private var certDERValue: Data?
     var fingerprint: String? {
-        get { lock.lock(); defer { lock.unlock() }; return value }
-        set { lock.lock(); value = newValue; lock.unlock() }
+        get { lock.lock(); defer { lock.unlock() }; return fingerprintValue }
+        set { lock.lock(); fingerprintValue = newValue; lock.unlock() }
+    }
+    var certDER: Data? {
+        get { lock.lock(); defer { lock.unlock() }; return certDERValue }
+        set { lock.lock(); certDERValue = newValue; lock.unlock() }
     }
 }
 
@@ -1400,6 +1495,7 @@ private final class PeerConnection {
     var explicitHost: String?
     var dialPort: Int = Int(DroidLinkProtocol.defaultControlPort)
     var peerCertFingerprint: String?
+    var peerCertDER: Data?
     var trustedDevice: TrustedAndroidDevice?
     var negotiatedCapabilities: NegotiatedSessionCapabilities = .v1Fallback
     var awaitingUserPairingPrompt = false

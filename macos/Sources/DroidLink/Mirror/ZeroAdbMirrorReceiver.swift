@@ -29,6 +29,7 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
         }
     }
     @Published public private(set) var hasReceivedVideoFrame: Bool = false
+    @Published public private(set) var hasRenderedZeroCopyFrame: Bool = false
     @Published public private(set) var latestFrame: CGImage?
     @Published public private(set) var frameWidth: Int = 0
     @Published public private(set) var frameHeight: Int = 0
@@ -45,6 +46,7 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
         didSet { audioPlayer.setVolume(audioVolume) }
     }
     @Published public private(set) var accessibilityReady: Bool = false
+    @Published public private(set) var accessibilityWarning: String?
     @Published public private(set) var statusMessage: String = "Ready — Zero-ADB Pro mTLS 1.3"
     @Published public private(set) var peerDeviceId: String?
     /// `[FEAT-18]` Privacy Shield blackout/blur state for sensitive screen mirroring sessions.
@@ -86,6 +88,9 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
         displayLayerLock.lock()
         displayLayer = layer
         displayLayerLock.unlock()
+        if layer != nil && isStreaming {
+            requestKeyFrame()
+        }
     }
 
     /// Toggles Mirroring Privacy Shield blackout overlay and notifies `PrivacyShieldManager`.
@@ -110,6 +115,10 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
         bitrateBps: Int? = nil,
         includeAudio: Bool? = nil
     ) {
+        guard let router else {
+            statusMessage = "Connect your Android phone first"
+            return
+        }
         self.peerDeviceId = deviceId
         let chosenFps = fps ?? self.targetFps
         let chosenBitrate = bitrateBps ?? (chosenFps >= 90 ? 16_000_000 : 8_000_000)
@@ -117,22 +126,27 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
         self.targetFps = chosenFps
         self.bitrateBps = chosenBitrate
         self.includeAudio = chosenAudio
+        self.accessibilityWarning = nil
 
         startServerIfNeeded()
         statusMessage = "Waiting for Android screen capture approval…"
         Task {
-            try? await router?.send(
-                type: .mirrorStart,
-                payload: MirrorStartPayload(
-                    streamPort: Int(DroidLinkPorts.mirrorStreamPort),
-                    maxWidth: maxWidth,
-                    maxHeight: maxHeight,
-                    fps: chosenFps,
-                    bitrateBps: chosenBitrate,
-                    includeAudio: chosenAudio
-                ),
-                toDeviceId: deviceId
-            )
+            do {
+                try await router.send(
+                    type: .mirrorStart,
+                    payload: MirrorStartPayload(
+                        streamPort: Int(DroidLinkPorts.mirrorStreamPort),
+                        maxWidth: maxWidth,
+                        maxHeight: maxHeight,
+                        fps: chosenFps,
+                        bitrateBps: chosenBitrate,
+                        includeAudio: chosenAudio
+                    ),
+                    toDeviceId: deviceId
+                )
+            } catch {
+                self.statusMessage = "Connect your Android phone first (\(error.localizedDescription))"
+            }
         }
     }
 
@@ -142,6 +156,9 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
         activeConnection = nil
         isStreaming = false
         hasReceivedVideoFrame = false
+        hasRenderedZeroCopyFrame = false
+        latestFrame = nil
+        accessibilityWarning = nil
         audioActive = false
         fps = 0
         statusMessage = "Stopped"
@@ -300,10 +317,17 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
             if st.width > 0 { frameWidth = st.width }
             if st.height > 0 { frameHeight = st.height }
             rotationDegrees = st.rotationDegrees
-            if let msg = st.message, !msg.isEmpty {
-                statusMessage = msg
+            if st.accessibilityReady {
+                accessibilityWarning = nil
             } else if st.active {
+                accessibilityWarning = st.message?.isEmpty == false
+                    ? st.message
+                    : "Enable DroidLink Accessibility Service on Android for touch & keyboard control."
+            }
+            if st.active {
                 statusMessage = st.audioActive ? "Live · Metal VSync + Audio" : "Live · Metal VSync mTLS 1.3"
+            } else if let msg = st.message, !msg.isEmpty {
+                statusMessage = msg
             }
         case .mirrorStop:
             stopMirrorSession(notifyPeer: false)
@@ -469,6 +493,8 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
         if renderedZeroCopy {
             Task { @MainActor in
                 self.hasReceivedVideoFrame = true
+                self.hasRenderedZeroCopyFrame = true
+                self.latestFrame = nil
                 if width > 0 { self.frameWidth = width }
                 if height > 0 { self.frameHeight = height }
                 self.rotationDegrees = rotDeg

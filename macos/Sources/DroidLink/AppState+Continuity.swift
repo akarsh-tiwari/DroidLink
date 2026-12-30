@@ -108,6 +108,8 @@ extension AppState {
         }
         sessionManager.startServer()
         discovery.start()
+        clipboardV2.privacyShield = privacyShield
+        clipboardV2.autoSyncEnabled = clipboardSyncEnabled
         clipboardManager.startMonitoring()
         systemSyncV2.startMonitoring()
         webCompanion.start()
@@ -116,7 +118,7 @@ extension AppState {
         }
         macroDeck.onToggleVirtualCam = { [weak self] in
             guard let self else { return false }
-            if self.virtualAvBridge.isStreaming {
+            if self.virtualAvBridge.isStreaming || self.virtualAvBridge.isConnecting {
                 self.virtualAvBridge.stopStream(deviceId: self.activeContinuityDevice?.deviceId)
                 return false
             } else if let devId = self.activeContinuityDevice?.deviceId {
@@ -146,7 +148,14 @@ extension AppState {
         }
         universalControl.onCrossEdgeClipboardHandoff = { [weak self] enteringRemote in
             guard let self, enteringRemote, self.clipboardSyncEnabled else { return }
-            self.clipboardManager.pushCurrentClipboardNow()
+            if self.negotiatedProtocolVersion >= 2 || self.sessionManager.negotiatedCapabilities.isV2 {
+                _ = self.clipboardV2.pushCurrentClipboardNow(
+                    includeImages: self.clipboardImageSyncEnabled,
+                    toDeviceId: self.activeContinuityDevice?.deviceId
+                )
+            } else {
+                self.clipboardManager.pushCurrentClipboardNow()
+            }
         }
         sidecarDisplay.targetDeviceIdProvider = { [weak self] in
             self?.activeContinuityDevice?.deviceId
@@ -193,6 +202,27 @@ extension AppState {
         // [FEAT-20] Wire Pro Webcam Live Controls, Smart Bandwidth QoS, and Live Dictation.
         parallelChunkedTransfer.bandwidthQos = bandwidthQos
         virtualAvBridge.webcamLiveControl = webcamLiveControl
+        virtualAvBridge.localHostForPeerProvider = { [weak self] in
+            guard let self else { return nil }
+            if self.continuityTransport == .usb {
+                return "127.0.0.1"
+            }
+            let peerHost = self.continuityPeerHost
+            let localAddrs = MacNetwork.localLANIPv4Addresses()
+            if !peerHost.isEmpty {
+                let peerParts = peerHost.split(separator: ".")
+                if peerParts.count == 4 {
+                    let prefix = "\(peerParts[0]).\(peerParts[1]).\(peerParts[2])."
+                    if let matched = localAddrs.first(where: { $0.hasPrefix(prefix) }) {
+                        return matched
+                    }
+                }
+            }
+            if !self.localMacLANIP.isEmpty {
+                return self.localMacLANIP
+            }
+            return localAddrs.first
+        }
         webcamLiveControl.targetDeviceIdProvider = { [weak self] in
             self?.activeContinuityDevice?.deviceId
         }
@@ -229,15 +259,25 @@ extension AppState {
             self?.activeContinuityDevice?.deviceId
         }
         biometricAuthServer.peerCertificateProvider = { [weak self] devId in
-            guard let self, let rec = self.trustStore.device(for: devId),
-                  let der = BiometricAuthCrypto.parseCertificateDER(fromPEM: rec.certPem) else {
-                return nil
+            guard let self else { return nil }
+            if let rec = self.trustStore.device(for: devId),
+               let der = BiometricAuthCrypto.parseCertificateDER(fromPEM: rec.certPem) {
+                return BiometricAuthSocketServer.PeerCertificateMaterial(
+                    deviceId: rec.deviceId,
+                    certificateDER: der,
+                    sha256Fingerprint: rec.certFingerprint
+                )
             }
-            return BiometricAuthSocketServer.PeerCertificateMaterial(
-                deviceId: rec.deviceId,
-                certificateDER: der,
-                sha256Fingerprint: rec.certFingerprint
-            )
+            if let trusted = self.keychain.trustedDevice(byId: devId),
+               let b64 = trusted.certDERBase64,
+               let der = Data(base64Encoded: b64) {
+                return BiometricAuthSocketServer.PeerCertificateMaterial(
+                    deviceId: trusted.deviceId,
+                    certificateDER: der,
+                    sha256Fingerprint: trusted.certFingerprint.lowercased()
+                )
+            }
+            return nil
         }
         biometricAuthServer.proximitySnapshotProvider = { [weak self] maxAgeMs in
             self?.proximityAutoLockManager.recentProximitySnapshot(maxAgeMs: maxAgeMs)
@@ -618,8 +658,18 @@ extension AppState {
                 s.cancelReconnectTimer()
                 // [OPT-4] Switch discovery to quiet connected standby (stops UDP broadcast floods).
                 s.discovery.setConnectedStandby(true)
-                // [OPT-5] Enable gated pasteboard monitoring only while connected.
-                s.clipboardManager.isConnected = true
+                // [OPT-5] Unify macOS clipboard onto V2 (`clipboard_push`) when V2 peer is connected; V1 fallback otherwise.
+                s.clipboardV2.autoSyncEnabled = s.clipboardSyncEnabled
+                let useV2Clipboard = s.sessionManager.negotiatedCapabilities.isV2 || s.negotiatedProtocolVersion >= 2
+                if useV2Clipboard {
+                    s.clipboardManager.isConnected = false
+                    s.clipboardV2.isConnected = true
+                    s.clipboardV2.startMonitoring()
+                } else {
+                    s.clipboardV2.isConnected = false
+                    s.clipboardV2.stopMonitoring()
+                    s.clipboardManager.isConnected = true
+                }
                 // [FEAT-12] Notify Smart Eco Power Engine of live peer reachability.
                 s.ecoPower.updatePeerReachable(true)
                 // [FEAT-17] Update live transport telemetry.
@@ -638,6 +688,13 @@ extension AppState {
                 s.wirelessVfs.updateConnectedDevice(deviceId: device.deviceId, deviceName: device.name, connected: true)
                 s.updateShareExtensionSnapshot()
                 s.processQueuedShareExtensionJobs()
+                // Populate Dashboard immediately upon connect with initial V2 state pulls.
+                s.notificationSyncV2.requestSync(fromDeviceId: device.deviceId)
+                s.notificationSyncV2.requestInstalledApps(fromDeviceId: device.deviceId, includeIcons: false)
+                s.smsAndCallV2.refreshThreads(deviceId: device.deviceId)
+                s.smsAndCallV2.requestCallHistory(deviceId: device.deviceId)
+                s.clipboardV2.pushAllPinnedSnippets(toDeviceId: device.deviceId)
+                s.quickNotes.requestFullSync(deviceId: device.deviceId)
                 // [FEAT-19] Flush offline queued files, notes & browser links automatically on reconnect.
                 Task { @MainActor in
                     _ = await s.offlineQueue.flushQueue(forPeer: device.deviceId)
@@ -664,6 +721,8 @@ extension AppState {
                 s.pendingVfsListRequests.removeAll()
                 s.wirelessVfs.updateConnectedDevice(deviceId: nil, deviceName: nil, connected: false)
                 // [OPT-5] Halt pasteboard polling immediately when disconnected.
+                s.clipboardV2.isConnected = false
+                s.clipboardV2.stopMonitoring()
                 s.clipboardManager.isConnected = false
                 // [FEAT-12] Notify Eco Power Engine peer is unreachable.
                 s.ecoPower.updatePeerReachable(false)
@@ -743,7 +802,8 @@ extension AppState {
                 if s.mirroredNotifications.count > 100 {
                     s.mirroredNotifications.removeLast(s.mirroredNotifications.count - 100)
                 }
-                if s.notificationSyncEnabled {
+                let handledByV2 = s.notificationSyncV2.activeNotifications.contains { $0.payload.key == item.notifKey }
+                if s.notificationSyncEnabled && !handledByV2 {
                     s.notificationManager.postAndroidNotification(item)
                 }
             }
@@ -823,12 +883,28 @@ extension AppState {
                 let s = AppState.shared
                 s.negotiatedProtocolVersion = negotiated.protocolVersion
                 s.negotiatedCapabilities = negotiated.capabilities
+                if s.continuityConnected {
+                    if negotiated.isV2 {
+                        s.clipboardManager.isConnected = false
+                        s.clipboardV2.autoSyncEnabled = s.clipboardSyncEnabled
+                        s.clipboardV2.isConnected = true
+                        s.clipboardV2.startMonitoring()
+                    } else {
+                        s.clipboardV2.isConnected = false
+                        s.clipboardV2.stopMonitoring()
+                        s.clipboardManager.isConnected = true
+                    }
+                }
             }
         }
         cb.onV2Envelope = { rawData in
             Task { @MainActor in
                 let s = AppState.shared
-                guard let envelope = try? ProtocolCodec.decoder.decode(RawWireEnvelope.self, from: rawData) else {
+                let envelope: RawWireEnvelope
+                do {
+                    envelope = try ProtocolCodec.decoder.decode(RawWireEnvelope.self, from: rawData)
+                } catch {
+                    NSLog("[DroidLink][V2Decode] Failed to decode RawWireEnvelope (%d bytes): %@", rawData.count, "\(error)")
                     return
                 }
                 if s.virtualAvBridge.handledTypes.contains(envelope.type) {
@@ -860,6 +936,29 @@ extension AppState {
                 }
                 if s.notificationSyncV2.handledTypes.contains(envelope.type) {
                     await s.notificationSyncV2.handle(envelope: envelope)
+                    if envelope.type == .notificationPost || envelope.type == .notificationUpdate,
+                       let post = try? envelope.decodePayload(NotificationPostPayload.self),
+                       s.notificationSyncV2.isPackageAllowed(post.packageName) {
+                        let bridged = V1NotificationPostPayload(
+                            notifKey: post.key,
+                            packageName: post.packageName,
+                            appName: post.appName,
+                            title: post.title,
+                            body: post.text,
+                            timestampMs: post.timestamp,
+                            canReply: post.canReply,
+                            actions: post.actions.map(\.title),
+                            category: post.category
+                        )
+                        s.mirroredNotifications.removeAll { $0.notifKey == bridged.notifKey }
+                        s.mirroredNotifications.insert(bridged, at: 0)
+                        if s.mirroredNotifications.count > 100 {
+                            s.mirroredNotifications.removeLast(s.mirroredNotifications.count - 100)
+                        }
+                    } else if envelope.type == .notificationDismiss,
+                              let dismiss = try? envelope.decodePayload(NotificationDismissPayload.self) {
+                        s.mirroredNotifications.removeAll { $0.notifKey == dismiss.key }
+                    }
                 }
                 if s.smsAndCallV2.handledTypes.contains(envelope.type) {
                     await s.smsAndCallV2.handle(envelope: envelope)
@@ -1373,17 +1472,32 @@ extension AppState {
             flashHandoffFeedback("Connect to Android first")
             return
         }
+        let useV2 = sessionManager.negotiatedCapabilities.isV2 || negotiatedProtocolVersion >= 2
         if let str = pb.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !str.isEmpty {
             if Validation.safeWebURL(str) != nil {
                 sendURLToAndroid(str)
                 flashHandoffFeedback("Link sent to Android")
             } else {
-                clipboardManager.pushCurrentClipboardNow()
+                if useV2 {
+                    _ = clipboardV2.pushCurrentClipboardNow(
+                        includeImages: clipboardImageSyncEnabled,
+                        toDeviceId: activeContinuityDevice?.deviceId
+                    )
+                } else {
+                    clipboardManager.pushCurrentClipboardNow()
+                }
                 flashHandoffFeedback("Clipboard synced to Android")
             }
             return
         }
-        clipboardManager.pushCurrentClipboardNow()
+        if useV2 {
+            _ = clipboardV2.pushCurrentClipboardNow(
+                includeImages: clipboardImageSyncEnabled,
+                toDeviceId: activeContinuityDevice?.deviceId
+            )
+        } else {
+            clipboardManager.pushCurrentClipboardNow()
+        }
         flashHandoffFeedback("Clipboard image synced")
     }
 
@@ -1630,14 +1744,27 @@ final class SessionV2TransportRouter: DroidLinkTransportRouter, @unchecked Senda
         payload: P,
         toDeviceId targetDeviceId: String?
     ) async throws {
-        guard let sessionManager else { return }
+        guard let sessionManager else {
+            let msg = "Control-plane session manager is unavailable"
+            NSLog("[DroidLink][Transport] Cannot send %@: %@", type.rawValue, msg)
+            throw NSError(
+                domain: "DroidLink.Transport",
+                code: 500,
+                userInfo: [NSLocalizedDescriptionKey: msg]
+            )
+        }
         let data = try ProtocolCodec.encode(
             type: type,
             deviceId: localDeviceId,
             targetDeviceId: targetDeviceId,
             payload: payload
         )
-        sessionManager.sendRawData(data)
+        switch sessionManager.sendRawDataChecked(data) {
+        case .success:
+            return
+        case .failure(let error):
+            throw error
+        }
     }
 }
 

@@ -241,6 +241,63 @@ private struct AppStateCommandPaletteAction: Identifiable {
     let run: @MainActor () -> Void
 }
 
+private enum ReverseAudioHostResolution {
+    case ready(String)
+    case disconnected
+    case loopbackOnly
+}
+
+@MainActor
+private func resolveReverseAudioHost(for state: AppState) -> ReverseAudioHostResolution {
+    func nonLoopback(_ candidate: String?) -> String? {
+        guard let trimmed = candidate?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        let lower = trimmed.lowercased()
+        if lower == "127.0.0.1" || lower == "::1" || lower == "localhost" {
+            return nil
+        }
+        return trimmed
+    }
+
+    let activeHost = state.continuityPeerHost.trimmingCharacters(in: .whitespacesAndNewlines)
+    if let direct = nonLoopback(activeHost) {
+        return .ready(direct)
+    }
+    if let cached = nonLoopback(state.activeContinuityDevice?.lastKnownIP) {
+        return .ready(cached)
+    }
+    if let devId = state.activeContinuityDevice?.deviceId,
+       let discovered = nonLoopback(state.discoveredPeers.first(where: { $0.deviceId == devId })?.hostIP) {
+        return .ready(discovered)
+    }
+    if !state.continuityConnected && activeHost.isEmpty {
+        return .disconnected
+    }
+    return activeHost.isEmpty ? .disconnected : .loopbackOnly
+}
+
+@MainActor
+private func toggleReverseAudio(for state: AppState) {
+    if state.reverseAudioStreamer.isStreaming {
+        state.reverseAudioStreamer.stopStreaming()
+        return
+    }
+    switch resolveReverseAudioHost(for: state) {
+    case .ready(let host):
+        let peerId = state.activeContinuityDevice?.deviceId
+        Task {
+            await state.reverseAudioStreamer.startStreaming(
+                targetHost: host,
+                peerDeviceId: peerId
+            )
+        }
+    case .disconnected:
+        state.flashHandoffFeedback("Connect to Android first")
+    case .loopbackOnly:
+        state.flashHandoffFeedback("Reverse Audio requires Wi-Fi or Hotspot IP (not USB loopback)")
+    }
+}
+
 private struct AppStateCommandPaletteView: View {
     @ObservedObject var state: AppState
     let onDismiss: () -> Void
@@ -251,6 +308,9 @@ private struct AppStateCommandPaletteView: View {
 
     private var allActions: [AppStateCommandPaletteAction] {
         let isMirrorActive = state.isMirroring || state.zeroAdbMirror.isStreaming
+        let activeDeviceId = state.activeContinuityDevice?.deviceId ?? state.trustedDevices.first?.deviceId
+        let isPhoneRinging = activeDeviceId.flatMap { state.findMyPhone.statusByDevice[$0]?.ringing } == true
+        let isWebcamLive = state.virtualAvBridge.isStreaming || state.virtualAvBridge.isConnecting
         let isHotspotActive: Bool = {
             switch state.instantHotspot.connectionState {
             case .requestingPhone, .joiningWifi, .connected: return true
@@ -363,6 +423,108 @@ private struct AppStateCommandPaletteView: View {
                 category: "Web"
             ) {
                 DashboardWindowController.shared.openWebCompanionSheet()
+            },
+            AppStateCommandPaletteAction(
+                id: "ring_my_phone",
+                title: isPhoneRinging ? "Stop Ringing Phone" : "Ring My Phone",
+                subtitle: isPhoneRinging ? "Silence Find My Phone alarm on Android" : "Trigger max-volume alarm + flashlight strobe on Android",
+                symbol: "bell.and.waves.left.and.right.fill",
+                category: "Control"
+            ) {
+                if isPhoneRinging {
+                    state.findMyPhone.stopRinging(deviceId: activeDeviceId)
+                } else {
+                    state.findMyPhone.ringPhone(deviceId: activeDeviceId)
+                    state.flashHandoffFeedback("Ringing paired Android phone")
+                }
+            },
+            AppStateCommandPaletteAction(
+                id: "browse_android_files",
+                title: "Browse Android Files (/sdcard)",
+                subtitle: "Open wireless storage browser for paired Android device",
+                symbol: "folder.fill",
+                category: "Files"
+            ) {
+                state.showFiles()
+            },
+            AppStateCommandPaletteAction(
+                id: "lock_mac",
+                title: "Lock Mac",
+                subtitle: "Immediately lock this Mac screen",
+                symbol: "lock.fill",
+                category: "Security"
+            ) {
+                MacScreenLockExecutor.lockScreenNow()
+            },
+            AppStateCommandPaletteAction(
+                id: "toggle_mirror_privacy_blackout",
+                title: state.privacyShield.mirrorPrivacyBlackoutActive ? "Disable Mirror Privacy Blackout" : "Enable Mirror Privacy Blackout",
+                subtitle: "Blur local mirror view and dim Android display for banking/passwords",
+                symbol: "eye.slash.fill",
+                category: "Security"
+            ) {
+                let next = !state.privacyShield.mirrorPrivacyBlackoutActive
+                state.privacyShield.setMirrorPrivacyBlackout(
+                    enabled: next,
+                    blurLocally: true,
+                    deviceId: activeDeviceId
+                )
+            },
+            AppStateCommandPaletteAction(
+                id: "toggle_virtual_webcam",
+                title: isWebcamLive ? "Stop Virtual Webcam" : "Start Virtual Webcam",
+                subtitle: isWebcamLive ? "Stop phone camera & microphone stream" : "Stream paired Android camera & mic to macOS",
+                symbol: "video.fill",
+                category: "AV"
+            ) {
+                if isWebcamLive {
+                    state.virtualAvBridge.stopStream(deviceId: activeDeviceId)
+                } else if let devId = activeDeviceId, !devId.isEmpty {
+                    state.virtualAvBridge.startStream(deviceId: devId)
+                } else {
+                    state.flashHandoffFeedback("Connect to Android first")
+                }
+            },
+            AppStateCommandPaletteAction(
+                id: "toggle_reverse_audio",
+                title: state.reverseAudioStreamer.isStreaming ? "Stop Reverse Audio" : "Start Reverse Audio",
+                subtitle: state.reverseAudioStreamer.isStreaming ? "Stop Mac → Android Opus audio stream" : "Stream Mac system audio to Android over Wi-Fi/Hotspot",
+                symbol: "headphones",
+                category: "AV"
+            ) {
+                toggleReverseAudio(for: state)
+            },
+            AppStateCommandPaletteAction(
+                id: "toggle_sidecar_display",
+                title: state.sidecarDisplay.isActive ? "Stop Sidecar Display" : "Start Sidecar Display",
+                subtitle: state.sidecarDisplay.isActive ? "Disconnect extended virtual Mac display" : "Extend Mac desktop onto paired Android screen",
+                symbol: "ipad.landscape",
+                category: "Display"
+            ) {
+                if state.sidecarDisplay.isActive {
+                    state.sidecarDisplay.stopSession(notifyPeer: true)
+                } else {
+                    Task { _ = await state.sidecarDisplay.startSession(deviceId: activeDeviceId) }
+                }
+            },
+            AppStateCommandPaletteAction(
+                id: "toggle_universal_control",
+                title: state.universalControl.isEnabled ? "Disable Universal Control" : "Enable Universal Control",
+                subtitle: "Cross-edge Mac cursor & keyboard handoff to Android",
+                symbol: "cursorarrow.motionlines",
+                category: "Input"
+            ) {
+                let next = !state.universalControl.isEnabled
+                state.universalControl.setEnabled(next, promptForPermission: next)
+            },
+            AppStateCommandPaletteAction(
+                id: "open_diagnostics_security",
+                title: "Open Diagnostics & Security",
+                subtitle: "Inspect permission health, mTLS telemetry, offline queue, and export bundle",
+                symbol: "stethoscope",
+                category: "Diagnostics"
+            ) {
+                DashboardWindowController.shared.openDiagnosticsSheet()
             },
             AppStateCommandPaletteAction(
                 id: "nav_overview",
@@ -787,18 +949,7 @@ struct MenuPopoverView: View {
                     symbol: "headphones",
                     active: state.reverseAudioStreamer.isStreaming
                 ) {
-                    if state.reverseAudioStreamer.isStreaming {
-                        state.reverseAudioStreamer.stopStreaming()
-                    } else {
-                        let host = state.continuityPeerHost
-                        let peerId = state.activeContinuityDevice?.id
-                        Task {
-                            await state.reverseAudioStreamer.startStreaming(
-                                targetHost: host,
-                                peerDeviceId: peerId
-                            )
-                        }
-                    }
+                    toggleReverseAudio(for: state)
                 }
 
                 popoverActionTile(

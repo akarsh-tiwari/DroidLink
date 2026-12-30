@@ -30,6 +30,8 @@ public final class WirelessTrackpadReceiver: ObservableObject, DroidLinkFeatureM
     private var activeConnections: [NWConnection] = []
     private nonisolated(unsafe) var pinchAccumulator: Float = 0
     private nonisolated(unsafe) var dragActive: Bool = false
+    private var lastRequesterDeviceId: String?
+    private var lastAccessibilityGuidanceSentAt: Date = .distantPast
     private let port: UInt16
 
     public init(router: DroidLinkTransportRouter? = nil, port: UInt16 = DroidLinkPorts.trackpadUdpPort) {
@@ -115,9 +117,13 @@ public final class WirelessTrackpadReceiver: ObservableObject, DroidLinkFeatureM
     public func handle(envelope: RawWireEnvelope) async {
         switch envelope.type {
         case .trackpadStart:
+            lastRequesterDeviceId = envelope.deviceId
             start()
             let granted = refreshAccessibilityStatus()
             let guidance = granted ? nil : "Grant Accessibility permission to DroidLink in System Settings → Privacy & Security → Accessibility."
+            if !granted {
+                lastAccessibilityGuidanceSentAt = Date()
+            }
             try? await router?.send(
                 type: .trackpadStatus,
                 payload: TrackpadStatusPayload(
@@ -134,6 +140,7 @@ public final class WirelessTrackpadReceiver: ObservableObject, DroidLinkFeatureM
             isDragging = false
 
         case .trackpadPacket:
+            lastRequesterDeviceId = envelope.deviceId
             if let fallback = try? envelope.decodePayload(TrackpadPacketFallbackPayload.self),
                let raw = Data(base64Encoded: fallback.binaryBase64),
                let packet = TrackpadBinaryCodec.decode(raw) {
@@ -147,11 +154,34 @@ public final class WirelessTrackpadReceiver: ObservableObject, DroidLinkFeatureM
 
     // MARK: - Native CGEvent Injection
 
+    private func notifyAccessibilityRequiredThrottled() {
+        accessibilityGranted = false
+        lastEventSummary = "Accessibility permission required"
+        let now = Date()
+        guard now.timeIntervalSince(lastAccessibilityGuidanceSentAt) >= 5.0 else { return }
+        lastAccessibilityGuidanceSentAt = now
+        let targetDeviceId = lastRequesterDeviceId
+        let activeRouter = router
+        let listening = isListening
+        let udpPort = Int(port)
+        Task {
+            try? await activeRouter?.send(
+                type: .trackpadStatus,
+                payload: TrackpadStatusPayload(
+                    active: listening,
+                    accessibilityGranted: false,
+                    udpPort: udpPort,
+                    guidanceMessage: "Grant Accessibility permission to DroidLink in System Settings → Privacy & Security → Accessibility."
+                ),
+                toDeviceId: targetDeviceId
+            )
+        }
+    }
+
     private nonisolated func injectPacket(_ packet: TrackpadPacket) {
         guard AXIsProcessTrusted() else {
             Task { @MainActor [weak self] in
-                self?.accessibilityGranted = false
-                self?.lastEventSummary = "Accessibility permission required"
+                self?.notifyAccessibilityRequiredThrottled()
             }
             return
         }
