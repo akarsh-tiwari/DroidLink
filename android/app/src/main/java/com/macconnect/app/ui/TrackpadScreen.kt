@@ -129,7 +129,11 @@ fun WirelessTrackpadScreen(
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold
                         )
-                        val transportLabel = if (state.transportMode == "UDP") "UDP Fast Path" else "WebSocket mTLS"
+                        val transportLabel = when (state.transportMode) {
+                            "UDP" -> "UDP Fast Path"
+                            "USB/WS" -> "USB Direct (mTLS)"
+                            else -> "WebSocket mTLS"
+                        }
                         val rttText = state.rttMs?.let { "$it ms" } ?: "Low-latency"
                         Text(
                             text = "$transportLabel · $rttText · v3.1.0",
@@ -220,12 +224,42 @@ fun WirelessTrackpadScreen(
                     modifier = Modifier.weight(1f)
                 )
             } else {
+                if (!state.errorMessage.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("trackpad_error_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                text = state.errorMessage.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
+
                 if (!state.accessibilityGranted) {
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("trackpad_accessibility_banner")
                     ) {
                         Row(
                             modifier = Modifier.padding(12.dp),

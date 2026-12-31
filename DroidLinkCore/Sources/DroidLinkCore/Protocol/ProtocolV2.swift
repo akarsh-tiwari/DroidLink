@@ -3406,6 +3406,7 @@ public struct MirrorStartPayload: Codable, Equatable, Sendable {
     public let fps: Int
     public let bitrateBps: Int
     public let includeAudio: Bool
+    public let targetHost: String?
 
     public init(
         streamPort: Int = Int(DroidLinkPorts.mirrorStreamPort),
@@ -3413,7 +3414,8 @@ public struct MirrorStartPayload: Codable, Equatable, Sendable {
         maxHeight: Int = 2400,
         fps: Int = 60,
         bitrateBps: Int = 8_000_000,
-        includeAudio: Bool = false
+        includeAudio: Bool = false,
+        targetHost: String? = nil
     ) {
         self.streamPort = streamPort
         self.maxWidth = maxWidth
@@ -3421,6 +3423,7 @@ public struct MirrorStartPayload: Codable, Equatable, Sendable {
         self.fps = fps
         self.bitrateBps = bitrateBps
         self.includeAudio = includeAudio
+        self.targetHost = targetHost
     }
 }
 

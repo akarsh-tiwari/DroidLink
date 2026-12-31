@@ -164,7 +164,9 @@ object GitHubUpdatePolicy {
     val ALLOWED_HOSTS: Set<String> = setOf(
         "api.github.com",
         "github.com",
-        "objects.githubusercontent.com"
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com"
     )
 
     val json: Json = Json {
@@ -1063,10 +1065,22 @@ class GitHubAppUpdater(
     }
 
     fun launchApkInstaller(apkFile: File): Boolean {
-        if (!apkFile.exists()) return false
+        val activeRelease = (_uiState.value as? UpdateUiState.ReadyToInstall)?.release
+        if (!apkFile.exists()) {
+            _uiState.value = UpdateUiState.Error(
+                message = "Downloaded APK file is no longer available. Please download the update again.",
+                release = activeRelease
+            )
+            return false
+        }
         return runCatching {
             appContext.startActivity(buildInstallApkIntent(apkFile))
             true
+        }.onFailure { err ->
+            _uiState.value = UpdateUiState.Error(
+                message = "Unable to launch Android package installer: ${err.message ?: "unknown error"}.",
+                release = activeRelease
+            )
         }.getOrDefault(false)
     }
 

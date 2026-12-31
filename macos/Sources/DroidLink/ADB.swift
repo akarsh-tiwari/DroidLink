@@ -180,6 +180,22 @@ struct ADB {
         _ = runBlocking(["-s", serial, "forward", "--remove", "tcp:\(localPort)"], timeout: 2)
     }
 
+    /// Reverses `tcp:<remotePort>` on the Android device to `tcp:<localPort>` on the Mac
+    /// so Android-initiated mTLS streams (e.g., Zero-ADB Mirror :47925, Virtual Webcam :47924)
+    /// work seamlessly over `127.0.0.1` on USB Direct with zero Wi-Fi requirement.
+    func reverse(remotePort: Int, localPort: Int, serial: String) async -> Bool {
+        guard Validation.isSafeSerial(serial),
+              Validation.isValidPort(remotePort),
+              Validation.isValidPort(localPort) else { return false }
+        let result = await run(["-s", serial, "reverse", "tcp:\(remotePort)", "tcp:\(localPort)"], timeout: 5)
+        return result.succeeded
+    }
+
+    func removeReverse(remotePort: Int, serial: String) async {
+        guard Validation.isSafeSerial(serial), Validation.isValidPort(remotePort) else { return }
+        _ = await run(["-s", serial, "reverse", "--remove", "tcp:\(remotePort)"], timeout: 4)
+    }
+
     // MARK: Awake, Screenshot, Battery, Apps
 
     func isAwake(serial: String) async -> Bool? {

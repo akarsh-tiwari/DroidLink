@@ -1982,6 +1982,7 @@ private fun MacConnectionHeroCard(
     val statusDotColor by animateColorAsState(
         targetValue = when {
             connection.isConnected -> MaterialTheme.colorScheme.secondary
+            connection.trustResetRequired -> MaterialTheme.colorScheme.error
             connection.lifecycleState == ConnectionLifecycleState.HANDSHAKING ||
                     connection.lifecycleState == ConnectionLifecycleState.PROBING -> MaterialTheme.colorScheme.primary
             else -> MaterialTheme.colorScheme.tertiary
@@ -1992,6 +1993,7 @@ private fun MacConnectionHeroCard(
 
     val statusText = when {
         connection.isConnected -> "Connected via ${connection.transportLabel}"
+        connection.trustResetRequired -> "Trust Reset — Re-pair required"
         connection.lifecycleState == ConnectionLifecycleState.HANDSHAKING -> "Connecting…"
         connection.lifecycleState == ConnectionLifecycleState.PROBING || hasTrustedMacs -> "Reconnecting…"
         else -> "Searching nearby…"

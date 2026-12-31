@@ -104,7 +104,10 @@ private func makeTempDir(_ prefix: String) throws -> URL {
     }
     usbMonitor.simulateUsbEvent(attached: true)
     usbMonitor.simulateUsbEvent(attached: false)
-    try? await Task.sleep(for: .milliseconds(60))
+    let usbDeadline = Date().addingTimeInterval(2.0)
+    while usbEvents.get().count < 2 && Date() < usbDeadline {
+        try? await Task.sleep(for: .milliseconds(10))
+    }
     #expect(usbEvents.get() == [true, false])
 
     let pathEvents = LockedBox<[MacNetworkPathMonitor.Snapshot]>([])
@@ -117,7 +120,10 @@ private func makeTempDir(_ prefix: String) throws -> URL {
     pathMonitor.simulatePathChange(snap1)
     pathMonitor.simulatePathChange(snap1) // Duplicate should be coalesced
     pathMonitor.simulatePathChange(snap2)
-    try? await Task.sleep(for: .milliseconds(60))
+    let pathDeadline = Date().addingTimeInterval(2.0)
+    while pathEvents.get().count < 2 && Date() < pathDeadline {
+        try? await Task.sleep(for: .milliseconds(10))
+    }
     #expect(pathEvents.get() == [snap1, snap2])
 
     let tempDir = try makeTempDir("droidlink_opt2_session")
@@ -171,7 +177,10 @@ private func makeTempDir(_ prefix: String) throws -> URL {
     #expect(discovery.lastBurstReason == "display_wake")
 
     // Bounded burst automatically terminates after burstDurationSeconds
-    try? await Task.sleep(for: .milliseconds(400))
+    let burstDeadline = Date().addingTimeInterval(3.0)
+    while discovery.isBurstActive && Date() < burstDeadline {
+        try? await Task.sleep(for: .milliseconds(20))
+    }
     #expect(!discovery.isBurstActive)
 
     discovery.stop()
@@ -444,7 +453,10 @@ private func makeTempDir(_ prefix: String) throws -> URL {
     }
 
     browser.reload()
-    try? await Task.sleep(for: .milliseconds(80))
+    let browserDeadline = Date().addingTimeInterval(3.0)
+    while browser.isLoading && Date() < browserDeadline {
+        try? await Task.sleep(for: .milliseconds(15))
+    }
 
     #expect(browser.isUsingWirelessVfs)
     #expect(browser.linkLine == "DroidLink Wireless mTLS")

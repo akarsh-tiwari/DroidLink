@@ -156,7 +156,9 @@ public enum GitHubUpdatePolicy {
     public static let allowedHosts: Set<String> = [
         "api.github.com",
         "github.com",
-        "objects.githubusercontent.com"
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com"
     ]
 
     private static let olderHistoryHeadingKeywords: [String] = [
@@ -620,6 +622,7 @@ public protocol UpdateHTTPTransport: Sendable {
 public final class URLSessionUpdateTransport: NSObject, UpdateHTTPTransport, URLSessionTaskDelegate, URLSessionDownloadDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var blockedRedirectByTaskId: [Int: String] = [:]
+    private var redirectCountByTaskId: [Int: Int] = [:]
     private var downloadStateByTaskId: [Int: DownloadJobState] = [:]
 
     private struct DownloadJobState {
@@ -710,6 +713,19 @@ public final class URLSessionUpdateTransport: NSObject, UpdateHTTPTransport, URL
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
+        lock.lock()
+        let nextHop = (redirectCountByTaskId[task.taskIdentifier] ?? 0) + 1
+        redirectCountByTaskId[task.taskIdentifier] = nextHop
+        lock.unlock()
+
+        if nextHop > GitHubUpdatePolicy.maxRedirects {
+            lock.lock()
+            blockedRedirectByTaskId[task.taskIdentifier] = "redirect-limit-exceeded"
+            lock.unlock()
+            completionHandler(nil)
+            return
+        }
+
         guard let targetURL = request.url, GitHubUpdatePolicy.isAllowedHttpsURL(targetURL) else {
             let blockedHost = request.url?.host ?? request.url?.absoluteString ?? "unknown"
             lock.lock()
@@ -752,6 +768,7 @@ public final class URLSessionUpdateTransport: NSObject, UpdateHTTPTransport, URL
         lock.lock()
         let state = downloadStateByTaskId.removeValue(forKey: downloadTask.taskIdentifier)
         let blockedHost = blockedRedirectByTaskId.removeValue(forKey: downloadTask.taskIdentifier)
+        redirectCountByTaskId.removeValue(forKey: downloadTask.taskIdentifier)
         lock.unlock()
 
         guard let state else { return }
@@ -786,6 +803,7 @@ public final class URLSessionUpdateTransport: NSObject, UpdateHTTPTransport, URL
         lock.lock()
         let state = downloadStateByTaskId.removeValue(forKey: task.taskIdentifier)
         let blockedHost = blockedRedirectByTaskId.removeValue(forKey: task.taskIdentifier)
+        redirectCountByTaskId.removeValue(forKey: task.taskIdentifier)
         lock.unlock()
 
         guard let state else { return }
@@ -1272,7 +1290,17 @@ public final class GitHubAppUpdater: ObservableObject {
     ) -> UpdateInstallResult {
         let fm = FileManager.default
         let ext = fileURL.pathExtension.lowercased()
-        let targetAppURL = URL(fileURLWithPath: "/Applications/DroidLink.app")
+        let runningBundleURL = Bundle.main.bundleURL
+        let targetAppURL: URL = {
+            let path = runningBundleURL.path
+            if runningBundleURL.pathExtension.lowercased() == "app",
+               !path.hasPrefix("/Volumes/"),
+               !path.contains("/AppTranslocation/"),
+               fm.fileExists(atPath: path) {
+                return runningBundleURL
+            }
+            return URL(fileURLWithPath: "/Applications/DroidLink.app")
+        }()
 
         if ext == "dmg" {
             let mountResult = runSystemTool(
@@ -1403,19 +1431,39 @@ public final class GitHubAppUpdater: ObservableObject {
         try? proc.run()
     }
 
-    private nonisolated static func locateDroidLinkApp(in directory: URL) -> URL? {
+    internal nonisolated static func locateDroidLinkApp(in directory: URL) -> URL? {
+        let fm = FileManager.default
         let direct = directory.appendingPathComponent("DroidLink.app")
-        if FileManager.default.fileExists(atPath: direct.path) {
+        if fm.fileExists(atPath: direct.path) {
             return direct
         }
-        guard let children = try? FileManager.default.contentsOfDirectory(
+        guard let children = try? fm.contentsOfDirectory(
             at: directory,
-            includingPropertiesForKeys: nil,
+            includingPropertiesForKeys: [.isDirectoryKey],
             options: [.skipsHiddenFiles]
         ) else {
             return nil
         }
-        return children.first { $0.pathExtension.lowercased() == "app" }
+        if let topLevelApp = children.first(where: { $0.pathExtension.lowercased() == "app" }) {
+            return topLevelApp
+        }
+        // Support archives wrapped in a single release directory (e.g. DroidLink-v3.1.1/DroidLink.app)
+        for child in children {
+            let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            guard isDir else { continue }
+            let nestedDirect = child.appendingPathComponent("DroidLink.app")
+            if fm.fileExists(atPath: nestedDirect.path) {
+                return nestedDirect
+            }
+            if let nestedChildren = try? fm.contentsOfDirectory(
+                at: child,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ), let nestedApp = nestedChildren.first(where: { $0.pathExtension.lowercased() == "app" }) {
+                return nestedApp
+            }
+        }
+        return nil
     }
 
     private nonisolated static func parseHdiutilMountPoint(from plistData: Data) -> URL? {

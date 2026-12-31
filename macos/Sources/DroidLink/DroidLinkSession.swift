@@ -56,6 +56,7 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         var onUrlShare: (UrlSharePayload) -> Void = { _ in }
         var onTextShare: (TextSharePayload) -> Void = { _ in }
         var onCapabilitiesNegotiated: (NegotiatedSessionCapabilities) -> Void = { _ in }
+        var onTrustResetRequired: (String) -> Void = { _ in }
         var onV2Envelope: (Data) -> Void = { _ in }
     }
 
@@ -758,8 +759,10 @@ final class DroidLinkSessionManager: @unchecked Sendable {
                 dialingHosts.remove("\(host):\(port)")
                 dial(host: host, port: port, transport: .wifi, initiatePairing: true, userInitiated: true)
             } else {
+                let reason = "Trust Reset — Re-pair required (Android does not recognize this Mac)"
                 DispatchQueue.main.async {
-                    self.callbacks.onPairingFailed("Phone reset pairing trust. Click Re-Pair or scan QR to reconnect.")
+                    self.callbacks.onPairingFailed(reason)
+                    self.callbacks.onTrustResetRequired(reason)
                 }
             }
 
@@ -949,8 +952,10 @@ final class DroidLinkSessionManager: @unchecked Sendable {
         }
         guard ack.authenticated, let trusted = keychain.isTrusted(fingerprint: actualPeerFp) else {
             if ack.requiresRepair {
+                let reason = ack.reason ?? "Trust Reset — Re-pair required"
                 DispatchQueue.main.async {
-                    self.callbacks.onPairingFailed(ack.reason ?? "Peer requires re-pairing.")
+                    self.callbacks.onPairingFailed(reason)
+                    self.callbacks.onTrustResetRequired(reason)
                 }
             }
             conn.close()
@@ -1154,6 +1159,9 @@ final class DroidLinkSessionManager: @unchecked Sendable {
             DispatchQueue.main.async { self.callbacks.onV2Envelope(raw) }
             if let devId = conn?.trustedDevice?.deviceId {
                 keychain.revokeTrustedDevice(deviceId: devId)
+            }
+            DispatchQueue.main.async {
+                self.callbacks.onTrustResetRequired("Trust Reset — Re-pair required (unpaired by Android)")
             }
             conn?.close()
         case .batteryStatus:

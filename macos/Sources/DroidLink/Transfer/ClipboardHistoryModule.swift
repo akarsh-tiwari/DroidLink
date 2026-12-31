@@ -318,6 +318,14 @@ public final class ClipboardHistoryModule: ObservableObject, DroidLinkFeatureMod
         switch envelope.type {
         case .clipboardPush:
             guard let item = try? envelope.decodePayload(ClipboardPushPayload.self) else { return }
+            if let shield = privacyShield, shield.isAndroidPackageExcluded(item.sourceApp) {
+                shield.recordAudit(
+                    category: "clipboard_privacy",
+                    summary: "Suppressed clipboard push from excluded Android app \(item.sourceApp ?? "unknown")",
+                    peerDeviceId: envelope.deviceId
+                )
+                return
+            }
             recordEntry(item)
             if autoSyncEnabled {
                 applyToLocalPasteboard(item)

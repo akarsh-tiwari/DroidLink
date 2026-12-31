@@ -26,17 +26,27 @@ public final class WirelessTrackpadReceiver: ObservableObject, DroidLinkFeatureM
 
     private weak var router: DroidLinkTransportRouter?
     private var udpListener: NWListener?
+    private var listenerGeneration: Int = 0
     private let ioQueue = DispatchQueue(label: "com.droidlink.macos.trackpad", qos: .userInteractive)
-    private var activeConnections: [NWConnection] = []
+    private var activeConnections: [ObjectIdentifier: NWConnection] = [:]
     private nonisolated(unsafe) var pinchAccumulator: Float = 0
     private nonisolated(unsafe) var dragActive: Bool = false
     private var lastRequesterDeviceId: String?
     private var lastAccessibilityGuidanceSentAt: Date = .distantPast
     private let port: UInt16
+    private let accessibilityChecker: @Sendable () -> Bool
+    private let customEventInjector: (@Sendable (TrackpadPacket) -> Void)?
 
-    public init(router: DroidLinkTransportRouter? = nil, port: UInt16 = DroidLinkPorts.trackpadUdpPort) {
+    public init(
+        router: DroidLinkTransportRouter? = nil,
+        port: UInt16 = DroidLinkPorts.trackpadUdpPort,
+        accessibilityChecker: @escaping @Sendable () -> Bool = { AXIsProcessTrusted() },
+        customEventInjector: (@Sendable (TrackpadPacket) -> Void)? = nil
+    ) {
         self.router = router
         self.port = port
+        self.accessibilityChecker = accessibilityChecker
+        self.customEventInjector = customEventInjector
         refreshAccessibilityStatus()
     }
 
@@ -46,8 +56,11 @@ public final class WirelessTrackpadReceiver: ObservableObject, DroidLinkFeatureM
 
     @discardableResult
     public func refreshAccessibilityStatus() -> Bool {
-        let trusted = AXIsProcessTrusted()
+        let trusted = accessibilityChecker()
         accessibilityGranted = trusted
+        if trusted && lastEventSummary == "Accessibility permission required" {
+            lastEventSummary = "Ready"
+        }
         return trusted
     }
 
@@ -68,21 +81,43 @@ public final class WirelessTrackpadReceiver: ObservableObject, DroidLinkFeatureM
             let params = NWParameters.udp
             params.allowLocalEndpointReuse = true
             let listener = try NWListener(using: params, on: nwPort)
+            listenerGeneration &+= 1
+            let generation = listenerGeneration
+            listener.stateUpdateHandler = { [weak self] state in
+                Task { @MainActor [weak self] in
+                    guard let self, self.listenerGeneration == generation else { return }
+                    switch state {
+                    case .ready:
+                        self.isListening = true
+                    case .failed(let err):
+                        NSLog("[DroidLink][Trackpad] UDP listener on \(self.port) failed: \(err.localizedDescription)")
+                        self.isListening = false
+                        self.udpListener?.cancel()
+                        self.udpListener = nil
+                    case .cancelled:
+                        self.isListening = false
+                        self.udpListener = nil
+                    default:
+                        break
+                    }
+                }
+            }
             listener.newConnectionHandler = { [weak self] connection in
                 self?.attachUdpConnection(connection)
             }
-            listener.start(queue: ioQueue)
             udpListener = listener
-            isListening = true
+            listener.start(queue: ioQueue)
         } catch {
+            isListening = false
             NSLog("[DroidLink][Trackpad] Failed to bind UDP port \(port): \(error.localizedDescription)")
         }
     }
 
     public func stop() {
+        listenerGeneration &+= 1
         udpListener?.cancel()
         udpListener = nil
-        activeConnections.forEach { $0.cancel() }
+        activeConnections.values.forEach { $0.cancel() }
         activeConnections.removeAll()
         isListening = false
         dragActive = false
@@ -90,14 +125,25 @@ public final class WirelessTrackpadReceiver: ObservableObject, DroidLinkFeatureM
     }
 
     private nonisolated func attachUdpConnection(_ connection: NWConnection) {
+        let connId = ObjectIdentifier(connection)
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed, .cancelled:
+                Task { @MainActor [weak self] in
+                    self?.activeConnections.removeValue(forKey: connId)
+                }
+            default:
+                break
+            }
+        }
         connection.start(queue: ioQueue)
         Task { @MainActor [weak self] in
-            self?.activeConnections.append(connection)
+            self?.activeConnections[connId] = connection
         }
-        receiveNextDatagram(on: connection)
+        receiveNextDatagram(on: connection, connId: connId)
     }
 
-    private nonisolated func receiveNextDatagram(on connection: NWConnection) {
+    private nonisolated func receiveNextDatagram(on connection: NWConnection, connId: ObjectIdentifier) {
         connection.receiveMessage { [weak self] content, _, _, error in
             guard let self else { return }
             if let data = content, let packet = TrackpadBinaryCodec.decode(data) {
@@ -109,7 +155,12 @@ public final class WirelessTrackpadReceiver: ObservableObject, DroidLinkFeatureM
                 }
             }
             if error == nil {
-                self.receiveNextDatagram(on: connection)
+                self.receiveNextDatagram(on: connection, connId: connId)
+            } else {
+                connection.cancel()
+                Task { @MainActor [weak self] in
+                    self?.activeConnections.removeValue(forKey: connId)
+                }
             }
         }
     }
@@ -119,6 +170,12 @@ public final class WirelessTrackpadReceiver: ObservableObject, DroidLinkFeatureM
         case .trackpadStart:
             lastRequesterDeviceId = envelope.deviceId
             start()
+            // Wait briefly (up to 250ms) for NWListener to reach .ready so active reflects true UDP state.
+            if !isListening && udpListener != nil {
+                for _ in 0..<10 where !isListening && udpListener != nil {
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                }
+            }
             let granted = refreshAccessibilityStatus()
             let guidance = granted ? nil : "Grant Accessibility permission to DroidLink in System Settings → Privacy & Security → Accessibility."
             if !granted {
@@ -138,12 +195,21 @@ public final class WirelessTrackpadReceiver: ObservableObject, DroidLinkFeatureM
         case .trackpadStop:
             dragActive = false
             isDragging = false
+            lastEventSummary = "Session ended"
 
         case .trackpadPacket:
             lastRequesterDeviceId = envelope.deviceId
             if let fallback = try? envelope.decodePayload(TrackpadPacketFallbackPayload.self),
                let raw = Data(base64Encoded: fallback.binaryBase64),
                let packet = TrackpadBinaryCodec.decode(raw) {
+                if case .heartbeatPing = packet {
+                    // Heartbeat over WebSocket fallback (e.g. USB or firewalled LAN): report current status.
+                    let granted = refreshAccessibilityStatus()
+                    if !granted {
+                        notifyAccessibilityRequiredThrottled()
+                    }
+                    return
+                }
                 injectPacket(packet)
             }
 
@@ -178,10 +244,44 @@ public final class WirelessTrackpadReceiver: ObservableObject, DroidLinkFeatureM
         }
     }
 
+    private nonisolated func summaryLabel(for packet: TrackpadPacket) -> String {
+        switch packet {
+        case .move: return dragActive ? "Drag Move" : "Cursor Move"
+        case .leftClick(_, let clicks): return clicks > 1 ? "Double Click" : "Left Click"
+        case .rightClick: return "Right Click"
+        case .leftDown: return "Drag Start"
+        case .leftUp: return "Drag Drop"
+        case .scroll: return "Scroll"
+        case .pinchZoom: return "Pinch Zoom"
+        case .keyEvent: return "Key Combo"
+        case .unicodeText: return "Keyboard Text"
+        case .mediaKey: return "Media Key"
+        case .heartbeatPing, .heartbeatPong: return "Heartbeat"
+        }
+    }
+
     private nonisolated func injectPacket(_ packet: TrackpadPacket) {
-        guard AXIsProcessTrusted() else {
+        guard accessibilityChecker() else {
             Task { @MainActor [weak self] in
                 self?.notifyAccessibilityRequiredThrottled()
+            }
+            return
+        }
+
+        if let customEventInjector {
+            if case .leftDown = packet {
+                dragActive = true
+                Task { @MainActor [weak self] in self?.isDragging = true }
+            } else if case .leftUp = packet {
+                dragActive = false
+                Task { @MainActor [weak self] in self?.isDragging = false }
+            }
+            customEventInjector(packet)
+            let summary = summaryLabel(for: packet)
+            Task { @MainActor [weak self] in
+                self?.accessibilityGranted = true
+                self?.packetsProcessed += 1
+                self?.lastEventSummary = summary
             }
             return
         }
@@ -286,8 +386,11 @@ public final class WirelessTrackpadReceiver: ObservableObject, DroidLinkFeatureM
             break
         }
 
+        let summary = summaryLabel(for: packet)
         Task { @MainActor [weak self] in
+            self?.accessibilityGranted = true
             self?.packetsProcessed += 1
+            self?.lastEventSummary = summary
         }
     }
 

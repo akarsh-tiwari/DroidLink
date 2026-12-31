@@ -1,6 +1,5 @@
 package com.droidlink.app.input
 
-import android.util.Base64
 import com.droidlink.app.protocol.DroidLinkFeatureModule
 import com.droidlink.app.protocol.DroidLinkPorts
 import com.droidlink.app.protocol.DroidLinkTransportRouter
@@ -13,6 +12,7 @@ import com.droidlink.app.protocol.TrackpadStatusPayload
 import com.droidlink.app.protocol.TrackpadStopPayload
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
@@ -25,6 +25,7 @@ import kotlinx.coroutines.launch
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 
 data class TrackpadUiState(
@@ -42,11 +43,13 @@ data class TrackpadUiState(
 
 /**
  * Low-latency Wireless Trackpad & Keyboard sender over UDP (port 47928) with automatic
- * WebSocket binary-envelope fallback when UDP is blocked by a captive network.
+ * WebSocket binary-envelope fallback when UDP is blocked, unverified, or over USB loopback.
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 class WirelessTrackpadClient(
     private val router: DroidLinkTransportRouter,
-    private val macHostProvider: () -> String?
+    private val macHostProvider: () -> String?,
+    private val heartbeatIntervalMs: Long = 2_000L
 ) : DroidLinkFeatureModule {
 
     override val handledTypes: Set<String> = setOf(
@@ -54,6 +57,8 @@ class WirelessTrackpadClient(
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Single-threaded IO lane preserves strict packet ordering (e.g., LeftDown before Move/LeftUp).
+    private val sendScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
     private val seqCounter = AtomicInteger(0)
 
     val accelerationCurve = PointerAccelerationCurve()
@@ -66,6 +71,9 @@ class WirelessTrackpadClient(
     @Volatile private var targetAddress: InetAddress? = null
     @Volatile private var targetPort: Int = DroidLinkPorts.TRACKPAD_UDP_PORT
     @Volatile private var useWebsocketFallback: Boolean = false
+    @Volatile private var isUsbLoopbackSession: Boolean = false
+    @Volatile private var udpVerified: Boolean = false
+    @Volatile private var udpMissedPongs: Int = 0
 
     private var heartbeatJob: Job? = null
     private var receiveJob: Job? = null
@@ -83,6 +91,9 @@ class WirelessTrackpadClient(
         }
         val st = _uiState.value
         val isUsbLoopback = host == "127.0.0.1" || host == "::1"
+        isUsbLoopbackSession = isUsbLoopback
+        udpVerified = false
+        udpMissedPongs = 0
 
         if (isUsbLoopback) {
             // USB TCP-only port forwarding cannot carry raw UDP datagrams — route via WebSocket fallback.
@@ -94,6 +105,17 @@ class WirelessTrackpadClient(
                 it.copy(
                     isActive = true,
                     transportMode = "USB/WS",
+                    errorMessage = null
+                )
+            }
+        } else {
+            // Route initial packets over mTLS WebSocket until UDP HeartbeatPong verifies port 47928
+            // is reachable through macOS firewall/LAN — prevents silent UDP blackholes on frame 1.
+            useWebsocketFallback = true
+            _uiState.update {
+                it.copy(
+                    isActive = true,
+                    transportMode = "WebSocket",
                     errorMessage = null
                 )
             }
@@ -109,17 +131,9 @@ class WirelessTrackpadClient(
                     }
                     udpSocket?.close()
                     udpSocket = sock
-                    useWebsocketFallback = false
                 }.onFailure {
                     useWebsocketFallback = true
-                }
-
-                _uiState.update {
-                    it.copy(
-                        isActive = true,
-                        transportMode = if (useWebsocketFallback) "WebSocket" else "UDP",
-                        errorMessage = null
-                    )
+                    _uiState.update { it.copy(transportMode = "WebSocket") }
                 }
             }
 
@@ -146,6 +160,9 @@ class WirelessTrackpadClient(
         receiveJob = null
         runCatching { udpSocket?.close() }
         udpSocket = null
+        targetAddress = null
+        udpVerified = false
+        udpMissedPongs = 0
         gestureInterpreter.reset()
         _uiState.update { it.copy(isActive = false, isDragLocked = false, rttMs = null) }
 
@@ -234,20 +251,23 @@ class WirelessTrackpadClient(
         val raw = TrackpadBinaryCodec.encode(packet)
         _uiState.update { it.copy(packetsSent = it.packetsSent + 1) }
 
-        scope.launch {
+        sendScope.launch {
             val sock = udpSocket
             val addr = targetAddress
-            if (!useWebsocketFallback && sock != null && !sock.isClosed && addr != null) {
+            if (!useWebsocketFallback && udpVerified && sock != null && !sock.isClosed && addr != null) {
                 val udpOk = runCatching {
                     sock.send(DatagramPacket(raw, raw.size, addr, targetPort))
                 }.isSuccess
                 if (udpOk) return@launch
+                udpVerified = false
                 useWebsocketFallback = true
-                _uiState.update { it.copy(transportMode = "WebSocket") }
+                _uiState.update {
+                    it.copy(transportMode = if (isUsbLoopbackSession) "USB/WS" else "WebSocket")
+                }
             }
 
-            // WebSocket fallback
-            val b64 = Base64.encodeToString(raw, Base64.NO_WRAP)
+            // WebSocket mTLS fallback (used on USB, before UDP pong verification, or if UDP is blocked).
+            val b64 = Base64.getEncoder().encodeToString(raw)
             runCatching {
                 router.send(
                     type = MessageTypes.TRACKPAD_PACKET,
@@ -271,7 +291,17 @@ class WirelessTrackpadClient(
                     val decoded = TrackpadBinaryCodec.decode(buf.copyOf(dgram.length))
                     if (decoded is TrackpadPacket.HeartbeatPong) {
                         val rtt = (System.currentTimeMillis() - decoded.echoTimestampMs).coerceIn(1L, 999L).toInt()
-                        _uiState.update { it.copy(rttMs = rtt, transportMode = "UDP") }
+                        udpVerified = true
+                        udpMissedPongs = 0
+                        if (!isUsbLoopbackSession) {
+                            useWebsocketFallback = false
+                        }
+                        _uiState.update {
+                            it.copy(
+                                rttMs = rtt,
+                                transportMode = if (isUsbLoopbackSession) "USB/WS" else "UDP"
+                            )
+                        }
                     }
                 }
             }
@@ -280,8 +310,31 @@ class WirelessTrackpadClient(
         heartbeatJob?.cancel()
         heartbeatJob = scope.launch {
             while (isActive && _uiState.value.isActive) {
-                sendPacket(TrackpadPacket.HeartbeatPing(nextSeq(), System.currentTimeMillis()))
-                delay(2_000L)
+                val ping = TrackpadPacket.HeartbeatPing(nextSeq(), System.currentTimeMillis())
+                val sock = udpSocket
+                val addr = targetAddress
+                if (!isUsbLoopbackSession && sock != null && !sock.isClosed && addr != null) {
+                    val raw = TrackpadBinaryCodec.encode(ping)
+                    val sent = runCatching {
+                        sock.send(DatagramPacket(raw, raw.size, addr, targetPort))
+                    }.isSuccess
+                    if (!sent) {
+                        udpVerified = false
+                        useWebsocketFallback = true
+                        _uiState.update { it.copy(transportMode = "WebSocket") }
+                    } else if (udpVerified) {
+                        udpMissedPongs += 1
+                        if (udpMissedPongs >= 2) {
+                            // Two consecutive probes without UDP pong: drop back to WebSocket cleanly.
+                            udpVerified = false
+                            useWebsocketFallback = true
+                            _uiState.update { it.copy(transportMode = "WebSocket") }
+                        }
+                    }
+                } else {
+                    sendPacket(ping)
+                }
+                delay(heartbeatIntervalMs)
             }
         }
     }
@@ -289,12 +342,23 @@ class WirelessTrackpadClient(
     override suspend fun handle(envelope: RawWireEnvelope) {
         if (envelope.type == MessageTypes.TRACKPAD_STATUS) {
             val status = ProtocolCodec.decodePayload(envelope, TrackpadStatusPayload.serializer())
-            targetPort = status.udpPort
+            if (status.udpPort in 1..65535) {
+                targetPort = status.udpPort
+            }
+            if (!status.active || status.udpPort !in 1..65535) {
+                udpVerified = false
+                useWebsocketFallback = true
+            }
             _uiState.update {
                 it.copy(
                     accessibilityGranted = status.accessibilityGranted,
                     accessibilityGuidance = status.guidanceMessage,
-                    rttMs = status.lastRttMs ?: it.rttMs
+                    rttMs = status.lastRttMs ?: it.rttMs,
+                    transportMode = when {
+                        isUsbLoopbackSession -> "USB/WS"
+                        useWebsocketFallback -> "WebSocket"
+                        else -> it.transportMode
+                    }
                 )
             }
         }

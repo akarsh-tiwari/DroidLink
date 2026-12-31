@@ -143,4 +143,84 @@ class WirelessTrackpadTest {
         assertTrue(classicScroll!!.dy < 0f)
         assertEquals(abs(naturalScroll.dy), abs(classicScroll.dy), 0.001f)
     }
+
+    @Test
+    fun `client falls back to WebSocket envelopes until UDP pong verifies reachability and surfaces accessibility status`() =
+        kotlinx.coroutines.runBlocking {
+            val sentFrames = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
+            val router = object : com.droidlink.app.protocol.DroidLinkTransportRouter {
+                override val localDeviceId: String = "android-trackpad-test"
+                override suspend fun <T> send(
+                    type: String,
+                    payload: T,
+                    serializer: kotlinx.serialization.KSerializer<T>,
+                    targetDeviceId: String?
+                ) {
+                    sentFrames.add(type to com.droidlink.app.protocol.ProtocolCodec.json.encodeToString(serializer, payload))
+                }
+            }
+
+            // Use a non-loopback address that has no UDP responder -> must route packets via WebSocket fallback!
+            val client = com.droidlink.app.input.WirelessTrackpadClient(
+                router = router,
+                macHostProvider = { "127.0.0.1" },
+                heartbeatIntervalMs = 5_000L
+            )
+            try {
+                client.startSession()
+                client.sendLeftClick(count = 1)
+                client.sendUnicodeText("Hi")
+
+                val deadline = System.currentTimeMillis() + 3_000L
+                var decodedPackets: List<TrackpadPacket> = emptyList()
+                while (System.currentTimeMillis() < deadline) {
+                    decodedPackets = sentFrames
+                        .filter { it.first == com.droidlink.app.protocol.MessageTypes.TRACKPAD_PACKET }
+                        .mapNotNull {
+                            runCatching {
+                                val payload = com.droidlink.app.protocol.ProtocolCodec.json.decodeFromString(
+                                    com.droidlink.app.protocol.TrackpadPacketFallbackPayload.serializer(),
+                                    it.second
+                                )
+                                TrackpadBinaryCodec.decode(java.util.Base64.getDecoder().decode(payload.binaryBase64))
+                            }.getOrNull()
+                        }
+                    if (decodedPackets.any { it is TrackpadPacket.LeftClick } &&
+                        decodedPackets.any { it is TrackpadPacket.UnicodeText && it.text == "Hi" }
+                    ) {
+                        break
+                    }
+                    kotlinx.coroutines.delay(25L)
+                }
+
+                assertTrue(
+                    "Expected LeftClick packet over WebSocket fallback, got $decodedPackets",
+                    decodedPackets.any { it is TrackpadPacket.LeftClick }
+                )
+                assertTrue(
+                    "Expected UnicodeText packet over WebSocket fallback, got $decodedPackets",
+                    decodedPackets.any { it is TrackpadPacket.UnicodeText && it.text == "Hi" }
+                )
+
+                // Accessibility denied status from Mac must update uiState cleanly.
+                val statusJson = com.droidlink.app.protocol.ProtocolCodec.encodeEnvelope(
+                    deviceId = "mac-host",
+                    type = com.droidlink.app.protocol.MessageTypes.TRACKPAD_STATUS,
+                    payload = com.droidlink.app.protocol.TrackpadStatusPayload(
+                        active = false,
+                        accessibilityGranted = false,
+                        udpPort = 47928,
+                        guidanceMessage = "Grant Accessibility permission in System Settings"
+                    ),
+                    serializer = com.droidlink.app.protocol.TrackpadStatusPayload.serializer()
+                )
+                val env = com.droidlink.app.protocol.ProtocolCodec.decodeRaw(statusJson)
+                client.handle(env)
+
+                assertEquals(false, client.uiState.value.accessibilityGranted)
+                assertEquals("Grant Accessibility permission in System Settings", client.uiState.value.accessibilityGuidance)
+            } finally {
+                client.stopSession(notifyMac = false)
+            }
+        }
 }

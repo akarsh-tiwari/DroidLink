@@ -139,17 +139,25 @@ public final class DeviceTrustStore: ObservableObject {
         _ record: PairedDeviceRecord,
         replaceMatchingModelName: Bool = true
     ) {
+        let existingMatch = pairedDevices.first { $0.deviceId == record.deviceId }
+        let mergedCertPem = record.certPem.isEmpty ? (existingMatch?.certPem ?? "") : record.certPem
+        let mergedLastKnownIp: String? = {
+            if let ip = record.lastKnownIp, !ip.isEmpty, ip != "127.0.0.1" {
+                return ip
+            }
+            return existingMatch?.lastKnownIp
+        }()
         let normalizedRecord = PairedDeviceRecord(
             deviceId: record.deviceId,
             deviceName: record.deviceName,
             deviceModel: record.deviceModel,
             platform: record.platform,
             certFingerprint: Self.normalizeFingerprint(record.certFingerprint),
-            certPem: record.certPem,
-            lastKnownIp: record.lastKnownIp,
+            certPem: mergedCertPem,
+            lastKnownIp: mergedLastKnownIp,
             wsPort: record.wsPort,
             filePort: record.filePort,
-            pairedAt: Date(),
+            pairedAt: existingMatch?.pairedAt ?? record.pairedAt,
             lastConnectedAt: record.lastConnectedAt ?? Date()
         )
 

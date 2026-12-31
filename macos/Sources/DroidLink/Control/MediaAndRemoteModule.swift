@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import ApplicationServices
 import SwiftUI
 import CoreGraphics
 
@@ -11,11 +12,17 @@ public final class MediaAndRemoteModule: ObservableObject, DroidLinkFeatureModul
     @Published public private(set) var presentationActive: Bool = false
     @Published public private(set) var activePresentationApp: String = "Desktop"
     @Published public private(set) var laserVisible: Bool = false
+    @Published public private(set) var accessibilityWarning: String?
 
     public let handledTypes: Set<MessageType> = [
         .mediaState,
         .presentationCommand
     ]
+
+    /// Injectable Accessibility check (`AXIsProcessTrusted()`) for unit testing.
+    var accessibilityChecker: @MainActor () -> Bool = {
+        AXIsProcessTrusted()
+    }
 
     private weak var router: DroidLinkTransportRouter?
     private var laserWindow: NSWindow?
@@ -85,6 +92,41 @@ public final class MediaAndRemoteModule: ObservableObject, DroidLinkFeatureModul
         let appName = frontApp?.localizedName ?? "Desktop"
         let bundleId = frontApp?.bundleIdentifier ?? ""
         activePresentationApp = appName
+
+        let requiresAccessibility: Bool
+        switch cmd.action {
+        case "next_slide", "prev_slide", "blank_screen", "start_show", "end_show":
+            requiresAccessibility = true
+        default:
+            requiresAccessibility = false
+        }
+
+        if requiresAccessibility && !accessibilityChecker() {
+            let warning = "Grant Accessibility permission in System Settings → Privacy & Security → Accessibility so Android can control presentations."
+            accessibilityWarning = warning
+            if cmd.action == "end_show" {
+                hideLaserPointer()
+                presentationActive = false
+            }
+            Task {
+                try? await router?.send(
+                    type: .presentationState,
+                    payload: PresentationStatePayload(
+                        active: false,
+                        appName: appName,
+                        slideIndex: nil,
+                        totalSlides: nil,
+                        speakerNotes: warning
+                    ),
+                    toDeviceId: requesterDeviceId
+                )
+            }
+            return
+        }
+
+        if requiresAccessibility {
+            accessibilityWarning = nil
+        }
 
         switch cmd.action {
         case "next_slide":

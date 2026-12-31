@@ -54,7 +54,8 @@ data class TrustedMacDevice(
     @SerializedName("lastSeenAtMs") val lastSeenAtMs: Long,
     @SerializedName("friendlyLabel") val friendlyLabel: String? = null,
     @SerializedName("mdnsHostname") val mdnsHostname: String? = null,
-    @SerializedName("connectionPriority") val connectionPriority: Int = 100
+    @SerializedName("connectionPriority") val connectionPriority: Int = 100,
+    @SerializedName("certDERBase64") val certDERBase64: String? = null
 ) {
     val displayLabel: String get() = friendlyLabel?.takeIf { it.isNotBlank() } ?: name
     val deviceName: String get() = name
@@ -232,9 +233,11 @@ class IdentityStore private constructor(
         }
         val merged = device.copy(
             certFingerprint = device.certFingerprint.uppercase(),
+            lastKnownIp = device.lastKnownIp?.takeIf { it.isNotBlank() && it != "127.0.0.1" } ?: existingMatch?.lastKnownIp,
             friendlyLabel = device.friendlyLabel ?: existingMatch?.friendlyLabel,
             mdnsHostname = device.mdnsHostname ?: existingMatch?.mdnsHostname,
-            connectionPriority = if (device.connectionPriority != 100) device.connectionPriority else (existingMatch?.connectionPriority ?: 100)
+            connectionPriority = if (device.connectionPriority != 100) device.connectionPriority else (existingMatch?.connectionPriority ?: 100),
+            certDERBase64 = device.certDERBase64?.takeIf { it.isNotBlank() } ?: existingMatch?.certDERBase64
         )
         mutable.add(0, merged)
         store.saveTrustedMacs(mutable)
@@ -296,17 +299,20 @@ class IdentityStore private constructor(
 
     fun createSslContext(
         requireAlreadyTrusted: Boolean = false,
-        onPeerCertificate: ((String) -> Unit)? = null
+        onPeerCertificate: ((String) -> Unit)? = null,
+        onPeerCertificateDer: ((ByteArray) -> Unit)? = null
     ): Pair<SSLContext, X509TrustManager> {
         val keyManager = createKeyManager()
 
         val trustManager = object : X509ExtendedTrustManager() {
             private fun verifyChain(chain: Array<out X509Certificate>?) {
                 if (chain.isNullOrEmpty()) throw CertificateException("Missing peer X.509 certificate")
-                val fp = WireProtocol.sha256Hex(chain[0].encoded)
+                val der = chain[0].encoded
+                val fp = WireProtocol.sha256Hex(der)
                 if (requireAlreadyTrusted && isTrusted(fp) == null) {
                     throw CertificateException("Untrusted peer fingerprint: $fp")
                 }
+                onPeerCertificateDer?.invoke(der)
                 onPeerCertificate?.invoke(fp)
             }
 
@@ -329,6 +335,21 @@ class IdentityStore private constructor(
     }
 
     companion object {
+        fun pemString(derBase64: String): String {
+            val compact = derBase64.filterNot { it.isWhitespace() }
+            if (compact.isEmpty() || SessionCipher.decodeBase64(compact) == null) return ""
+            return "-----BEGIN CERTIFICATE-----\n${compact.chunked(64).joinToString("\n")}\n-----END CERTIFICATE-----"
+        }
+
+        fun derBase64FromPem(pem: String): String? {
+            val body = pem
+                .replace("-----BEGIN CERTIFICATE-----", "")
+                .replace("-----END CERTIFICATE-----", "")
+                .filterNot { it.isWhitespace() }
+            if (body.isEmpty() || SessionCipher.decodeBase64(body) == null) return null
+            return body
+        }
+
         fun configureTls13(serverSocket: SSLServerSocket) {
             val supported = serverSocket.supportedProtocols.toSet()
             val selected = listOf("TLSv1.3", "TLSv1.2").filter { supported.contains(it) }

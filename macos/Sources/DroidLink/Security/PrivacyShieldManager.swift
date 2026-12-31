@@ -184,6 +184,7 @@ public final class PrivacyShieldManager: ObservableObject, DroidLinkFeatureModul
 
     public static let defaultExcludedAndroidPackages: Set<String> = [
         "com.agilebits.onepassword",
+        "com.onepassword.android",
         "com.x8bit.bitwarden",
         "keepass2android.keepass2android",
         "com.lastpass.lpandroid",
@@ -301,7 +302,11 @@ public final class PrivacyShieldManager: ObservableObject, DroidLinkFeatureModul
         }
         if excludedAndroidPackages.contains(pkg) { return true }
         let lower = pkg.lowercased()
-        return lower.contains("keepass") || lower.contains("bitwarden") || lower.contains("1password") || lower.contains("authenticator")
+        return lower.contains("keepass")
+            || lower.contains("bitwarden")
+            || lower.contains("1password")
+            || lower.contains("onepassword")
+            || lower.contains("authenticator")
     }
 
     public func setAndroidPackageExcluded(_ packageName: String, excluded: Bool) {

@@ -92,27 +92,41 @@ enum ProcessRunner {
         process.standardOutput = standardOutput ?? outPipe
         process.standardError = errPipe
 
-        // Read output as it arrives (so a chatty command can't fill the pipe and stall).
+        // Read output on a dedicated serial queue via DispatchSource so pipe draining is strictly
+        // serialized with process exit (eliminates the FileHandle.readabilityHandler race where
+        // availableData reads bytes from the fd before terminationHandler fires, yet appends to
+        // OutputBuffer after runBlocking has already returned an empty stdout).
+        let ioQueue = DispatchQueue(label: "com.droidlink.processrunner.io")
+        let cancelGroup = DispatchGroup()
         let outBuffer = OutputBuffer(limit: outputLimit), errBuffer = OutputBuffer()
-        if standardOutput == nil {
-            outPipe.fileHandleForReading.readabilityHandler = { handle in
-                let chunk = handle.availableData
-                if chunk.isEmpty { handle.readabilityHandler = nil } else { outBuffer.append(chunk) }
-            }
-        }
-        errPipe.fileHandleForReading.readabilityHandler = { handle in
-            let chunk = handle.availableData
-            if chunk.isEmpty { handle.readabilityHandler = nil } else { errBuffer.append(chunk) }
-        }
+
+        let outDrain: PipeDrainController? = standardOutput == nil
+            ? PipeDrainController(
+                fd: outPipe.fileHandleForReading.fileDescriptor,
+                buffer: outBuffer,
+                queue: ioQueue,
+                cancelGroup: cancelGroup
+            )
+            : nil
+        let errDrain = PipeDrainController(
+            fd: errPipe.fileHandleForReading.fileDescriptor,
+            buffer: errBuffer,
+            queue: ioQueue,
+            cancelGroup: cancelGroup
+        )
 
         let finished = DispatchSemaphore(value: 0)
         process.terminationHandler = { _ in finished.signal() }
 
+        outDrain?.start()
+        errDrain.start()
+
         do {
             try process.run()
         } catch {
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
+            outDrain?.stopAndDrain(waitForEof: false)
+            errDrain.stopAndDrain(waitForEof: false)
+            cancelGroup.wait()
             return ProcessResult(exitCode: -1, stdout: "",
                                  stderr: "Could not start \(executable.lastPathComponent): \(error.localizedDescription)",
                                  timedOut: false)
@@ -129,13 +143,11 @@ enum ProcessRunner {
             }
         }
 
-        // Collect whatever output is still sitting in the pipes. We read in
-        // non-blocking mode because a background helper (the adb server) may
-        // keep the pipe open after the command itself has exited.
-        outPipe.fileHandleForReading.readabilityHandler = nil
-        errPipe.fileHandleForReading.readabilityHandler = nil
-        if standardOutput == nil { drainNonBlocking(outPipe.fileHandleForReading, into: outBuffer) }
-        drainNonBlocking(errPipe.fileHandleForReading, into: errBuffer)
+        // Wait briefly for natural EOF on stdout/stderr (returns in microseconds for normal commands,
+        // while staying bounded if a background helper like the adb server keeps the pipe open).
+        outDrain?.stopAndDrain(waitForEof: !timedOut)
+        errDrain.stopAndDrain(waitForEof: !timedOut)
+        cancelGroup.wait()
 
         return ProcessResult(exitCode: process.terminationStatus,
                              stdout: outBuffer.text.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -143,14 +155,80 @@ enum ProcessRunner {
                              timedOut: timedOut)
     }
 
-    private static func drainNonBlocking(_ handle: FileHandle, into buffer: OutputBuffer) {
-        let fd = handle.fileDescriptor
-        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
-        var bytes = [UInt8](repeating: 0, count: 4096)
-        while true {
-            let count = read(fd, &bytes, bytes.count)
-            if count <= 0 { break }
-            buffer.append(Data(bytes[0..<count]))
+    private final class PipeDrainController: @unchecked Sendable {
+        private let fd: Int32
+        private let buffer: OutputBuffer
+        private let queue: DispatchQueue
+        private let cancelGroup: DispatchGroup
+        private let eofSemaphore = DispatchSemaphore(value: 0)
+        private var source: DispatchSourceRead?
+        private var didSignalEof = false
+        private var isCancelled = false
+
+        init(fd: Int32, buffer: OutputBuffer, queue: DispatchQueue, cancelGroup: DispatchGroup) {
+            self.fd = fd
+            self.buffer = buffer
+            self.queue = queue
+            self.cancelGroup = cancelGroup
+        }
+
+        func start() {
+            let flags = fcntl(fd, F_GETFL)
+            if flags >= 0 {
+                _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+            }
+            let readSource = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+            cancelGroup.enter()
+            readSource.setEventHandler { [weak self] in
+                self?.drainAvailableOnQueue()
+            }
+            readSource.setCancelHandler { [cancelGroup] in
+                cancelGroup.leave()
+            }
+            self.source = readSource
+            readSource.resume()
+        }
+
+        func stopAndDrain(waitForEof: Bool) {
+            if waitForEof {
+                _ = eofSemaphore.wait(timeout: .now() + 0.2)
+            }
+            queue.sync {
+                drainAvailableOnQueue()
+                cancelIfNeededOnQueue()
+            }
+        }
+
+        private func drainAvailableOnQueue() {
+            var bytes = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let count = read(fd, &bytes, bytes.count)
+                if count > 0 {
+                    buffer.append(Data(bytes[0..<count]))
+                } else if count == 0 {
+                    signalEofOnQueue()
+                    cancelIfNeededOnQueue()
+                    break
+                } else if errno == EINTR {
+                    continue
+                } else {
+                    break
+                }
+            }
+        }
+
+        private func signalEofOnQueue() {
+            guard !didSignalEof else { return }
+            didSignalEof = true
+            eofSemaphore.signal()
+        }
+
+        private func cancelIfNeededOnQueue() {
+            guard !isCancelled else { return }
+            isCancelled = true
+            signalEofOnQueue()
+            source?.cancel()
+            source = nil
         }
     }
 }

@@ -345,4 +345,104 @@ struct Batch10MacOSControlPlaneTests {
         #expect(offer.sessionSecret == nil)
         #expect(offer.chunkSizeBytes == 1_048_576)
     }
+
+    // MARK: - 9. Privacy Shield & Clipboard Remote Sensitive App Suppression Parity
+
+    @Test("ClipboardHistoryModule suppresses incoming clipboard_push from excluded Android password managers")
+    @MainActor
+    func clipboardHistorySuppressesExcludedAndroidPackagePush() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DroidLinkBatch10A-ClipShield-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let suiteName = "droidlink.test.batch10.privacy.\(UUID().uuidString)"
+        let suite = try #require(UserDefaults(suiteName: suiteName))
+        defer { suite.removePersistentDomain(forName: suiteName) }
+
+        let shield = PrivacyShieldManager(
+            router: nil,
+            defaults: suite,
+            auditLogURL: tempDir.appendingPathComponent("audit.json")
+        )
+        #expect(shield.isAndroidPackageExcluded("com.onepassword.android") == true)
+        #expect(shield.isAndroidPackageExcluded("com.x8bit.bitwarden") == true)
+        #expect(shield.isAndroidPackageExcluded("com.example.notes") == false)
+
+        let clip = ClipboardHistoryModule(router: nil, directory: tempDir)
+        clip.privacyShield = shield
+        clip.autoSyncEnabled = false
+
+        let blockedPush = try ProtocolCodec.decoder.decode(
+            RawWireEnvelope.self,
+            from: try ProtocolCodec.encoder.encode(
+                WireEnvelope(
+                    deviceId: "android-peer-1",
+                    type: .clipboardPush,
+                    payload: ClipboardPushPayload(
+                        mimeType: "text/plain",
+                        text: "super-secret-password",
+                        sourceApp: "com.onepassword.android"
+                    )
+                )
+            )
+        )
+        await clip.handle(envelope: blockedPush)
+        #expect(clip.history.isEmpty)
+        #expect(shield.auditEntries.contains(where: { $0.category == "clipboard_privacy" }))
+
+        let allowedPush = try ProtocolCodec.decoder.decode(
+            RawWireEnvelope.self,
+            from: try ProtocolCodec.encoder.encode(
+                WireEnvelope(
+                    deviceId: "android-peer-1",
+                    type: .clipboardPush,
+                    payload: ClipboardPushPayload(
+                        mimeType: "text/plain",
+                        text: "hello-from-notes",
+                        sourceApp: "com.example.notes"
+                    )
+                )
+            )
+        )
+        await clip.handle(envelope: allowedPush)
+        #expect(clip.history.count == 1)
+        #expect(clip.history.first?.text == "hello-from-notes")
+    }
+
+    // MARK: - 10. MediaAndRemoteModule Accessibility Permission Guard
+
+    @Test("MediaAndRemoteModule surfaces accessibility warning instead of flipping presentationActive when AX is denied")
+    @MainActor
+    func mediaAndRemoteSurfacesAccessibilityWarningWhenDenied() async throws {
+        let router = Batch10CapturingRouter()
+        let module = MediaAndRemoteModule(router: router)
+        module.accessibilityChecker = { false }
+
+        let env = try ProtocolCodec.decoder.decode(
+            RawWireEnvelope.self,
+            from: try ProtocolCodec.encoder.encode(
+                WireEnvelope(
+                    deviceId: "android-peer-1",
+                    type: .presentationCommand,
+                    payload: PresentationCommandPayload(action: "next_slide")
+                )
+            )
+        )
+        await module.handle(envelope: env)
+
+        #expect(module.presentationActive == false)
+        #expect(module.accessibilityWarning?.contains("Accessibility") == true)
+
+        var frames = router.snapshot()
+        let deadline = Date().addingTimeInterval(2.0)
+        while !frames.contains(where: { $0.type == .presentationState }) && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+            frames = router.snapshot()
+        }
+        let stateFrame = try #require(frames.first(where: { $0.type == .presentationState }))
+        let statePayload = try ProtocolCodec.decoder.decode(PresentationStatePayload.self, from: stateFrame.rawPayload)
+        #expect(statePayload.active == false)
+        #expect(statePayload.speakerNotes?.contains("Accessibility") == true)
+    }
 }

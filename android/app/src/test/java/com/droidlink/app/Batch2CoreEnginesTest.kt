@@ -361,7 +361,10 @@ class Batch2CoreEnginesTest {
         )
 
         assertTrue(module.handoffBrowserTabToMac("https://kotlinlang.org", "Kotlin", targetDeviceId = "mac-1"))
-        delay(80L)
+        val deadline = System.currentTimeMillis() + 3_000L
+        while (offlineQueue.pendingCount() < 1 && System.currentTimeMillis() < deadline) {
+            delay(25L)
+        }
         assertEquals(1, offlineQueue.pendingCount())
         db.close()
     }

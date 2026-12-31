@@ -783,6 +783,12 @@ class DroidLinkV2Bridge(
             }
         }
         trusted.forEach { mac ->
+            val existingPem = trustStore.getDevice(mac.deviceId)?.certPem.orEmpty()
+            val resolvedPem = mac.certDERBase64
+                ?.takeIf { it.isNotBlank() }
+                ?.let { IdentityStore.pemString(it) }
+                ?.takeIf { it.isNotBlank() }
+                ?: existingPem
             trustStore.upsertPairedDevice(
                 PairedMacRecord(
                     deviceId = mac.deviceId,
@@ -790,7 +796,7 @@ class DroidLinkV2Bridge(
                     deviceModel = mac.model,
                     platform = "macos",
                     certFingerprint = mac.certFingerprint,
-                    certPem = "",
+                    certPem = resolvedPem,
                     lastKnownIp = mac.lastKnownIp,
                     mdnsHostname = mac.mdnsHostname,
                     friendlyLabel = mac.friendlyLabel,
@@ -831,7 +837,8 @@ class DroidLinkV2Bridge(
                 lastSeenAtMs = record.lastConnectedAtMs ?: System.currentTimeMillis(),
                 friendlyLabel = record.friendlyLabel,
                 mdnsHostname = record.mdnsHostname,
-                connectionPriority = record.connectionPriority
+                connectionPriority = record.connectionPriority,
+                certDERBase64 = IdentityStore.derBase64FromPem(record.certPem)
             )
         )
     }

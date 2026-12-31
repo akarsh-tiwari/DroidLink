@@ -84,7 +84,11 @@ class ZeroAdbMirrorModule(
         config: MirrorStartPayload = _pendingStartRequest.value?.config ?: MirrorStartPayload()
     ) {
         _pendingStartRequest.value = null
-        val hosts = macHostsProvider().filter { it.isNotBlank() }.distinct()
+        val advertisedHost = config.targetHost?.trim()?.takeIf { it.isNotEmpty() }
+        val hosts = buildList {
+            if (advertisedHost != null) add(advertisedHost)
+            addAll(macHostsProvider().map { it.trim() }.filter { it.isNotEmpty() })
+        }.distinct()
         if (hosts.isEmpty()) {
             scope.launch {
                 publishStatus(
@@ -96,12 +100,13 @@ class ZeroAdbMirrorModule(
             }
             return
         }
+        val port = config.streamPort.takeIf { it in 1024..65535 } ?: DroidLinkPorts.MIRROR_STREAM_PORT
         ScreenMirrorService.startMirroring(
             context = appContext,
             resultCode = resultCode,
             resultData = resultData,
             targetHosts = hosts,
-            port = config.streamPort,
+            port = port,
             maxWidth = config.maxWidth,
             maxHeight = config.maxHeight,
             fps = config.fps,
@@ -178,6 +183,16 @@ class ZeroAdbMirrorModule(
                 val payload = runCatching {
                     ProtocolCodec.decodePayload(envelope, MirrorStartPayload.serializer())
                 }.getOrDefault(MirrorStartPayload(streamPort = DroidLinkPorts.MIRROR_STREAM_PORT))
+                if (streamState.value.isActive) {
+                    ScreenMirrorService.updateConfig(
+                        fps = payload.fps,
+                        bitrateBps = payload.bitrateBps,
+                        includeAudio = payload.includeAudio,
+                        requestKeyFrame = true
+                    )
+                    publishStatus(st = streamState.value, messageOverride = null)
+                    return
+                }
                 _pendingStartRequest.value = PendingMirrorStartRequest(
                     requestedByDeviceId = envelope.deviceId,
                     config = payload
@@ -231,6 +246,12 @@ class ZeroAdbMirrorModule(
         st: MirrorStreamUiState,
         messageOverride: String? = st.lastError
     ) {
+        val accessibilityReadyNow = DroidLinkAccessibilityService.isConnected.value
+        val effectiveMessage = messageOverride ?: if (!accessibilityReadyNow && _accessibilityWarning.value) {
+            "Enable DroidLink Accessibility Service on Android for remote touch & keys"
+        } else {
+            st.lastError
+        }
         runCatching {
             router.send(
                 type = MessageTypes.MIRROR_STATUS,
@@ -240,9 +261,9 @@ class ZeroAdbMirrorModule(
                     height = st.height,
                     rotationDegrees = st.rotationDegrees,
                     fps = st.fps,
-                    accessibilityReady = DroidLinkAccessibilityService.isConnected.value,
+                    accessibilityReady = accessibilityReadyNow,
                     encryptedTls = st.encryptedTls,
-                    message = messageOverride,
+                    message = effectiveMessage,
                     audioActive = st.audioActive,
                     targetFps = st.targetFps,
                     bitrateBps = st.bitrateBps

@@ -49,6 +49,17 @@ private func waitUntil(_ condition: () -> Bool) async throws {
     #expect(browser.folder == PhoneFolder())
     #expect(!browser.canGoUp)
     #expect(browser.files.map(\.name) == ["Download"])
+
+    // Repeated rapid folder hops must never drop stdout from `adb ls`.
+    for _ in 0..<5 {
+        browser.open(PhoneFolder(names: ["Download", "Trips"]))
+        try await waitUntil { !browser.isLoading }
+        #expect(browser.files.map(\.name) == ["day1.jpg"])
+
+        browser.open(PhoneFolder.downloads)
+        try await waitUntil { !browser.isLoading }
+        #expect(browser.files.map(\.name).sorted() == ["Trips", "report.pdf"])
+    }
 }
 
 @MainActor

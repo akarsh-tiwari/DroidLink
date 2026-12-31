@@ -135,10 +135,15 @@ public final class DroidLinkKeychain: @unchecked Sendable {
     public func saveTrustedDevice(_ device: TrustedAndroidDevice) {
         lock.lock()
         var current = loadTrustedDevicesLocked()
+        let existingMatch = current.first(where: {
+            $0.deviceId == device.deviceId ||
+            $0.certFingerprint.caseInsensitiveCompare(device.certFingerprint) == .orderedSame
+        })
         let preservedCertDER = current.first(where: {
             $0.certFingerprint.caseInsensitiveCompare(device.certFingerprint) == .orderedSame &&
             !($0.certDERBase64?.isEmpty ?? true)
         })?.certDERBase64
+        let preservedIP = existingMatch?.lastKnownIP
         current.removeAll { existing in
             existing.deviceId == device.deviceId ||
             existing.certFingerprint.caseInsensitiveCompare(device.certFingerprint) == .orderedSame ||
@@ -149,6 +154,9 @@ public final class DroidLinkKeychain: @unchecked Sendable {
         normalized.certFingerprint = device.certFingerprint.uppercased()
         if normalized.certDERBase64?.isEmpty ?? true {
             normalized.certDERBase64 = preservedCertDER
+        }
+        if normalized.lastKnownIP == nil || normalized.lastKnownIP == "127.0.0.1" {
+            normalized.lastKnownIP = preservedIP
         }
         current.insert(normalized, at: 0)
         persistTrustedDevicesLocked(current)
@@ -270,8 +278,11 @@ public final class DroidLinkKeychain: @unchecked Sendable {
     }
 
     public func isTrusted(fingerprint: String) -> TrustedAndroidDevice? {
-        let target = fingerprint.uppercased()
-        return loadTrustedDevices().first { $0.certFingerprint.uppercased() == target }
+        let target = DroidLinkCrypto.normalizeFingerprint(fingerprint)
+        guard !target.isEmpty else { return nil }
+        return loadTrustedDevices().first {
+            DroidLinkCrypto.normalizeFingerprint($0.certFingerprint) == target
+        }
     }
 
     public func trustedDevice(byId deviceId: String) -> TrustedAndroidDevice? {

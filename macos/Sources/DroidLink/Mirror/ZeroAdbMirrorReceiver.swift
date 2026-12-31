@@ -10,6 +10,11 @@ import Network
 import Security
 import VideoToolbox
 
+public enum MirrorFrameHeader: Equatable, Sendable {
+    case video(width: Int, height: Int, rotationDegrees: Int, flags: UInt8, targetFps: Int, ptsUs: Int64, payloadLength: Int)
+    case audio(sampleRate: Int, channels: Int, flags: UInt16, ptsUs: Int64, payloadLength: Int)
+}
+
 /// Zero-ADB Pro Hardware-Accelerated Screen Mirror Receiver on macOS.
 /// - Listens on port 47925 over mutual-TLS 1.3 with X.509 Keychain pinning.
 /// - Zero-copy AVCC `CMSampleBuffer` direct enqueue to Metal-backed `AVSampleBufferDisplayLayer` (60/120 Hz ProMotion VSync).
@@ -19,6 +24,46 @@ import VideoToolbox
 public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModule {
     nonisolated public static let frameMagicDLM3: UInt32 = 0x444C4D33 // "DLM3" H.264 video
     nonisolated public static let frameMagicDLA3: UInt32 = 0x444C4133 // "DLA3" 48kHz stereo PCM16 internal audio
+
+    /// Parses a 24-byte big-endian DLM3/DLA3 frame header matching Android `ScreenMirrorService` byte-for-byte.
+    nonisolated public static func parseFrameHeader(_ hdr: Data) -> MirrorFrameHeader? {
+        guard hdr.count == 24 else { return nil }
+        let magic = hdr.subdata(in: 0..<4).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian }
+        if magic == frameMagicDLM3 {
+            let width = Int(hdr.subdata(in: 4..<6).withUnsafeBytes { $0.loadUnaligned(as: UInt16.self).bigEndian })
+            let height = Int(hdr.subdata(in: 6..<8).withUnsafeBytes { $0.loadUnaligned(as: UInt16.self).bigEndian })
+            let rotDeg = Int(hdr[8] & 0x03) * 90
+            let flags = hdr[9]
+            let targetFps = Int(hdr.subdata(in: 10..<12).withUnsafeBytes { $0.loadUnaligned(as: UInt16.self).bigEndian })
+            let ptsUs = hdr.subdata(in: 12..<20).withUnsafeBytes { $0.loadUnaligned(as: Int64.self).bigEndian }
+            let payloadLen = Int(hdr.subdata(in: 20..<24).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian })
+            guard payloadLen > 0, payloadLen <= 8 * 1024 * 1024 else { return nil }
+            return .video(
+                width: width,
+                height: height,
+                rotationDegrees: rotDeg,
+                flags: flags,
+                targetFps: targetFps,
+                ptsUs: ptsUs,
+                payloadLength: payloadLen
+            )
+        } else if magic == frameMagicDLA3 {
+            let sampleRate = Int(hdr.subdata(in: 4..<8).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian })
+            let channels = Int(hdr.subdata(in: 8..<10).withUnsafeBytes { $0.loadUnaligned(as: UInt16.self).bigEndian })
+            let flags = hdr.subdata(in: 10..<12).withUnsafeBytes { $0.loadUnaligned(as: UInt16.self).bigEndian }
+            let ptsUs = hdr.subdata(in: 12..<20).withUnsafeBytes { $0.loadUnaligned(as: Int64.self).bigEndian }
+            let payloadLen = Int(hdr.subdata(in: 20..<24).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian })
+            guard payloadLen > 0, payloadLen <= 256 * 1024 else { return nil }
+            return .audio(
+                sampleRate: sampleRate,
+                channels: channels,
+                flags: flags,
+                ptsUs: ptsUs,
+                payloadLength: payloadLen
+            )
+        }
+        return nil
+    }
 
     @Published public private(set) var isListening: Bool = false
     @Published public private(set) var isStreaming: Bool = false {
@@ -55,18 +100,24 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
     public var onPrivacyBlackoutToggle: ((Bool) -> Void)?
     /// `[FEAT-20]` Notifies Smart Bandwidth QoS when live mirror streaming starts or stops.
     public var onStreamingStateChanged: ((Bool) -> Void)?
+    /// Supplies the reachable Mac LAN IP (matching peer subnet) or `"127.0.0.1"` over USB.
+    public var localHostForPeerProvider: (() -> String?)?
 
     public let handledTypes: Set<MessageType> = [.mirrorStatus, .mirrorStop]
 
     private weak var router: DroidLinkTransportRouter?
     private let keychain: DroidLinkKeychain
+    private let streamPort: UInt16
     private let networkQueue = DispatchQueue(label: "com.droidlink.mirror.mtls", qos: .userInteractive)
     private var listener: NWListener?
+    private var listenerGeneration: Int = 0
     private var activeConnection: NWConnection?
+    private var connectionGeneration: Int = 0
     private let videoAssembler = MirrorAvccSampleBufferAssembler()
     private let fallbackDecoder = MirrorH264HardwareDecoder()
     private let audioPlayer = MirrorInternalAudioPlayer()
     private nonisolated(unsafe) let ciContext = CIContext(options: [.useSoftwareRenderer: false])
+    private let customServerStarter: (@MainActor () async -> Bool)?
 
     private let displayLayerLock = NSLock()
     private nonisolated(unsafe) weak var displayLayer: AVSampleBufferDisplayLayer?
@@ -74,9 +125,16 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
     private var frameCounter = 0
     private var fpsWindowStart = Date()
 
-    public init(router: DroidLinkTransportRouter? = nil, keychain: DroidLinkKeychain = .shared) {
+    public init(
+        router: DroidLinkTransportRouter? = nil,
+        keychain: DroidLinkKeychain = .shared,
+        streamPort: UInt16 = DroidLinkPorts.mirrorStreamPort,
+        customServerStarter: (@MainActor () async -> Bool)? = nil
+    ) {
         self.router = router
         self.keychain = keychain
+        self.streamPort = streamPort
+        self.customServerStarter = customServerStarter
     }
 
     public func attach(router: DroidLinkTransportRouter) {
@@ -84,13 +142,25 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
     }
 
     /// Attaches a Metal-backed `AVSampleBufferDisplayLayer` for zero-copy 60/120 Hz hardware rendering.
+    /// Requests a fresh H.264 keyframe once whenever a new layer attaches during an active/connecting stream.
     public func attachDisplayLayer(_ layer: AVSampleBufferDisplayLayer?) {
         displayLayerLock.lock()
+        let changed = (displayLayer !== layer)
         displayLayer = layer
         displayLayerLock.unlock()
-        if layer != nil && isStreaming {
-            requestKeyFrame()
+        if let layer, changed {
+            layer.flush()
+            if isStreaming || activeConnection != nil {
+                requestKeyFrame()
+            }
         }
+    }
+
+    private func hasAttachedDisplayLayer() -> Bool {
+        displayLayerLock.lock()
+        let attached = displayLayer != nil
+        displayLayerLock.unlock()
+        return attached
     }
 
     /// Toggles Mirroring Privacy Shield blackout overlay and notifies `PrivacyShieldManager`.
@@ -128,19 +198,30 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
         self.includeAudio = chosenAudio
         self.accessibilityWarning = nil
 
-        startServerIfNeeded()
-        statusMessage = "Waiting for Android screen capture approval…"
-        Task {
+        statusMessage = "Starting encrypted mirror receiver on :\(streamPort)…"
+        let resolvedHost = localHostForPeerProvider?()
+        let activePort = Int(streamPort)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let ready = await self.ensureServerListening(timeoutSeconds: 3.0)
+            guard ready else {
+                if self.statusMessage.hasPrefix("Starting") {
+                    self.statusMessage = "Mirror receiver on port \(activePort) failed to start"
+                }
+                return
+            }
+            self.statusMessage = "Waiting for Android screen capture approval…"
             do {
                 try await router.send(
                     type: .mirrorStart,
                     payload: MirrorStartPayload(
-                        streamPort: Int(DroidLinkPorts.mirrorStreamPort),
+                        streamPort: activePort,
                         maxWidth: maxWidth,
                         maxHeight: maxHeight,
                         fps: chosenFps,
                         bitrateBps: chosenBitrate,
-                        includeAudio: chosenAudio
+                        includeAudio: chosenAudio,
+                        targetHost: resolvedHost
                     ),
                     toDeviceId: deviceId
                 )
@@ -258,7 +339,8 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
         guard listener == nil else { return }
         guard let identityInfo = try? keychain.ensureIdentity(),
               let secIdentity = sec_identity_create(identityInfo.secIdentity),
-              let nwPort = NWEndpoint.Port(rawValue: DroidLinkPorts.mirrorStreamPort) else {
+              let nwPort = NWEndpoint.Port(rawValue: streamPort) else {
+            isListening = false
             statusMessage = "Failed to initialize mTLS 1.3 identity for mirroring"
             return
         }
@@ -270,18 +352,27 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
         params.allowLocalEndpointReuse = true
 
         guard let nwListener = try? NWListener(using: params, on: nwPort) else {
-            statusMessage = "Port \(DroidLinkPorts.mirrorStreamPort) unavailable"
+            isListening = false
+            statusMessage = "Port \(streamPort) unavailable"
             return
         }
 
+        listenerGeneration &+= 1
+        let generation = listenerGeneration
         nwListener.stateUpdateHandler = { [weak self] state in
-            Task { @MainActor in
+            Task { @MainActor [weak self] in
+                guard let self, self.listenerGeneration == generation else { return }
                 switch state {
                 case .ready:
-                    self?.isListening = true
+                    self.isListening = true
                 case .failed(let err):
-                    self?.isListening = false
-                    self?.statusMessage = "Mirror listener failed: \(err.localizedDescription)"
+                    self.isListening = false
+                    self.listener?.cancel()
+                    self.listener = nil
+                    self.statusMessage = "Mirror listener failed: \(err.localizedDescription)"
+                case .cancelled:
+                    self.isListening = false
+                    self.listener = nil
                 default:
                     break
                 }
@@ -289,17 +380,34 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
         }
 
         nwListener.newConnectionHandler = { [weak self] conn in
-            Task { @MainActor in
+            Task { @MainActor [weak self] in
                 self?.acceptEncryptedMirrorConnection(conn)
             }
         }
 
-        nwListener.start(queue: networkQueue)
         listener = nwListener
+        nwListener.start(queue: networkQueue)
+    }
+
+    /// Starts the mTLS 1.3 mirror listener and awaits `.ready` strictly before signaling Android.
+    public func ensureServerListening(timeoutSeconds: Double = 3.0) async -> Bool {
+        if let customServerStarter {
+            let ok = await customServerStarter()
+            isListening = ok
+            return ok
+        }
+        startServerIfNeeded()
+        if isListening { return true }
+        let deadline = Date().addingTimeInterval(max(0.2, timeoutSeconds))
+        while Date() < deadline && !isListening && listener != nil {
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+        return isListening
     }
 
     public func stopServer() {
         stopMirrorSession(notifyPeer: false)
+        listenerGeneration &+= 1
         listener?.cancel()
         listener = nil
         isListening = false
@@ -319,10 +427,13 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
             rotationDegrees = st.rotationDegrees
             if st.accessibilityReady {
                 accessibilityWarning = nil
-            } else if st.active {
-                accessibilityWarning = st.message?.isEmpty == false
-                    ? st.message
-                    : "Enable DroidLink Accessibility Service on Android for touch & keyboard control."
+            } else {
+                let msgLower = st.message?.lowercased() ?? ""
+                if st.active || msgLower.contains("accessibility") {
+                    accessibilityWarning = st.message?.isEmpty == false
+                        ? st.message
+                        : "Enable DroidLink Accessibility Service on Android for touch & keyboard control."
+                }
             }
             if st.active {
                 statusMessage = st.audioActive ? "Live · Metal VSync + Audio" : "Live · Metal VSync mTLS 1.3"
@@ -341,6 +452,8 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
     private func acceptEncryptedMirrorConnection(_ conn: NWConnection) {
         activeConnection?.cancel()
         activeConnection = conn
+        connectionGeneration &+= 1
+        let connGen = connectionGeneration
         videoAssembler.reset()
         fallbackDecoder.reset()
         audioPlayer.stop()
@@ -350,40 +463,48 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
             guard let self else { return }
             switch state {
             case .ready:
-                // Enforce pinned peer certificate check against Keychain trusted devices
-                if let secMeta = conn.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata {
-                    var trustedPeer = false
-                    sec_protocol_metadata_access_peer_certificate_chain(secMeta.securityProtocolMetadata) { cert in
-                        if !trustedPeer {
-                            let secCert = sec_certificate_copy_ref(cert).takeRetainedValue()
-                            let der = SecCertificateCopyData(secCert) as Data
-                            let fp = DroidLinkCrypto.sha256Hex(der, uppercase: true)
-                            if self.keychain.isTrusted(fingerprint: fp) != nil {
-                                trustedPeer = true
-                            }
-                        }
+                // Fail-closed: enforce pinned peer certificate check against Keychain trusted devices.
+                guard let secMeta = conn.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata else {
+                    conn.cancel()
+                    Task { @MainActor [weak self] in
+                        self?.statusMessage = "Rejected mirror connection without mTLS metadata"
                     }
+                    return
+                }
+                var trustedPeer = false
+                sec_protocol_metadata_access_peer_certificate_chain(secMeta.securityProtocolMetadata) { cert in
                     if !trustedPeer {
-                        conn.cancel()
-                        Task { @MainActor in
-                            self.statusMessage = "Rejected untrusted mirror peer certificate"
+                        let secCert = sec_certificate_copy_ref(cert).takeRetainedValue()
+                        let der = SecCertificateCopyData(secCert) as Data
+                        let fp = DroidLinkCrypto.sha256Hex(der, uppercase: true)
+                        if self.keychain.isTrusted(fingerprint: fp) != nil {
+                            trustedPeer = true
                         }
-                        return
                     }
                 }
-                Task { @MainActor in
-                    self.isStreaming = true
-                    self.statusMessage = "Live · Metal VSync mTLS 1.3"
+                if !trustedPeer {
+                    conn.cancel()
+                    Task { @MainActor [weak self] in
+                        self?.statusMessage = "Rejected untrusted mirror peer certificate"
+                    }
+                    return
+                }
+                Task { @MainActor [weak self] in
+                    guard let self, self.connectionGeneration == connGen else { return }
+                    self.statusMessage = "Connected · Waiting for video stream…"
+                    if self.hasAttachedDisplayLayer() {
+                        self.requestKeyFrame()
+                    }
                 }
                 self.readNextFrameHeader(from: conn)
             case .failed, .cancelled:
-                Task { @MainActor in
-                    if self.activeConnection === conn {
-                        self.isStreaming = false
-                        self.audioActive = false
-                        self.fps = 0
-                        self.audioPlayer.stop()
-                    }
+                Task { @MainActor [weak self] in
+                    guard let self, self.connectionGeneration == connGen else { return }
+                    self.activeConnection = nil
+                    self.isStreaming = false
+                    self.audioActive = false
+                    self.fps = 0
+                    self.audioPlayer.stop()
                 }
             default:
                 break
@@ -417,25 +538,13 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
 
     private nonisolated func readNextFrameHeader(from conn: NWConnection) {
         conn.receive(minimumIncompleteLength: 24, maximumLength: 24) { [weak self] data, _, isComplete, error in
-            guard let self, error == nil, let hdr = data, hdr.count == 24 else {
+            guard let self, error == nil, let hdr = data, let parsed = Self.parseFrameHeader(hdr) else {
                 conn.cancel()
                 return
             }
 
-            let magic = hdr.subdata(in: 0..<4).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian }
-
-            if magic == Self.frameMagicDLM3 {
-                let width = Int(hdr.subdata(in: 4..<6).withUnsafeBytes { $0.loadUnaligned(as: UInt16.self).bigEndian })
-                let height = Int(hdr.subdata(in: 6..<8).withUnsafeBytes { $0.loadUnaligned(as: UInt16.self).bigEndian })
-                let rotDeg = Int(hdr[8] & 0x03) * 90
-                let ptsUs = hdr.subdata(in: 12..<20).withUnsafeBytes { $0.loadUnaligned(as: Int64.self).bigEndian }
-                let payloadLen = Int(hdr.subdata(in: 20..<24).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian })
-
-                guard payloadLen > 0, payloadLen <= 8 * 1024 * 1024 else {
-                    conn.cancel()
-                    return
-                }
-
+            switch parsed {
+            case .video(let width, let height, let rotDeg, _, _, let ptsUs, let payloadLen):
                 self.readExactPayload(from: conn, remaining: payloadLen, acc: Data(capacity: payloadLen)) { payload in
                     guard let payload else {
                         conn.cancel()
@@ -446,31 +555,22 @@ public final class ZeroAdbMirrorReceiver: ObservableObject, DroidLinkFeatureModu
                         self.readNextFrameHeader(from: conn)
                     }
                 }
-            } else if magic == Self.frameMagicDLA3 {
-                let sampleRate = Int(hdr.subdata(in: 4..<8).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian })
-                let channels = Int(hdr.subdata(in: 8..<10).withUnsafeBytes { $0.loadUnaligned(as: UInt16.self).bigEndian })
-                let payloadLen = Int(hdr.subdata(in: 20..<24).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian })
 
-                guard payloadLen > 0, payloadLen <= 256 * 1024 else {
-                    conn.cancel()
-                    return
-                }
-
+            case .audio(let sampleRate, let channels, _, _, let payloadLen):
                 self.readExactPayload(from: conn, remaining: payloadLen, acc: Data(capacity: payloadLen)) { payload in
                     guard let payload else {
                         conn.cancel()
                         return
                     }
                     self.audioPlayer.enqueuePcm16(payload, sampleRate: Double(sampleRate), channels: channels)
-                    Task { @MainActor in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
                         if !self.audioActive { self.audioActive = true }
                     }
                     if !isComplete {
                         self.readNextFrameHeader(from: conn)
                     }
                 }
-            } else {
-                conn.cancel()
             }
         }
     }
@@ -1020,7 +1120,7 @@ private func splitAnnexBNALUs(_ data: Data) -> [Data] {
     let bytes = [UInt8](data)
     var starts: [(offset: Int, codeLen: Int)] = []
     var i = 0
-    while i + 3 < bytes.count {
+    while i + 2 < bytes.count {
         if bytes[i] == 0 && bytes[i + 1] == 0 {
             if bytes[i + 2] == 1 {
                 starts.append((i, 3))

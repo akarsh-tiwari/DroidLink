@@ -186,10 +186,79 @@ struct GitHubAppUpdaterTests {
         #expect(GitHubUpdatePolicy.isAllowedHttpsURLString("https://api.github.com/repos/akarsh-tiwari/droidlink/releases/latest"))
         #expect(GitHubUpdatePolicy.isAllowedHttpsURLString("https://github.com/akarsh-tiwari/droidlink/releases/download/v3.2.0/DroidLink.dmg"))
         #expect(GitHubUpdatePolicy.isAllowedHttpsURLString("https://objects.githubusercontent.com/release-asset/DroidLink.dmg"))
+        #expect(GitHubUpdatePolicy.isAllowedHttpsURLString("https://release-assets.githubusercontent.com/github-production-release-asset/DroidLink.zip?sig=ok"))
+        #expect(GitHubUpdatePolicy.isAllowedHttpsURLString("https://github-releases.githubusercontent.com/12345/DroidLink.dmg"))
         #expect(!GitHubUpdatePolicy.isAllowedHttpsURLString("http://github.com/akarsh-tiwari/droidlink/releases/download/v3.2.0/DroidLink.dmg"))
+        #expect(!GitHubUpdatePolicy.isAllowedHttpsURLString("http://release-assets.githubusercontent.com/DroidLink.dmg"))
         #expect(!GitHubUpdatePolicy.isAllowedHttpsURLString("https://evil.example.com/DroidLink.dmg"))
         #expect(!GitHubUpdatePolicy.isAllowedHttpsURLString("https://github.com.evil.com/DroidLink.dmg"))
+        #expect(!GitHubUpdatePolicy.isAllowedHttpsURLString("https://release-assets.githubusercontent.com.evil.com/DroidLink.dmg"))
         #expect(!GitHubUpdatePolicy.isAllowedHttpsURLString("https://user:pass@github.com/DroidLink.dmg"))
+        #expect(!GitHubUpdatePolicy.isAllowedHttpsURLString("https://user:pass@release-assets.githubusercontent.com/DroidLink.dmg"))
+    }
+
+    @Test("URLSessionUpdateTransport redirect delegate permits release-assets.githubusercontent.com and blocks untrusted or HTTP redirects")
+    func redirectDelegateValidatesEveryHop() {
+        let transport = URLSessionUpdateTransport()
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+
+        let initialURL = URL(string: "https://github.com/akarsh-tiwari/droidlink/releases/download/v3.2.0/DroidLink.zip")!
+        var origReq = URLRequest(url: initialURL)
+        origReq.setValue("DroidLink/3.1.0", forHTTPHeaderField: "User-Agent")
+        let task = session.dataTask(with: origReq)
+        let redirectResp = HTTPURLResponse(url: initialURL, statusCode: 302, httpVersion: nil, headerFields: nil)!
+
+        let allowedTarget = URL(string: "https://release-assets.githubusercontent.com/github-production-release-asset/DroidLink.zip")!
+        var allowedResult: URLRequest?
+        transport.urlSession(
+            session,
+            task: task,
+            willPerformHTTPRedirection: redirectResp,
+            newRequest: URLRequest(url: allowedTarget)
+        ) { req in
+            allowedResult = req
+        }
+        #expect(allowedResult?.url == allowedTarget)
+        #expect(allowedResult?.value(forHTTPHeaderField: "User-Agent") == "DroidLink/3.1.0")
+
+        let evilTarget = URL(string: "https://evil.example.com/DroidLink.zip")!
+        var blockedResult: URLRequest? = URLRequest(url: evilTarget)
+        transport.urlSession(
+            session,
+            task: task,
+            willPerformHTTPRedirection: redirectResp,
+            newRequest: URLRequest(url: evilTarget)
+        ) { req in
+            blockedResult = req
+        }
+        #expect(blockedResult == nil)
+
+        let httpTarget = URL(string: "http://release-assets.githubusercontent.com/DroidLink.zip")!
+        var blockedHttpResult: URLRequest? = URLRequest(url: httpTarget)
+        transport.urlSession(
+            session,
+            task: task,
+            willPerformHTTPRedirection: redirectResp,
+            newRequest: URLRequest(url: httpTarget)
+        ) { req in
+            blockedHttpResult = req
+        }
+        #expect(blockedHttpResult == nil)
+    }
+
+    @Test("locateDroidLinkApp finds nested DroidLink.app inside extracted zip folder")
+    func locateNestedDroidLinkAppInZipExtractDir() throws {
+        let (_, _, dir) = makeIsolatedEnvironment()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let nestedApp = dir
+            .appendingPathComponent("DroidLink-v3.1.1-macOS", isDirectory: true)
+            .appendingPathComponent("DroidLink.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: nestedApp, withIntermediateDirectories: true)
+
+        let found = GitHubAppUpdater.locateDroidLinkApp(in: dir)
+        #expect(found?.standardizedFileURL == nestedApp.standardizedFileURL)
     }
 
     @Test("Untrusted redirect triggers audit event and returns safe error")

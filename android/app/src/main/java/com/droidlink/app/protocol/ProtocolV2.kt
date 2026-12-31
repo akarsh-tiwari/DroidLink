@@ -1667,7 +1667,8 @@ data class MirrorStartPayload(
     val maxHeight: Int = 2400,
     val fps: Int = 60,
     val bitrateBps: Int = 8_000_000,
-    val includeAudio: Boolean = false
+    val includeAudio: Boolean = false,
+    val targetHost: String? = null
 )
 
 @Serializable

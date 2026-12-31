@@ -44,6 +44,8 @@ extension AppState {
             self.trustStore.unpair(deviceId: revokedDeviceId)
             self.keychain.revokeTrustedDevice(deviceId: revokedDeviceId)
             self.trustedDevices = self.keychain.loadTrustedDevices()
+            self.trustResetRequired = true
+            self.cancelReconnectTimer()
             if self.activeContinuityDevice?.deviceId == revokedDeviceId {
                 self.sessionManager.disconnectActive()
             }
@@ -202,7 +204,7 @@ extension AppState {
         // [FEAT-20] Wire Pro Webcam Live Controls, Smart Bandwidth QoS, and Live Dictation.
         parallelChunkedTransfer.bandwidthQos = bandwidthQos
         virtualAvBridge.webcamLiveControl = webcamLiveControl
-        virtualAvBridge.localHostForPeerProvider = { [weak self] in
+        let resolveLocalHostForPeer: () -> String? = { [weak self] in
             guard let self else { return nil }
             if self.continuityTransport == .usb {
                 return "127.0.0.1"
@@ -223,6 +225,8 @@ extension AppState {
             }
             return localAddrs.first
         }
+        virtualAvBridge.localHostForPeerProvider = resolveLocalHostForPeer
+        zeroAdbMirror.localHostForPeerProvider = resolveLocalHostForPeer
         webcamLiveControl.targetDeviceIdProvider = { [weak self] in
             self?.activeContinuityDevice?.deviceId
         }
@@ -355,6 +359,23 @@ extension AppState {
             }
         }
         networkPathMonitor.start()
+
+        // Immediately wake reconnect backoff when Mac wakes from system or display sleep.
+        let wsCenter = NSWorkspace.shared.notificationCenter
+        for wakeName in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+            wsCenter.addObserver(forName: wakeName, object: nil, queue: .main) { _ in
+                MainActor.assumeIsolated {
+                    let s = AppState.shared
+                    guard !s.continuityConnected, s.autoReconnectEnabled, !s.trustResetRequired else { return }
+                    s.trustedDevices = s.keychain.loadTrustedDevices()
+                    guard !s.trustedDevices.isEmpty else { return }
+                    s.reconnectBackoffSteps = 0
+                    s.nextReconnectProbeAt = .distantPast
+                    s.discovery.triggerBurstDiscovery(reason: "system_wake")
+                    s.scheduleEventDrivenReconnectProbeIfNeeded(immediate: true)
+                }
+            }
+        }
 
         // Trigger initial 15s burst discovery and schedule one-shot reconnect probe only if trusted peers exist.
         discovery.triggerBurstDiscovery(reason: "launch")
@@ -651,6 +672,7 @@ extension AppState {
                 s.activeContinuityDevice = device
                 s.continuityTransport = (transport == .wifi && peerHost == s.macRouterIP) ? .hotspot : transport
                 s.continuityPeerHost = peerHost
+                s.trustResetRequired = false
                 s.continuityStatusError = nil
                 s.reconnectBackoffSteps = 0
                 s.nextReconnectProbeAt = .distantPast
@@ -695,6 +717,7 @@ extension AppState {
                 s.smsAndCallV2.requestCallHistory(deviceId: device.deviceId)
                 s.clipboardV2.pushAllPinnedSnippets(toDeviceId: device.deviceId)
                 s.quickNotes.requestFullSync(deviceId: device.deviceId)
+                s.trackpadReceiver.start()
                 // [FEAT-19] Flush offline queued files, notes & browser links automatically on reconnect.
                 Task { @MainActor in
                     _ = await s.offlineQueue.flushQueue(forPeer: device.deviceId)
@@ -705,7 +728,9 @@ extension AppState {
             MainActor.assumeIsolated {
                 let s = AppState.shared
                 s.continuityConnected = false
-                s.continuityPhase = s.trustedDevices.isEmpty ? .disconnected : .probing
+                s.trustedDevices = s.keychain.loadTrustedDevices()
+                let shouldProbe = !s.trustedDevices.isEmpty && s.autoReconnectEnabled && !s.trustResetRequired
+                s.continuityPhase = shouldProbe ? .probing : .disconnected
                 s.activeContinuityDevice = nil
                 s.continuityTransport = nil
                 s.continuityPeerHost = ""
@@ -737,10 +762,14 @@ extension AppState {
                 s.bandwidthQos.clearAllAutomaticSignals()
                 // [OPT-4] Exit connected standby and trigger a bounded 15s burst discovery.
                 s.discovery.setConnectedStandby(false)
-                s.discovery.triggerBurstDiscovery(reason: "disconnect")
+                if !s.trustResetRequired {
+                    s.discovery.triggerBurstDiscovery(reason: "disconnect")
+                }
                 s.updateShareExtensionSnapshot()
                 // [OPT-2] Schedule event-driven one-shot backoff reconnect only while disconnected.
-                s.scheduleEventDrivenReconnectProbeIfNeeded(immediate: false)
+                if shouldProbe {
+                    s.scheduleEventDrivenReconnectProbeIfNeeded(immediate: false)
+                }
             }
         }
         cb.onPairingPrompt = { prompt in
@@ -752,6 +781,16 @@ extension AppState {
         cb.onPairingFailed = { message in
             MainActor.assumeIsolated {
                 AppState.shared.continuityStatusError = message
+            }
+        }
+        cb.onTrustResetRequired = { message in
+            MainActor.assumeIsolated {
+                let s = AppState.shared
+                s.trustResetRequired = true
+                s.continuityStatusError = message
+                s.continuityPhase = .disconnected
+                s.trustedDevices = s.keychain.loadTrustedDevices()
+                s.cancelReconnectTimer()
             }
         }
         cb.onLatencyMs = { rtt in
@@ -1130,6 +1169,7 @@ extension AppState {
     }
 
     func pairWithDiscoveredPeer(_ peer: DiscoveredDroidLinkPeer) {
+        trustResetRequired = false
         continuityStatusError = nil
         let existing = keychain.trustedDevice(byId: peer.deviceId)
         let certMatches = existing != nil && (peer.shortFingerprint.isEmpty ||
@@ -1142,6 +1182,7 @@ extension AppState {
             disconnectContinuity()
             return
         }
+        trustResetRequired = false
         reconnectBackoffSteps = 0
         nextReconnectProbeAt = .distantPast
         discovery.broadcastPresenceNow()
@@ -1180,6 +1221,7 @@ extension AppState {
         }
         sessionManager.resetAllTrustAndRestart()
         trustedDevices = []
+        trustResetRequired = false
         continuityStatusError = nil
         reconnectBackoffSteps = 0
         nextReconnectProbeAt = .distantPast
@@ -1242,6 +1284,18 @@ extension AppState {
                 )
                 if ok1 && ok2 {
                     forwardedUSBSerial = usb.serial
+                    // Reverse-tunnel Android-initiated mTLS streams (Zero-ADB Mirror :47925, Virtual Webcam :47924)
+                    // so `127.0.0.1` works seamlessly over USB with zero Wi-Fi dependency.
+                    _ = await adb.reverse(
+                        remotePort: Int(DroidLinkPorts.mirrorStreamPort),
+                        localPort: Int(DroidLinkPorts.mirrorStreamPort),
+                        serial: usb.serial
+                    )
+                    _ = await adb.reverse(
+                        remotePort: Int(DroidLinkPorts.avStreamPort),
+                        localPort: Int(DroidLinkPorts.avStreamPort),
+                        serial: usb.serial
+                    )
                 }
             }
             if !trustedDevices.isEmpty, continuityTransport != .usb {
@@ -1251,6 +1305,8 @@ extension AppState {
             forwardedUSBSerial = nil
             await adb.removeForward(localPort: DroidLinkProtocol.usbForwardedControlPort, serial: stale)
             await adb.removeForward(localPort: DroidLinkProtocol.usbForwardedTransferPort, serial: stale)
+            await adb.removeReverse(remotePort: Int(DroidLinkPorts.mirrorStreamPort), serial: stale)
+            await adb.removeReverse(remotePort: Int(DroidLinkPorts.avStreamPort), serial: stale)
         }
     }
 
@@ -1258,7 +1314,7 @@ extension AppState {
     /// Never runs while connected so macOS App Nap activates cleanly (`[OPT-2]`).
     func scheduleEventDrivenReconnectProbeIfNeeded(immediate: Bool) {
         cancelReconnectTimer()
-        guard autoReconnectEnabled, !continuityConnected else { return }
+        guard autoReconnectEnabled, !continuityConnected, !trustResetRequired else { return }
         trustedDevices = keychain.loadTrustedDevices()
         guard !trustedDevices.isEmpty else {
             if continuityPhase != .handshaking { continuityPhase = .disconnected }
@@ -1287,7 +1343,7 @@ extension AppState {
 
     private func executeSingleReconnectProbe() {
         cancelReconnectTimer()
-        guard autoReconnectEnabled, !continuityConnected else { return }
+        guard autoReconnectEnabled, !continuityConnected, !trustResetRequired else { return }
         trustedDevices = keychain.loadTrustedDevices()
         guard !trustedDevices.isEmpty else {
             if continuityPhase != .handshaking { continuityPhase = .disconnected }
@@ -1298,18 +1354,18 @@ extension AppState {
             continuityPhase = .probing
         }
 
-        // 1. Prefer Wired USB Direct immediately if active
-        if forwardedUSBSerial != nil {
+        // 1. Always probe Wired USB Direct (`127.0.0.1:47931` / `adb forward`) alongside LAN/Bonjour
+        //    so a stale USB tunnel or stale Bonjour record never blocks fallback to cached Wi-Fi IPs.
+        if forwardedUSBSerial != nil || hasUSBDevice {
             sessionManager.connectToUsbDirect()
-            scheduleEventDrivenReconnectProbeIfNeeded(immediate: false)
-            return
+        } else if adb != nil {
+            Task { @MainActor [weak self] in
+                await self?.syncUSBContinuityTunnelIfNeeded()
+            }
         }
 
-        // 2. Check Bonjour / UDP discovered trusted peers immediately
-        if tryAutoConnectDiscoveredTrustedPeer(userInitiated: false) {
-            scheduleEventDrivenReconnectProbeIfNeeded(immediate: false)
-            return
-        }
+        // 2. Probe Bonjour / UDP discovered trusted peers
+        _ = tryAutoConnectDiscoveredTrustedPeer(userInitiated: false)
 
         // 3. Probe cached private LAN / Mesh VPN IP + Hotspot router (honoring LAN-Only Strict Mode)
         var probedHosts = Set<String>()

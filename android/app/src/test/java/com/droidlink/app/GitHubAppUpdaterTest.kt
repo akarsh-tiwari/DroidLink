@@ -9,12 +9,18 @@ import com.droidlink.app.update.GitHubAssetDto
 import com.droidlink.app.update.GitHubReleaseDto
 import com.droidlink.app.update.GitHubUpdatePolicy
 import com.droidlink.app.update.HttpTextResponse
+import com.droidlink.app.update.OkHttpUpdateTransport
 import com.droidlink.app.update.ReleaseUpdateInfo
 import com.droidlink.app.update.SecurityRedirectException
 import com.droidlink.app.update.UpdateHttpTransport
 import com.droidlink.app.update.UpdateUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -187,11 +193,127 @@ class GitHubAppUpdaterTest {
                 "https://objects.githubusercontent.com/github-production-release-asset-2e65be/app.apk"
             )
         )
+        assertTrue(
+            GitHubUpdatePolicy.isAllowedHttpsUrl(
+                "https://release-assets.githubusercontent.com/github-production-release-asset-2e65be/DroidLink-release.apk?sig=abc"
+            )
+        )
+        assertTrue(
+            GitHubUpdatePolicy.isAllowedHttpsUrl(
+                "https://github-releases.githubusercontent.com/123456/DroidLink-release.apk"
+            )
+        )
         assertFalse(GitHubUpdatePolicy.isAllowedHttpsUrl("http://github.com/akarsh-tiwari/droidlink"))
+        assertFalse(GitHubUpdatePolicy.isAllowedHttpsUrl("http://release-assets.githubusercontent.com/DroidLink.apk"))
         assertFalse(GitHubUpdatePolicy.isAllowedHttpsUrl("https://evil.com/DroidLink.apk"))
         assertFalse(GitHubUpdatePolicy.isAllowedHttpsUrl("https://github.com.evil.com/release.apk"))
+        assertFalse(GitHubUpdatePolicy.isAllowedHttpsUrl("https://release-assets.githubusercontent.com.evil.com/release.apk"))
         assertFalse(GitHubUpdatePolicy.isAllowedHttpsUrl("https://user:pass@github.com/release.apk"))
+        assertFalse(GitHubUpdatePolicy.isAllowedHttpsUrl("https://user:pass@release-assets.githubusercontent.com/release.apk"))
         assertFalse(GitHubUpdatePolicy.isAllowedHttpsUrl(""))
+    }
+
+    @Test
+    fun okHttpUpdateTransport_allowsRedirectToReleaseAssetsAndBlocksEvilOrHttpRedirect() = runBlocking {
+        val allowedPayload = "droidlink-redirected-apk-bytes".toByteArray()
+        val seenHops = mutableListOf<String>()
+        val allowClient = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                seenHops.add(url)
+                if (url.startsWith("https://github.com/")) {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(302)
+                        .message("Found")
+                        .header(
+                            "Location",
+                            "https://release-assets.githubusercontent.com/github-production-release-asset/DroidLink.apk?token=ok"
+                        )
+                        .body("".toResponseBody("text/plain".toMediaType()))
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(req)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(allowedPayload.toResponseBody("application/octet-stream".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val dest = File(tempUpdatesDir, "redirected.apk")
+        OkHttpUpdateTransport(client = allowClient).downloadToFile(
+            url = "https://github.com/akarsh-tiwari/droidlink/releases/download/v3.2.0/DroidLink.apk",
+            userAgent = "DroidLink/3.1.0",
+            destination = dest
+        ) { _, _ -> }
+
+        assertEquals(2, seenHops.size)
+        assertTrue(seenHops[1].startsWith("https://release-assets.githubusercontent.com/"))
+        assertEquals(allowedPayload.decodeToString(), dest.readText())
+
+        // Untrusted redirect host must throw SecurityRedirectException
+        val evilClient = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(302)
+                    .message("Found")
+                    .header("Location", "https://evil.example/DroidLink.apk")
+                    .body("".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+            .build()
+        var blockedEvil = false
+        try {
+            OkHttpUpdateTransport(client = evilClient).downloadToFile(
+                url = "https://github.com/akarsh-tiwari/droidlink/releases/download/v3.2.0/DroidLink.apk",
+                userAgent = "DroidLink/3.1.0",
+                destination = File(tempUpdatesDir, "evil.apk")
+            ) { _, _ -> }
+        } catch (_: SecurityRedirectException) {
+            blockedEvil = true
+        }
+        assertTrue("Redirect to untrusted host must throw SecurityRedirectException", blockedEvil)
+
+        // Plain HTTP redirect to an otherwise allowlisted host must also be blocked
+        val httpClient = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor { chain ->
+                val req = chain.request()
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(302)
+                    .message("Found")
+                    .header("Location", "http://release-assets.githubusercontent.com/DroidLink.apk")
+                    .body("".toResponseBody("text/plain".toMediaType()))
+                    .build()
+            }
+            .build()
+        var blockedHttp = false
+        try {
+            OkHttpUpdateTransport(client = httpClient).downloadToFile(
+                url = "https://github.com/akarsh-tiwari/droidlink/releases/download/v3.2.0/DroidLink.apk",
+                userAgent = "DroidLink/3.1.0",
+                destination = File(tempUpdatesDir, "http.apk")
+            ) { _, _ -> }
+        } catch (_: SecurityRedirectException) {
+            blockedHttp = true
+        }
+        assertTrue("Redirect to plain HTTP must throw SecurityRedirectException", blockedHttp)
     }
 
     @Test

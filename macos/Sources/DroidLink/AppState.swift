@@ -51,6 +51,7 @@ final class AppState: ObservableObject {
     @Published var droidLinkPairingURI: String?
     @Published var droidLinkPairingPIN: String = ""
     @Published var localMacLANIP: String = ""
+    @Published var trustResetRequired: Bool = false
     @Published var continuityStatusError: String?
     @Published var handoffFeedbackMessage: String?
 
@@ -375,6 +376,9 @@ final class AppState: ObservableObject {
         if continuityConnected, let peer = activeContinuityDevice {
             return "Connected to \(peer.name) · \(transportBadgeText)"
         }
+        if trustResetRequired {
+            return "Trust Reset — Re-pair required"
+        }
         if continuityPhase == .handshaking {
             return "Reconnecting to Android…"
         }
@@ -385,7 +389,7 @@ final class AppState: ObservableObject {
         if usb != nil { return "Connected via USB\(name)" }
         if wifi != nil { return "Connected via \(wifiKind)\(name)" }
         if devices.contains(where: { $0.state == "unauthorized" }) { return "Tap “Allow” on your phone" }
-        if !trustedDevices.isEmpty && autoReconnectEnabled { return "Reconnecting nearby…" }
+        if !trustedDevices.isEmpty && autoReconnectEnabled { return "Reconnecting…" }
         return "Searching nearby…"
     }
 

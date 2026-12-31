@@ -229,6 +229,20 @@ public final class DroidLinkAppState: ObservableObject {
             }
             .store(in: &self.updaterCancellables)
 
+        self.clipboard.privacyShield = privacyShield
+        self.reconnectEngine.$connectionStates
+            .sink { [weak self] _ in
+                guard let self else { return }
+                let connected = self.continuityConnected
+                self.clipboard.isConnected = connected
+                if connected {
+                    self.clipboard.startMonitoring()
+                } else {
+                    self.clipboard.stopMonitoring()
+                }
+            }
+            .store(in: &self.updaterCancellables)
+
         self.continuityV3.offlineQueue = offlineQueue
         self.continuityV3.isConnectedProvider = { [weak self] in
             MainActor.assumeIsolated { self?.continuityConnected ?? false }
@@ -404,6 +418,24 @@ public final class DroidLinkAppState: ObservableObject {
         self.avBridge.onStreamingStateChanged = { [weak self] streaming in
             self?.bandwidthQos.setWebcamStreamActive(streaming)
         }
+        self.zeroAdbMirror.localHostForPeerProvider = { [weak self] in
+            guard let self else { return nil }
+            if self.selectedTransportMode == .usbDirect {
+                return "127.0.0.1"
+            }
+            let peerHost = self.effectiveDevice?.lastKnownIp ?? ""
+            let localAddrs = MacNetwork.localLANIPv4Addresses()
+            if !peerHost.isEmpty {
+                let peerParts = peerHost.split(separator: ".")
+                if peerParts.count == 4 {
+                    let prefix = "\(peerParts[0]).\(peerParts[1]).\(peerParts[2])."
+                    if let matched = localAddrs.first(where: { $0.hasPrefix(prefix) }) {
+                        return matched
+                    }
+                }
+            }
+            return localAddrs.first
+        }
         self.zeroAdbMirror.onStreamingStateChanged = { [weak self] streaming in
             self?.bandwidthQos.setScreenMirrorActive(streaming)
         }
@@ -468,6 +500,8 @@ public final class DroidLinkAppState: ObservableObject {
         systemSync.startMonitoring()
         webCompanion.start()
         localIpcBridge.start()
+        trackpadReceiver.start()
+        zeroAdbMirror.startServerIfNeeded()
         if sudoUnlockEnabled {
             biometricAuth.start()
         }
@@ -643,7 +677,7 @@ extension DroidLinkAppState: LocalIpcServiceProvider {
     public func currentStatusSnapshot() -> LocalIpcStatusSnapshot {
         let pill = transportPillText(for: effectiveDeviceId)
         return LocalIpcStatusSnapshot(
-            version: "3.1.0",
+            version: AppState.appVersion,
             connected: pill.isConnected,
             peerName: activeContinuityPeerName,
             peerDeviceId: effectiveDeviceId,

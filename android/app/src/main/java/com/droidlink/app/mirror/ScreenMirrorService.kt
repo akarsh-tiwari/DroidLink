@@ -321,7 +321,7 @@ class ScreenMirrorService : Service() {
         lastRotationDegrees = rotDegInit
         val (initW, initH, _) = computeEncoderGeometry(desiredMaxWidth, desiredMaxHeight)
         _state.value = MirrorStreamUiState(
-            isActive = true,
+            isActive = false,
             width = initW,
             height = initH,
             rotationDegrees = rotDegInit,
@@ -331,7 +331,7 @@ class ScreenMirrorService : Service() {
             audioActive = false,
             targetHost = candidateHosts.firstOrNull(),
             encryptedTls = true,
-            lastError = null
+            lastError = "Connecting to Mac mirror receiver…"
         )
 
         streamJob = scope.launch {
@@ -375,6 +375,19 @@ class ScreenMirrorService : Service() {
                 }
 
                 var activeGeometry = configureEncoderAndDisplay(projection)
+                _state.value = MirrorStreamUiState(
+                    isActive = true,
+                    width = activeGeometry.first,
+                    height = activeGeometry.second,
+                    rotationDegrees = rotDegInit,
+                    targetFps = desiredFps,
+                    maxSupportedFps = maxSupportedFps,
+                    bitrateBps = desiredBitrateBps,
+                    audioActive = audioStreamingNow,
+                    targetHost = connectedHost,
+                    encryptedTls = true,
+                    lastError = null
+                )
                 val bufferInfo = MediaCodec.BufferInfo()
                 var frameCount = 0
                 var fpsWindowStartMs = System.currentTimeMillis()
@@ -757,12 +770,56 @@ class ScreenMirrorService : Service() {
     companion object {
         const val FRAME_MAGIC_DLM3: Int = 0x444C4D33 // "DLM3" H.264 video frame
         const val FRAME_MAGIC_DLA3: Int = 0x444C4133 // "DLA3" 48kHz stereo PCM16 internal audio frame
+        const val FRAME_HEADER_BYTES: Int = 24
 
         const val AUDIO_SAMPLE_RATE: Int = 48_000
         const val AUDIO_CHANNELS: Int = 2
         const val AUDIO_FLAG_PCM16_LE: Int = 1
         // 10ms stereo 16-bit PCM frame at 48 kHz = 480 frames * 2 channels * 2 bytes = 1920 bytes
         const val AUDIO_FRAME_BYTES: Int = 1_920
+
+        /** Encodes the 24-byte big-endian DLM3 video header matching macOS ZeroAdbMirrorReceiver byte-for-byte. */
+        fun encodeVideoFrameHeader(
+            width: Int,
+            height: Int,
+            rotationDegrees: Int,
+            isConfig: Boolean,
+            isKeyFrame: Boolean,
+            targetFps: Int,
+            ptsUs: Long,
+            payloadLength: Int
+        ): ByteArray {
+            val rotCode = ((rotationDegrees / 90) and 0x03)
+            val flagsByte = (if (isConfig) 1 else 0) or (if (isKeyFrame) 2 else 0)
+            return ByteBuffer.allocate(FRAME_HEADER_BYTES).apply {
+                putInt(FRAME_MAGIC_DLM3)
+                putShort(width.toShort())
+                putShort(height.toShort())
+                put(rotCode.toByte())
+                put(flagsByte.toByte())
+                putShort(targetFps.toShort())
+                putLong(ptsUs)
+                putInt(payloadLength)
+            }.array()
+        }
+
+        /** Encodes the 24-byte big-endian DLA3 audio header matching macOS ZeroAdbMirrorReceiver byte-for-byte. */
+        fun encodeAudioFrameHeader(
+            sampleRate: Int = AUDIO_SAMPLE_RATE,
+            channels: Int = AUDIO_CHANNELS,
+            flags: Int = AUDIO_FLAG_PCM16_LE,
+            ptsUs: Long,
+            payloadLength: Int
+        ): ByteArray {
+            return ByteBuffer.allocate(FRAME_HEADER_BYTES).apply {
+                putInt(FRAME_MAGIC_DLA3)
+                putInt(sampleRate)
+                putShort(channels.toShort())
+                putShort(flags.toShort())
+                putLong(ptsUs)
+                putInt(payloadLength)
+            }.array()
+        }
 
         const val ACTION_START = "com.droidlink.app.mirror.ACTION_START"
         const val ACTION_STOP = "com.droidlink.app.mirror.ACTION_STOP"

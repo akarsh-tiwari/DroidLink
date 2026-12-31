@@ -104,6 +104,7 @@ data class ConnectionUiState(
     val controlPort: Int = WireProtocol.DEFAULT_CONTROL_PORT,
     val transferPort: Int = WireProtocol.DEFAULT_TRANSFER_PORT,
     val sleepingIdle: Boolean = false,
+    val trustResetRequired: Boolean = false,
     val lastStatusError: String? = null,
     val handoffNotice: String? = null,
     val protocolVersion: Int = WireProtocol.VERSION,
@@ -608,6 +609,7 @@ class MacConnectRepository(
                         e2eeActive = sessionManager.hasE2eeSessionKey,
                         peerHost = peerHost,
                         sleepingIdle = false,
+                        trustResetRequired = false,
                         lastStatusError = null
                     )
                 }
@@ -649,11 +651,15 @@ class MacConnectRepository(
 
             override fun onMacDisconnected() {
                 reconnectBackoffIdx = 0
-                val hasTrusted = identityStore.loadTrustedDevices().isNotEmpty()
+                val trusted = identityStore.loadTrustedDevices()
+                _trustedMacs.value = trusted
+                val hasTrusted = trusted.isNotEmpty()
+                val needsRepair = _connectionState.value.trustResetRequired
+                val shouldAutoReconnect = hasTrusted && _settings.value.autoReconnectEnabled && !needsRepair
                 _connectionState.update {
                     it.copy(
                         isConnected = false,
-                        lifecycleState = if (hasTrusted && _settings.value.autoReconnectEnabled) {
+                        lifecycleState = if (shouldAutoReconnect) {
                             ConnectionLifecycleState.PROBING
                         } else {
                             ConnectionLifecycleState.DISCONNECTED
@@ -669,6 +675,9 @@ class MacConnectRepository(
                 v2Bridge.onConnectionStateChanged(connected = false, activeDeviceId = null)
                 v2Bridge.parallelChunkedTransfer.onNetworkDropped()
                 discoveryMonitor.onConnectionStateChanged(connected = false)
+                if (monitoringStarted && shouldAutoReconnect) {
+                    launchReconnectBackoffLoop()
+                }
             }
 
             override fun onPairingApprovalNeeded(prompt: PendingMacPairingPrompt) {
@@ -677,6 +686,20 @@ class MacConnectRepository(
 
             override fun onPairingFailed(reason: String) {
                 _connectionState.update { it.copy(lastStatusError = reason) }
+            }
+
+            override fun onTrustResetRequired(reason: String) {
+                reconnectLoopJob?.cancel()
+                reconnectLoopJob = null
+                _trustedMacs.value = identityStore.loadTrustedDevices()
+                _connectionState.update {
+                    it.copy(
+                        isConnected = false,
+                        lifecycleState = ConnectionLifecycleState.DISCONNECTED,
+                        trustResetRequired = true,
+                        lastStatusError = reason
+                    )
+                }
             }
 
             override fun onLatencyMeasured(rttMs: Int) {
@@ -811,7 +834,7 @@ class MacConnectRepository(
         reconnectLoopJob?.cancel()
         reconnectLoopJob = scope.launch {
             while (monitoringStarted) {
-                if (!_settings.value.autoReconnectEnabled || sessionManager.isConnected) {
+                if (!_settings.value.autoReconnectEnabled || sessionManager.isConnected || _connectionState.value.trustResetRequired) {
                     reconnectBackoffIdx = 0
                     return@launch
                 }
@@ -824,22 +847,10 @@ class MacConnectRepository(
                     return@launch
                 }
 
-                // `[OPT-6]` After 2s -> 4s -> 8s -> 20s -> 60s, enter Passive Standby cleanly
-                if (reconnectBackoffIdx >= RECONNECT_BACKOFF_MS.size) {
-                    _connectionState.update {
-                        if (!it.isConnected) {
-                            it.copy(
-                                lifecycleState = ConnectionLifecycleState.DISCONNECTED,
-                                sleepingIdle = true
-                            )
-                        } else it
-                    }
-                    return@launch
-                }
-
-                val waitMs = RECONNECT_BACKOFF_MS[reconnectBackoffIdx]
+                // Exponential backoff: 2s -> 4s -> 8s -> 20s -> 60s (capped at 60s so peers auto-reconnect after long sleeps without QR re-scan).
+                val waitMs = RECONNECT_BACKOFF_MS[reconnectBackoffIdx.coerceAtMost(RECONNECT_BACKOFF_MS.lastIndex)]
                 delay(waitMs)
-                if (!monitoringStarted || !_settings.value.autoReconnectEnabled || sessionManager.isConnected) {
+                if (!monitoringStarted || !_settings.value.autoReconnectEnabled || sessionManager.isConnected || _connectionState.value.trustResetRequired) {
                     reconnectBackoffIdx = 0
                     return@launch
                 }
@@ -850,12 +861,16 @@ class MacConnectRepository(
                     } else it
                 }
 
-                if (!tryAutoConnectDiscoveredMac(_discoveredMacs.value)) {
-                    for (mac in macs.take(3)) {
-                        sessionManager.tryReconnectTrustedMac(mac, userInitiated = false)
-                    }
-                    reconnectBackoffIdx++
+                // Probe discovered mDNS/UDP peers, cached lastKnownIp endpoints, and USB loopback (:47931).
+                tryAutoConnectDiscoveredMac(_discoveredMacs.value)
+                for (mac in macs.take(3)) {
+                    sessionManager.tryReconnectTrustedMac(mac, userInitiated = false)
                 }
+                sessionManager.tryReconnectUsbDirect(
+                    expectedFingerprint = macs.first().certFingerprint,
+                    userInitiated = false
+                )
+                reconnectBackoffIdx = (reconnectBackoffIdx + 1).coerceAtMost(RECONNECT_BACKOFF_MS.lastIndex)
             }
         }
     }
@@ -911,13 +926,16 @@ class MacConnectRepository(
         discoveryMonitor.triggerBurstDiscovery("wake_reconnect")
         val macs = identityStore.loadTrustedDevices()
         _trustedMacs.value = macs
-        if (macs.isNotEmpty()) {
+        if (macs.isNotEmpty() && !_connectionState.value.trustResetRequired) {
             _connectionState.update {
                 if (!it.isConnected) it.copy(lifecycleState = ConnectionLifecycleState.PROBING, sleepingIdle = false) else it
             }
-            if (!tryAutoConnectDiscoveredMac(_discoveredMacs.value)) {
-                sessionManager.tryReconnectTrustedMac(macs.first(), userInitiated = false)
-            }
+            tryAutoConnectDiscoveredMac(_discoveredMacs.value)
+            sessionManager.tryReconnectTrustedMac(macs.first(), userInitiated = false)
+            sessionManager.tryReconnectUsbDirect(
+                expectedFingerprint = macs.first().certFingerprint,
+                userInitiated = false
+            )
             if (monitoringStarted) {
                 launchReconnectBackoffLoop()
             }
@@ -953,6 +971,7 @@ class MacConnectRepository(
                 isConnected = false,
                 lifecycleState = ConnectionLifecycleState.DISCONNECTED,
                 activeMac = null,
+                trustResetRequired = false,
                 lastStatusError = null
             )
         }
@@ -1067,7 +1086,11 @@ class MacConnectRepository(
         if (!socketsBound) bindListenersOnActiveNetwork()
         if (sessionManager.pairViaUnifiedUri(raw)) {
             _connectionState.update {
-                it.copy(lastStatusError = null, lifecycleState = ConnectionLifecycleState.HANDSHAKING)
+                it.copy(
+                    trustResetRequired = false,
+                    lastStatusError = null,
+                    lifecycleState = ConnectionLifecycleState.HANDSHAKING
+                )
             }
             return true
         }
@@ -1087,7 +1110,11 @@ class MacConnectRepository(
         }
         if (!socketsBound) bindListenersOnActiveNetwork()
         _connectionState.update {
-            it.copy(lastStatusError = null, lifecycleState = ConnectionLifecycleState.HANDSHAKING)
+            it.copy(
+                trustResetRequired = false,
+                lastStatusError = null,
+                lifecycleState = ConnectionLifecycleState.HANDSHAKING
+            )
         }
         sessionManager.pairViaHostAndPin(host, port, cleanPin)
         return true

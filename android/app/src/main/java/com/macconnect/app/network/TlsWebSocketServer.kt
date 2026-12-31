@@ -41,7 +41,8 @@ class TlsWebSocketServer(
         val remoteIp: String,
         val isUsbLoopback: Boolean,
         private val socket: SSLSocket,
-        private val output: OutputStream
+        private val output: OutputStream,
+        val peerCertDerBase64: String? = null
     ) {
         private val writeLock = Any()
         @Volatile var isOpen: Boolean = true
@@ -178,7 +179,9 @@ class TlsWebSocketServer(
                 return
             }
             val peerX509 = peerCerts[0] as X509Certificate
-            val peerFp = WireProtocol.sha256Hex(peerX509.encoded)
+            val peerDer = peerX509.encoded
+            val peerFp = WireProtocol.sha256Hex(peerDer)
+            val peerDerB64 = SessionCipher.encodeBase64(peerDer)
 
             val input = BufferedInputStream(socket.inputStream)
             val output = BufferedOutputStream(socket.outputStream)
@@ -194,7 +197,8 @@ class TlsWebSocketServer(
                 remoteIp = if (isLoopback) "127.0.0.1" else cleanIp,
                 isUsbLoopback = isLoopback,
                 socket = socket,
-                output = output
+                output = output,
+                peerCertDerBase64 = peerDerB64
             )
             clients[session.sessionId] = session
             listener.onClientConnected(session)

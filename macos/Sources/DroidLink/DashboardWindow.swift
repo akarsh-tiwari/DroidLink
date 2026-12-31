@@ -1791,6 +1791,33 @@ public struct DashboardWindowView: View {
                                         .lineLimit(1)
                                 }
                             }
+
+                            HStack(spacing: 8) {
+                                if !appState.trackpadReceiver.accessibilityGranted {
+                                    Button {
+                                        appState.trackpadReceiver.requestAccessibilityPermissionGuided()
+                                    } label: {
+                                        Label("Grant Accessibility…", systemImage: "lock.shield")
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(ContinuityTheme.amber)
+                                    .controlSize(.small)
+                                }
+                                if !appState.trackpadReceiver.isListening {
+                                    Button("Start UDP :47928") {
+                                        appState.trackpadReceiver.start()
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                }
+                                Spacer()
+                                Text("WebSocket mTLS fallback always active")
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .onAppear {
+                            appState.trackpadReceiver.refreshAccessibilityStatus()
                         }
                     }
 

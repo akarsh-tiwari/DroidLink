@@ -53,6 +53,7 @@ class PeerSessionManager(
         fun onCapabilitiesNegotiated(deviceId: String, capabilities: NegotiatedSessionCapabilities) {}
         fun onPairingApprovalNeeded(prompt: PendingMacPairingPrompt) {}
         fun onPairingFailed(reason: String) {}
+        fun onTrustResetRequired(reason: String) {}
         fun onLatencyMeasured(rttMs: Int) {}
         fun onClipboardReceived(payload: ClipboardUpdatePayload) {}
         fun onNotificationReplyRequested(payload: NotificationReplyPayload) {}
@@ -76,6 +77,7 @@ class PeerSessionManager(
         val peerHost: String,
         val peerPort: Int,
         val peerCertFingerprint: String,
+        val peerCertDerBase64: String? = null,
         val userInitiated: Boolean = false
     ) {
         @Volatile var trustedMac: TrustedMacDevice? = null
@@ -89,7 +91,14 @@ class PeerSessionManager(
 
         class Inbound(
             val session: TlsWebSocketServer.ClientSession
-        ) : ActiveTransport(session.isUsbLoopback, session.remoteIp, WireProtocol.DEFAULT_CONTROL_PORT, session.peerCertFingerprint, false) {
+        ) : ActiveTransport(
+            isUsb = session.isUsbLoopback,
+            peerHost = session.remoteIp,
+            peerPort = WireProtocol.DEFAULT_CONTROL_PORT,
+            peerCertFingerprint = session.peerCertFingerprint,
+            peerCertDerBase64 = session.peerCertDerBase64,
+            userInitiated = false
+        ) {
             override fun sendText(json: String): Boolean = session.sendText(json)
             override fun close() = session.close()
         }
@@ -99,8 +108,16 @@ class PeerSessionManager(
             host: String,
             port: Int,
             peerFp: String,
+            peerCertDerBase64: String?,
             userInitiated: Boolean
-        ) : ActiveTransport(host == "127.0.0.1", host, port, peerFp, userInitiated) {
+        ) : ActiveTransport(
+            isUsb = host == "127.0.0.1",
+            peerHost = host,
+            peerPort = port,
+            peerCertFingerprint = peerFp,
+            peerCertDerBase64 = peerCertDerBase64,
+            userInitiated = userInitiated
+        ) {
             @Volatile private var open = true
             override fun sendText(json: String): Boolean = open && webSocket.send(json)
             override fun close() {
@@ -474,13 +491,42 @@ class PeerSessionManager(
 
     fun tryReconnectTrustedMac(mac: TrustedMacDevice, userInitiated: Boolean = false) {
         if (isConnected && !userInitiated) return
-        val ip = mac.lastKnownIp ?: return
-        if (!InputGuard.isDirectContinuityPeerAddress(ip, lanOnlyStrict = false)) return
-        if (isHostAllowedPolicy?.invoke(ip) == false) return
+        val ip = mac.lastKnownIp?.takeIf { it.isNotBlank() }
+        if (ip != null &&
+            InputGuard.isDirectContinuityPeerAddress(ip, lanOnlyStrict = false) &&
+            isHostAllowedPolicy?.invoke(ip) != false
+        ) {
+            dialMac(
+                host = ip,
+                port = mac.controlPort,
+                expectedFingerprint = if (userInitiated) null else mac.certFingerprint,
+                qrToken = null,
+                initiatePairing = false,
+                userInitiated = userInitiated
+            )
+        } else {
+            // Fall back to USB adb-forwarded loopback (:47931) when no Wi-Fi IP is cached.
+            tryReconnectUsbDirect(
+                expectedFingerprint = if (userInitiated) null else mac.certFingerprint,
+                userInitiated = userInitiated
+            )
+        }
+    }
+
+    /**
+     * Attempts a direct USB loopback reconnect over `127.0.0.1:47931` (`usbWsPort`)
+     * without clearing or weakening pinned certificate trust.
+     */
+    fun tryReconnectUsbDirect(
+        expectedFingerprint: String? = null,
+        usbPort: Int = WireProtocol.USB_FORWARDED_CONTROL_PORT,
+        userInitiated: Boolean = false
+    ) {
+        if (isConnected && isActiveUsb && !userInitiated) return
         dialMac(
-            host = ip,
-            port = mac.controlPort,
-            expectedFingerprint = if (userInitiated) null else mac.certFingerprint,
+            host = "127.0.0.1",
+            port = usbPort,
+            expectedFingerprint = expectedFingerprint,
             qrToken = null,
             initiatePairing = false,
             userInitiated = userInitiated
@@ -522,9 +568,11 @@ class PeerSessionManager(
 
         val expectedUpper = expectedFingerprint?.uppercase()
         val observedPeerFp = AtomicReference<String?>(null)
+        val observedPeerDerB64 = AtomicReference<String?>(null)
         val (sslContext, trustManager) = identityStore.createSslContext(
             requireAlreadyTrusted = false,
-            onPeerCertificate = { fp -> observedPeerFp.set(fp) }
+            onPeerCertificate = { fp -> observedPeerFp.set(fp) },
+            onPeerCertificateDer = { der -> observedPeerDerB64.set(SessionCipher.encodeBase64(der)) }
         )
 
         val client = sharedBaseClient.newBuilder()
@@ -557,7 +605,14 @@ class PeerSessionManager(
 
                 events.onLifecycleStateChanged(ConnectionLifecycleState.HANDSHAKING)
                 val handshake = SessionCipher.EphemeralHandshake()
-                val outbound = ActiveTransport.Outbound(webSocket, host, port, peerFp, userInitiated).also {
+                val outbound = ActiveTransport.Outbound(
+                    webSocket = webSocket,
+                    host = host,
+                    port = port,
+                    peerFp = peerFp,
+                    peerCertDerBase64 = observedPeerDerB64.get(),
+                    userInitiated = userInitiated
+                ).also {
                     it.handshake = handshake
                 }
                 transportRef.set(outbound)
@@ -749,7 +804,8 @@ class PeerSessionManager(
                     lastKnownIp = if (!transport.isUsb && InputGuard.isDirectContinuityPeerAddress(transport.peerHost, lanOnlyStrict = false)) transport.peerHost else trusted.lastKnownIp,
                     controlPort = env.payload.controlPort,
                     transferPort = env.payload.transferPort,
-                    lastSeenAtMs = System.currentTimeMillis()
+                    lastSeenAtMs = System.currentTimeMillis(),
+                    certDERBase64 = transport.peerCertDerBase64 ?: trusted.certDERBase64
                 )
                 identityStore.saveTrustedDevice(updated)
                 promoteTransport(transport, updated)
@@ -771,7 +827,9 @@ class PeerSessionManager(
                         userInitiated = true
                     )
                 } else {
-                    events.onPairingFailed("Mac reset pairing trust — tap Connect or scan QR to re-pair.")
+                    val reason = "Trust Reset — Re-pair required (Mac does not recognize this device)"
+                    events.onPairingFailed(reason)
+                    events.onTrustResetRequired(reason)
                 }
             }
 
@@ -812,7 +870,8 @@ class PeerSessionManager(
                     lastKnownIp = if (!transport.isUsb && InputGuard.isDirectContinuityPeerAddress(transport.peerHost, lanOnlyStrict = false)) transport.peerHost else trusted.lastKnownIp,
                     controlPort = env.payload.controlPort,
                     transferPort = env.payload.transferPort,
-                    lastSeenAtMs = System.currentTimeMillis()
+                    lastSeenAtMs = System.currentTimeMillis(),
+                    certDERBase64 = transport.peerCertDerBase64 ?: trusted.certDERBase64
                 )
                 identityStore.saveTrustedDevice(updated)
                 promoteTransport(transport, updated)
@@ -843,7 +902,8 @@ class PeerSessionManager(
                         controlPort = transport.peerPort,
                         transferPort = env.payload.transferPort,
                         pairedAtMs = now,
-                        lastSeenAtMs = now
+                        lastSeenAtMs = now,
+                        certDERBase64 = transport.peerCertDerBase64
                     )
                     identityStore.saveTrustedDevice(trusted)
                     promoteTransport(transport, trusted)
@@ -896,7 +956,8 @@ class PeerSessionManager(
                 deviceId = env.deviceId,
                 lastKnownIp = if (!transport.isUsb && InputGuard.isDirectContinuityPeerAddress(transport.peerHost, lanOnlyStrict = false)) transport.peerHost else existingTrust.lastKnownIp,
                 transferPort = env.payload.transferPort,
-                lastSeenAtMs = System.currentTimeMillis()
+                lastSeenAtMs = System.currentTimeMillis(),
+                certDERBase64 = transport.peerCertDerBase64 ?: existingTrust.certDERBase64
             )
             identityStore.saveTrustedDevice(updated)
             promoteTransport(transport, updated)
@@ -950,7 +1011,8 @@ class PeerSessionManager(
                         controlPort = WireProtocol.DEFAULT_CONTROL_PORT,
                         transferPort = env.payload.transferPort,
                         pairedAtMs = now,
-                        lastSeenAtMs = now
+                        lastSeenAtMs = now,
+                        certDERBase64 = transport.peerCertDerBase64
                     )
                     identityStore.saveTrustedDevice(trusted)
                     promoteTransport(transport, trusted)
@@ -980,6 +1042,7 @@ class PeerSessionManager(
             WireProtocol.MessageType.PAIR_REVOKE -> {
                 events.onV2EnvelopeReceived(raw)
                 transport.trustedMac?.let { identityStore.revokeTrustedDevice(it.deviceId) }
+                events.onTrustResetRequired("Trust Reset — Re-pair required (unpaired by Mac)")
                 disconnectActive()
             }
             WireProtocol.MessageType.CLIPBOARD_UPDATE -> {
