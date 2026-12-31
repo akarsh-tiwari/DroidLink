@@ -1292,8 +1292,8 @@ extension AppState {
                         serial: usb.serial
                     )
                     _ = await adb.reverse(
-                        remotePort: Int(DroidLinkPorts.avStreamPort),
-                        localPort: Int(DroidLinkPorts.avStreamPort),
+                        remotePort: Int(DroidLinkPorts.virtualWebcamPort),
+                        localPort: Int(DroidLinkPorts.virtualWebcamPort),
                         serial: usb.serial
                     )
                 }
@@ -1306,7 +1306,7 @@ extension AppState {
             await adb.removeForward(localPort: DroidLinkProtocol.usbForwardedControlPort, serial: stale)
             await adb.removeForward(localPort: DroidLinkProtocol.usbForwardedTransferPort, serial: stale)
             await adb.removeReverse(remotePort: Int(DroidLinkPorts.mirrorStreamPort), serial: stale)
-            await adb.removeReverse(remotePort: Int(DroidLinkPorts.avStreamPort), serial: stale)
+            await adb.removeReverse(remotePort: Int(DroidLinkPorts.virtualWebcamPort), serial: stale)
         }
     }
 
