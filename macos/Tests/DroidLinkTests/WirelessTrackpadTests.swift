@@ -94,7 +94,7 @@ struct WirelessTrackpadTests {
 
         #expect(receiver.isListening == false)
 
-        let packets: [(Int32, TrackpadPacket)] = [
+        let packets: [(Int, TrackpadPacket)] = [
             (1, .move(seq: 1, dx: 14.0, dy: -6.0, flags: 0)),
             (2, .leftClick(seq: 2, clickCount: 1))
         ]
